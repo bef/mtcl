@@ -13,6 +13,8 @@
 #define ALLOW_DEPRECATED_OPCODES
 #include "tclCompile.h"
 
+#ifndef TCL_NO_OPTIMIZER /* -DTCL_NO_OPTIMIZER leaves out the whole file */
+
 /*
  * Forward declarations.
  */
@@ -520,6 +522,8 @@ TclOptimizeBytecode(
     TrimUnreachable(realEnvPtr);
 }
 
+#endif /* !TCL_NO_OPTIMIZER */
+
 /*
  * Local Variables:
  * mode: c

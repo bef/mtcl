@@ -873,7 +873,11 @@ Tcl_CreateInterp(void)
     iPtr->hiddenCmdTablePtr = NULL;
     iPtr->interpInfo = NULL;
 
+#ifndef TCL_NO_OPTIMIZER
     iPtr->optimizer = TclOptimizeBytecode;
+#else
+    iPtr->optimizer = NULL;
+#endif
 
     iPtr->numLevels = 0;
     iPtr->maxNestingDepth = MAX_NESTING_DEPTH;
