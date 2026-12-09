@@ -14,6 +14,8 @@
 
 #include "tclInt.h"
 
+#ifndef TCL_NO_ICU /* -DTCL_NO_ICU leaves out the whole file */
+
 typedef uint16_t UCharx;
 typedef uint32_t UChar32x;
 
@@ -1552,6 +1554,8 @@ TclLoadIcuObjCmd(
     return TCL_OK;
 }
 
+#endif /* !TCL_NO_ICU */
+
 /*
  * Local Variables:
  * mode: c

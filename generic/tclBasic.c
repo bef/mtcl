@@ -420,7 +420,9 @@ static const UnsupportedCmdInfo unsupportedCmds[] = {
     {"assemble",	Tcl_AssembleObjCmd,	TclCompileAssembleCmd,	TclNRAssembleObjCmd, NULL},
 #endif
     {"corotype",	CoroTypeObjCmd,		NULL,			NULL,	NULL},
+#ifndef TCL_NO_ICU
     {"loadIcu",		TclLoadIcuObjCmd,	NULL,			NULL,	NULL},
+#endif
     {NULL, NULL, NULL, NULL, NULL}
 };
 
