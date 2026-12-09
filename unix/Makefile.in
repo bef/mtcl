@@ -114,6 +114,10 @@ LDFLAGS_DEBUG		= @LDFLAGS_DEBUG@
 LDFLAGS_OPTIMIZE	= @LDFLAGS_OPTIMIZE@
 LDFLAGS			= @LDFLAGS_DEFAULT@ @LDFLAGS@
 
+# Extra flags for linking tclsh only (not libtcl or test extensions), e.g. an
+# export list: -Wl,--dynamic-list=FILE or -Wl,-exported_symbols_list,FILE.
+TCLSH_LDFLAGS		=
+
 # If you use the setenv, putenv, or unsetenv procedures to modify environment
 # variables in your application and you'd like those modifications to appear
 # in the "env" Tcl variable, switch the comments on the two lines below so
@@ -844,7 +848,7 @@ tclLibObjs:
 objs: ${OBJS}
 
 ${TCL_EXE}: ${TCLSH_OBJS} ${TCL_LIB_FILE} ${TCL_STUB_LIB_FILE} ${TCL_ZIP_FILE}
-	${CC} ${CFLAGS} ${LDFLAGS} ${TCLSH_OBJS} \
+	${CC} ${CFLAGS} ${LDFLAGS} ${TCLSH_LDFLAGS} ${TCLSH_OBJS} \
 		@TCL_BUILD_LIB_SPEC@ ${TCL_STUB_LIB_FILE} ${LIBS} @EXTRA_TCLSH_LIBS@ \
 		${CC_SEARCH_FLAGS} -o ${TCL_EXE}
 	@if test "${ZIPFS_BUILD}" = "2" ; then \
