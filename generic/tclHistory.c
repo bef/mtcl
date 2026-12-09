@@ -16,6 +16,14 @@
 #include "tclInt.h"
 
 /*
+ * -DTCL_NO_HISTORY: there is no [history] command (history.tcl is left out of
+ * the library), so Tcl_RecordAndEval and Tcl_RecordAndEvalObj only evaluate.
+ * They must not call [::history add] then: through [unknown] in an interactive
+ * shell that could run an external program named "history".
+ */
+
+#ifndef TCL_NO_HISTORY
+/*
  * Type of the assocData structure used to hold the reference to the [history
  * add] subcommand, used in Tcl_RecordAndEvalObj.
  */
@@ -32,6 +40,7 @@ typedef struct {
  */
 
 static Tcl_InterpDeleteProc DeleteHistoryObjs;
+#endif /* !TCL_NO_HISTORY */
 
 /*
  *----------------------------------------------------------------------
@@ -120,7 +129,9 @@ Tcl_RecordAndEvalObj(
 				 * in global variable context instead of the
 				 * current procedure. */
 {
-    int result, call = 1;
+    int result;
+#ifndef TCL_NO_HISTORY
+    int call = 1;
     Tcl_CmdInfo info;
     HistoryObjs *histObjsPtr =
 	    (HistoryObjs *)Tcl_GetAssocData(interp, HISTORY_OBJS_KEY, NULL);
@@ -172,6 +183,7 @@ Tcl_RecordAndEvalObj(
 	    return TCL_ERROR;
 	}
     }
+#endif /* !TCL_NO_HISTORY */
 
     /*
      * Execute the command.
@@ -184,6 +196,7 @@ Tcl_RecordAndEvalObj(
     return result;
 }
 
+#ifndef TCL_NO_HISTORY
 /*
  *----------------------------------------------------------------------
  *
@@ -212,6 +225,7 @@ DeleteHistoryObjs(
     TclDecrRefCount(histObjsPtr->addObj);
     Tcl_Free(histObjsPtr);
 }
+#endif /* !TCL_NO_HISTORY */
 
 /*
  * Local Variables:
