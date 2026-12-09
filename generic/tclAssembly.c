@@ -32,6 +32,8 @@
 #include "tclCompile.h"
 #include "tclOOInt.h"
 
+#ifndef TCL_NO_ASSEMBLER /* -DTCL_NO_ASSEMBLER leaves out the whole file */
+
 /*
  * Structure that represents a range of instructions in the bytecode.
  */
@@ -4345,6 +4347,8 @@ FreeAssembleCodeInternalRep(
     TclReleaseByteCode(codePtr);
 }
 
+#endif /* !TCL_NO_ASSEMBLER */
+
 /*
  * Local Variables:
  * mode: c
