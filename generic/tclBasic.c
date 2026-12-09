@@ -411,8 +411,10 @@ static const CmdInfo builtInCmds[] = {
 };
 
 static const UnsupportedCmdInfo unsupportedCmds[] = {
+#ifndef TCL_NO_DISASSEMBLER
     {"disassemble",	Tcl_DisassembleObjCmd,	NULL,			NULL,	INT2PTR(0)},
     {"getbytecode",	Tcl_DisassembleObjCmd,	NULL,			NULL,	INT2PTR(1)},
+#endif
     {"representation",	Tcl_RepresentationCmd,	NULL,			NULL,	NULL},
 #ifndef TCL_NO_ASSEMBLER
     {"assemble",	Tcl_AssembleObjCmd,	TclCompileAssembleCmd,	TclNRAssembleObjCmd, NULL},

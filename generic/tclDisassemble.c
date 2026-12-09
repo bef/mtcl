@@ -18,10 +18,20 @@
 #include "tclOOInt.h"
 
 /*
+ * -DTCL_NO_DISASSEMBLER leaves out ::tcl::unsupported::disassemble and
+ * getbytecode. The formatting code stays when TCL_COMPILE_DEBUG needs it;
+ * TclGetInnerContext (error stacks) always stays.
+ */
+
+#if !defined(TCL_NO_DISASSEMBLER) || defined(TCL_COMPILE_DEBUG)
+#   define NEED_FORMATTER
+#endif
+
+/*
  * Prototypes for procedures defined later in this file:
  */
 
-static Tcl_Obj *	DisassembleByteCodeAsDicts(Tcl_Obj *objPtr);
+#ifdef NEED_FORMATTER
 static Tcl_Obj *	DisassembleByteCodeObj(Tcl_Obj *objPtr);
 static int		FormatInstruction(ByteCode *codePtr,
 			    const unsigned char *pc, Tcl_Obj *bufferObj);
@@ -29,6 +39,10 @@ static void		GetLocationInformation(Proc *procPtr,
 			    Tcl_Obj **fileObjPtr, int *linePtr);
 static void		PrintSourceToObj(Tcl_Obj *appendObj,
 			    const char *stringPtr, Tcl_Size maxChars);
+#endif
+#ifndef TCL_NO_DISASSEMBLER
+static Tcl_Obj *	DisassembleByteCodeAsDicts(Tcl_Obj *objPtr);
+#endif
 static void		UpdateStringOfInstName(Tcl_Obj *objPtr);
 
 /*
@@ -60,6 +74,7 @@ static const Tcl_ObjType instNameType = {
 	(inst) = irPtr->wideValue;					\
     } while (0)
 
+#ifdef NEED_FORMATTER
 /*
  *----------------------------------------------------------------------
  *
@@ -110,6 +125,8 @@ GetLocationInformation(
     }
 }
 
+#endif /* NEED_FORMATTER */
+
 #ifdef TCL_COMPILE_DEBUG
 /*
  *----------------------------------------------------------------------
@@ -237,6 +254,7 @@ TclPrintSource(
 }
 #endif /* TCL_COMPILE_DEBUG */
 
+#ifdef NEED_FORMATTER
 /*
  *----------------------------------------------------------------------
  *
@@ -755,6 +773,8 @@ FormatInstruction(
     return numBytes;
 }
 
+#endif /* NEED_FORMATTER */
+
 /*
  *----------------------------------------------------------------------
  *
@@ -930,6 +950,7 @@ UpdateStringOfInstName(
     }
 }
 
+#ifdef NEED_FORMATTER
 /*
  *----------------------------------------------------------------------
  *
@@ -1005,6 +1026,9 @@ PrintSourceToObj(
     Tcl_AppendToObj(appendObj, "\"", -1);
 }
 
+#endif /* NEED_FORMATTER */
+
+#ifndef TCL_NO_DISASSEMBLER
 /*
  *----------------------------------------------------------------------
  *
@@ -1641,6 +1665,8 @@ Tcl_DisassembleObjCmd(
     return TCL_OK;
 }
 
+#endif /* !TCL_NO_DISASSEMBLER */
+
 /*
  * Local Variables:
  * mode: c
