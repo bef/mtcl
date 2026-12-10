@@ -947,6 +947,8 @@ Tcl_SetMaxBlockTime2(
     }
 }
 
+#if TCL_THREADS
+/* Without threads, tclThread.c has a no-op Tcl_ConditionWait. */
 void
 Tcl_ConditionWait(
     Tcl_Condition *condPtr,
@@ -961,6 +963,7 @@ Tcl_ConditionWait(
 	Tcl_ConditionWait2(condPtr, mutexPtr, timePtr->sec * US_PER_S + timePtr->usec);
     }
 }
+#endif /* TCL_THREADS */
 
 /*
  *----------------------------------------------------------------------

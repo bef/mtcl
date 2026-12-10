@@ -15,6 +15,7 @@
 #   define _GNU_SOURCE		/* For pthread_getattr_np() */
 #endif
 #include "tclInt.h"
+#include <pthread.h>		/* Also without TCL_THREADS: TclpGetCStackLimit */
 #if defined(__FreeBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
 #   include <pthread_np.h>
 #elif defined(__sun)
