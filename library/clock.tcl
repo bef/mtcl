@@ -960,10 +960,9 @@ proc ::tcl::clock::SetupTimeZone { timezone {alias {}} } {
 		"time zone \"$timezone\" not found"
 	}
 	variable MINWIDE
-	if {
-	    [regexp {^([-+])(\d\d)(?::?(\d\d)(?::?(\d\d))?)?} $timezone \
-		    -> s hh mm ss]
-	} then {
+	if { [llength [set offset [ParseNumericOffset $timezone]]] } {
+
+	    lassign $offset s hh mm ss
 	    # Make a fixed offset
 
 	    ::scan $hh %d hh
@@ -1192,6 +1191,78 @@ proc ::tcl::clock::GuessWindowsTimeZone {} {
 
     return [dict get $WinZoneInfo $data]
 }
+#----------------------------------------------------------------------
+#
+# ParseNumericOffset --
+#
+#	Splits a time zone given as a numeric offset from Greenwich,
+#	[+-]hh[[:]mm[[:]ss]] with anything after it ignored.
+#
+# Parameters:
+#	tz -- Time zone specification
+#
+# Results:
+#	A list {sign hh mm ss}, with mm and ss empty when absent, or an
+#	empty list if 'tz' does not start with an offset.
+#
+# Side effects:
+#	None.
+#
+#----------------------------------------------------------------------
+
+proc ::tcl::clock::ParseNumericOffset { tz } {
+    if {[string index $tz 0] ni {- +}} {
+	return {}
+    }
+    set r [list [string index $tz 0]]
+    set i 1
+    foreach part {hh mm ss} {
+	if {$part ne "hh" && [string index $tz $i] eq ":"} {
+	    incr i
+	}
+	set d [string range $tz $i [expr {$i + 1}]]
+	if {[string length $d] != 2 || ![string is digit $d]} {
+	    break
+	}
+	lappend r $d
+	incr i 2
+    }
+    if {[llength $r] < 2} {
+	return {}
+    }
+    return [lrange [lappend r {} {}] 0 3]
+}
+
+#----------------------------------------------------------------------
+#
+# UnsafeTimeZonePath --
+#
+#	Tells whether a time zone file name could reach outside the time
+#	zone directory: an absolute path, a drive or volume prefix
+#	("C:", "zipfs:"), or a path component that starts with "..".
+#
+# Parameters:
+#	fileName -- Name of the time zone file
+#
+# Results:
+#	1 if the name is unsafe, 0 otherwise.
+#
+# Side effects:
+#	None.
+#
+#----------------------------------------------------------------------
+
+proc ::tcl::clock::UnsafeTimeZonePath { fileName } {
+    set rest [string trimleft $fileName \
+	    abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ]
+    return [expr {
+	[string match {[/\\]*} $fileName]
+	|| ($rest ne $fileName && [string index $rest 0] eq ":")
+	|| [string match ..* $fileName]
+	|| [string match {*[/\\]..*} $fileName]
+    }]
+}
+
 
 #----------------------------------------------------------------------
 #
@@ -1223,7 +1294,7 @@ proc ::tcl::clock::LoadTimeZoneFile { fileName } {
     # is security sensitive.  Make sure that the path name cannot escape the
     # given directory.
 
-    if { [regexp {^[/\\]|^[a-zA-Z]+:|(?:^|[/\\])\.\.} $fileName] } {
+    if { [UnsafeTimeZonePath $fileName] } {
 	return -code error \
 	    -errorcode [list CLOCK badTimeZone :$fileName] \
 	    "time zone \":$fileName\" not valid"
@@ -1263,7 +1334,7 @@ proc ::tcl::clock::LoadZoneinfoFile { fileName } {
     # is security sensitive.  Make sure that the path name cannot escape the
     # given directory.
 
-    if { [regexp {^[/\\]|^[a-zA-Z]+:|(?:^|[/\\])\.\.} $fileName] } {
+    if { [UnsafeTimeZonePath $fileName] } {
 	return -code error \
 	    -errorcode [list CLOCK badTimeZone :$fileName] \
 	    "time zone \":$fileName\" not valid"
@@ -1518,105 +1589,159 @@ proc ::tcl::clock::ReadZoneinfoFile {fileName fname} {
 #----------------------------------------------------------------------
 
 proc ::tcl::clock::ParsePosixTimeZone { tz } {
-    if {[regexp -expanded -nocase -- {
-	^
-	# 1 - Standard time zone name
-	([[:alpha:]]+ | <[-+[:alnum:]]+>)
-	# 2 - Standard time zone offset, signum
-	([-+]?)
-	# 3 - Standard time zone offset, hours
-	([[:digit:]]{1,2})
-	(?:
-	    # 4 - Standard time zone offset, minutes
-	    : ([[:digit:]]{1,2})
-	    (?:
-		# 5 - Standard time zone offset, seconds
-		: ([[:digit:]]{1,2} )
-	    )?
-	)?
-	(?:
-	    # 6 - DST time zone name
-	    ([[:alpha:]]+ | <[-+[:alnum:]]+>)
-	    (?:
-		(?:
-		    # 7 - DST time zone offset, signum
-		    ([-+]?)
-		    # 8 - DST time zone offset, hours
-		    ([[:digit:]]{1,2})
-		    (?:
-			# 9 - DST time zone offset, minutes
-			: ([[:digit:]]{1,2})
-			(?:
-			    # 10 - DST time zone offset, seconds
-			    : ([[:digit:]]{1,2})
-			)?
-		    )?
-		)?
-		(?:
-		    ,
-		    (?:
-			# 11 - Optional J in n and Jn form 12 - Day of year
-			( J ? )	( [[:digit:]]+ )
-			| M
-			# 13 - Month number 14 - Week of month 15 - Day of week
-			( [[:digit:]] + )
-			[.] ( [[:digit:]] + )
-			[.] ( [[:digit:]] + )
-		    )
-		    (?:
-			# 16 - Start time of DST - hours
-			/ ( [-+]?[[:digit:]]{1,3} )
-			(?:
-			    # 17 - Start time of DST - minutes
-			    : ( [[:digit:]]{1,2} )
-			    (?:
-				# 18 - Start time of DST - seconds
-				: ( [[:digit:]]{1,2} )
-			    )?
-			)?
-		    )?
-		    ,
-		    (?:
-			# 19 - Optional J in n and Jn form 20 - Day of year
-			( J ? )	( [[:digit:]]+ )
-			| M
-			# 21 - Month number 22 - Week of month 23 - Day of week
-			( [[:digit:]] + )
-			[.] ( [[:digit:]] + )
-			[.] ( [[:digit:]] + )
-		    )
-		    (?:
-			# 24 - End time of DST - hours
-			/ ( [-+]?[[:digit:]]{1,3} )
-			(?:
-			    # 25 - End time of DST - minutes
-			    : ( [[:digit:]]{1,2} )
-			    (?:
-				# 26 - End time of DST - seconds
-				: ( [[:digit:]]{1,2} )
-			    )?
-			)?
-		    )?
-		)?
-	    )?
-	)?
-	$
-    } $tz -> x(stdName) x(stdSignum) x(stdHours) x(stdMinutes) x(stdSeconds) \
-	     x(dstName) x(dstSignum) x(dstHours) x(dstMinutes) x(dstSeconds) \
-	     x(startJ) x(startDayOfYear) \
-	     x(startMonth) x(startWeekOfMonth) x(startDayOfWeek) \
-	     x(startHours) x(startMinutes) x(startSeconds) \
-	     x(endJ) x(endDayOfYear) \
-	     x(endMonth) x(endWeekOfMonth) x(endDayOfWeek) \
-	     x(endHours) x(endMinutes) x(endSeconds)] } {
+    # A scanner rather than a regular expression: the expression this
+    # replaces (-nocase with [:alpha:] and [:alnum:]) took 3.6 MB of heap
+    # once compiled, and compiled expressions stay cached. Every optional
+    # part of the rule starts with a character of its own, so the scanner
+    # does not need to backtrack.
+
+    set x {}
+    foreach field {
+	stdName stdSignum stdHours stdMinutes stdSeconds
+	dstName dstSignum dstHours dstMinutes dstSeconds
+	startJ startDayOfYear startMonth startWeekOfMonth startDayOfWeek
+	startHours startMinutes startSeconds
+	endJ endDayOfYear endMonth endWeekOfMonth endDayOfWeek
+	endHours endMinutes endSeconds
+    } {
+	dict set x $field {}
+    }
+    set i 0
+    if {![catch {
+	dict set x stdName [PosixName $tz i]
+	PosixTime $tz i x std 2
+	set c [string index $tz $i]
+	if {$c eq "<" || [string is alpha -strict $c]} {
+	    dict set x dstName [PosixName $tz i]
+	    set c [string index $tz $i]
+	    if {$c in {- +} || [string is digit -strict $c]} {
+		PosixTime $tz i x dst 2
+	    }
+	    if {[string index $tz $i] eq ","} {
+		incr i
+		PosixRule $tz i x start
+		if {[string index $tz $i] ne ","} {
+		    error "comma expected"
+		}
+		incr i
+		PosixRule $tz i x end
+	    }
+	}
+	if {$i != [string length $tz]} {
+	    error "unexpected characters"
+	}
+    }]} {
 	# it's a good timezone
 
-	return [array get x]
+	return $x
     }
 
     return -code error\
 	-errorcode [list CLOCK badTimeZone $tz] \
 	"unable to parse time zone specification \"$tz\""
+}
+
+#----------------------------------------------------------------------
+#
+# PosixName, PosixDigits, PosixTime, PosixRule --
+#
+#	Parts of the scanner in ParsePosixTimeZone. Each reads one item of
+#	the time zone specification 'tz' at the index in the caller's
+#	variable 'iVar' and advances it, or throws an error.
+#
+#	PosixName returns a time zone name: letters, or <[-+[:alnum:]]+>.
+#	PosixDigits returns 1 to 'max' digits (max < 0: any number).
+#	PosixTime stores [sign]hours[:minutes[:seconds]] in the fields
+#	'prefix'Signum, Hours, Minutes and Seconds of the dictionary in the
+#	caller's variable 'xVar'; hours have 1 to 'max' digits. For start
+#	and end times there is no Signum field, the sign stays with Hours.
+#	PosixRule stores a DST start or end rule, Jn, n or Mm.w.d with an
+#	optional /time, in the 'prefix' fields of the dictionary.
+#
+#----------------------------------------------------------------------
+
+proc ::tcl::clock::PosixName {tz iVar} {
+    upvar 1 $iVar i
+    set j $i
+    if {[string index $tz $i] eq "<"} {
+	incr i
+	while {[set c [string index $tz $i]] in {- +}
+		|| [string is alnum -strict $c]} {
+	    incr i
+	}
+	if {$i == $j + 1 || [string index $tz $i] ne ">"} {
+	    error "bad time zone name"
+	}
+	incr i
+    } else {
+	while {[string is alpha -strict [string index $tz $i]]} {
+	    incr i
+	}
+	if {$i == $j} {
+	    error "time zone name expected"
+	}
+    }
+    return [string range $tz $j [expr {$i - 1}]]
+}
+
+proc ::tcl::clock::PosixDigits {tz iVar {max -1}} {
+    upvar 1 $iVar i
+    set j $i
+    while {($max < 0 || $i - $j < $max)
+	    && [string is digit -strict [string index $tz $i]]} {
+	incr i
+    }
+    if {$i == $j} {
+	error "digit expected"
+    }
+    return [string range $tz $j [expr {$i - 1}]]
+}
+
+proc ::tcl::clock::PosixTime {tz iVar xVar prefix max} {
+    upvar 1 $iVar i $xVar x
+    set sign {}
+    if {[string index $tz $i] in {- +}} {
+	set sign [string index $tz $i]
+	incr i
+    }
+    if {$prefix in {std dst}} {
+	dict set x ${prefix}Signum $sign
+	set sign {}
+    }
+    dict set x ${prefix}Hours $sign[PosixDigits $tz i $max]
+    foreach field {Minutes Seconds} {
+	if {[string index $tz $i] ne ":"} {
+	    break
+	}
+	incr i
+	dict set x $prefix$field [PosixDigits $tz i 2]
+    }
+}
+
+proc ::tcl::clock::PosixRule {tz iVar xVar prefix} {
+    upvar 1 $iVar i $xVar x
+    set c [string index $tz $i]
+    if {$c in {M m}} {
+	incr i
+	dict set x ${prefix}Month [PosixDigits $tz i]
+	foreach field {WeekOfMonth DayOfWeek} {
+	    if {[string index $tz $i] ne "."} {
+		error "period expected"
+	    }
+	    incr i
+	    dict set x $prefix$field [PosixDigits $tz i]
+	}
+    } else {
+	if {$c in {J j}} {
+	    dict set x ${prefix}J $c
+	    incr i
+	}
+	dict set x ${prefix}DayOfYear [PosixDigits $tz i]
+    }
+    if {[string index $tz $i] eq "/"} {
+	incr i
+	PosixTime $tz i x $prefix 3
+    }
 }
 
 #----------------------------------------------------------------------
