@@ -78,15 +78,22 @@ const EnsembleImplMap tclZlibImplMap[] = {
 };
 
 /*
+ * [::zlib::pkgconfig] describes the bundled zlib, which stays in the core.
  * The package sets up the rest of what TclZlibInit does in a default build
- * (the ::tcl::zlib namespace, [::zlib::pkgconfig], [package provide
- * tcl::zlib]).
+ * (the ::tcl::zlib namespace, [package provide tcl::zlib]); until it is
+ * loaded, tcl::zlib is not present.
  */
 
 int
 TclZlibInit(
-    TCL_UNUSED(Tcl_Interp *))
+    Tcl_Interp *interp)
 {
+    Tcl_Config cfg[2];
+
+    cfg[0].key = "zlibVersion";
+    cfg[0].value = zlibVersion();
+    cfg[1].key = NULL;
+    Tcl_RegisterConfig(interp, "zlib", cfg, "utf-8");
     return TCL_OK;
 }
 
