@@ -3879,7 +3879,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
  * part of the C API. See tclPkg.c.
  */
 
-#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB)
+#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
+	|| defined(TCL_MOD_COMPILE)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
