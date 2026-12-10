@@ -12,6 +12,8 @@
 
 #include "tclInt.h"
 
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
+
 /*
  * Autopurge flag. Process-global because of the way Tcl manages child
  * processes (see tclPipe.c).
@@ -984,6 +986,28 @@ TclProcessWait(
     return result;
 }
 
+#ifdef BUILD_exec
+/*
+ * The package tcl::exec sets up the tables itself: the core's
+ * TclSetUpProcessCmd (tclPipeCore.c) only exports the ensemble.
+ */
+
+void
+TclProcessInitTables(void)
+{
+    if (infoTablesInitialized == 0) {
+	Tcl_MutexLock(&infoTablesMutex);
+	if (infoTablesInitialized == 0) {
+	    Tcl_InitHashTable(&infoTablePerPid, TCL_ONE_WORD_KEYS);
+	    Tcl_InitHashTable(&infoTablePerResolvedPid, TCL_ONE_WORD_KEYS);
+	    infoTablesInitialized = 1;
+	}
+	Tcl_MutexUnlock(&infoTablesMutex);
+    }
+}
+#endif /* BUILD_exec */
+#endif /* !TCL_MOD_EXEC || BUILD_exec */
+
 /*
  * Local Variables:
  * mode: c

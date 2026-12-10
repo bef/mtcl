@@ -1553,7 +1553,7 @@ tclPanic.o: $(GENERIC_DIR)/tclPanic.c
 tclPathObj.o: $(GENERIC_DIR)/tclPathObj.c $(FSHDR)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclPathObj.c
 
-tclPipe.o: $(GENERIC_DIR)/tclPipe.c
+tclPipe.o: $(GENERIC_DIR)/tclPipe.c $(GENERIC_DIR)/tclPipeCore.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclPipe.c
 
 tclPkg.o: $(GENERIC_DIR)/tclPkg.c

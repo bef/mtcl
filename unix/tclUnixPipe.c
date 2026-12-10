@@ -37,6 +37,7 @@
 #define MakeFile(fd)	((TclFile)INT2PTR((fd) + 1))
 #define GetFd(file)	((int)PTR2INT(file) - 1)
 
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 /*
  * This structure describes per-instance state of a pipe based channel.
  */
@@ -96,7 +97,9 @@ static const Tcl_ChannelType pipeChannelType = {
     NULL,			/* Thread action proc. */
     NULL			/* Truncation proc. */
 };
+#endif
 
+#ifndef BUILD_exec
 /*
  *----------------------------------------------------------------------
  *
@@ -411,7 +414,9 @@ TclpCloseFile(
     Tcl_DeleteFileHandler(fd);
     return close(fd);
 }
+#endif
 
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 /*
  *---------------------------------------------------------------------------
  *
@@ -938,7 +943,9 @@ TclpCreateCommandChannel(
 	    statePtr, mode);
     return statePtr->channel;
 }
+#endif
 
+#ifndef BUILD_exec
 /*
  *----------------------------------------------------------------------
  *
@@ -981,7 +988,9 @@ Tcl_CreatePipe(
 
     return TCL_OK;
 }
+#endif
 
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 /*
  *----------------------------------------------------------------------
  *
@@ -1369,7 +1378,9 @@ PipeGetHandleProc(
     }
     return TCL_ERROR;
 }
+#endif
 
+#ifndef BUILD_exec
 /*
  *----------------------------------------------------------------------
  *
@@ -1402,7 +1413,9 @@ Tcl_WaitPid(
 	}
     }
 }
+#endif
 
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 /*
  *----------------------------------------------------------------------
  *
@@ -1466,7 +1479,9 @@ Tcl_PidObjCmd(
     }
     return TCL_OK;
 }
+#endif
 
+#ifndef BUILD_exec
 /*
  *----------------------------------------------------------------------
  *
@@ -1487,6 +1502,7 @@ void
 TclpFinalizePipes(void)
 {
 }
+#endif
 
 /*
  * Local Variables:

@@ -12,6 +12,7 @@
 
 #include "tclInt.h"
 
+#ifndef BUILD_exec
 /*
  * A linked list of the following structures is used to keep track of child
  * processes that have been detached but haven't exited yet, so we can make
@@ -27,6 +28,9 @@ typedef struct Detached {
 
 static Detached *detList = NULL;/* List of all detached proceses. */
 TCL_DECLARE_MUTEX(pipeMutex)	/* Guard access to detList. */
+#endif /* !BUILD_exec */
+
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 
 /*
  * Declarations for local functions defined in this file:
@@ -158,6 +162,9 @@ FileForRedirect(
     Tcl_SetErrorCode(interp, "TCL", "OPERATION", "EXEC", "SYNTAX", (char *)NULL);
     return NULL;
 }
+#endif
+
+#ifndef BUILD_exec
 
 /*
  *----------------------------------------------------------------------
@@ -242,6 +249,9 @@ Tcl_ReapDetachedProcs(void)
     }
     Tcl_MutexUnlock(&pipeMutex);
 }
+#endif /* !BUILD_exec */
+
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 
 /*
  *----------------------------------------------------------------------
@@ -1106,6 +1116,11 @@ Tcl_OpenCommandChannel(
     }
     return NULL;
 }
+#endif
+
+#if defined(TCL_MOD_EXEC) && !defined(BUILD_exec)
+#include "tclPipeCore.c"
+#endif
 
 /*
  * Local Variables:

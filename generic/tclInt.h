@@ -3880,7 +3880,7 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
  */
 
 #if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
-	|| defined(TCL_MOD_REFCHAN)
+	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -3980,6 +3980,47 @@ typedef struct {
 				/* NULL when the package is linked into the
 				 * core's program. */
 } TclRefchanHooks;
+#endif
+
+#ifdef TCL_MOD_EXEC
+/*
+ * Pipelines and child processes as the package tcl::exec (tclPipeCore.c):
+ * [exec], [pid <channel>], the [tcl::process] subcommands and the C API
+ * behind [open "|..."] call the package's functions. The core keeps the
+ * file-handle functions, Tcl_WaitPid, Tcl_CreatePipe and the list of
+ * detached processes. The package, when it is a shared library, gets the
+ * core functions that no stubs table has through setCore.
+ */
+typedef struct {
+    int (*chanCaughtErrorBypass)(Tcl_Interp *interp, Tcl_Channel chan);
+    int (*unixSetBlockingMode)(int fd, int mode);
+} TclExecCore;
+typedef struct {
+    Tcl_ObjCmdProc2 *execCmd;
+    Tcl_ObjCmdProc2 *pidCmd;
+    const EnsembleImplMap *processMap;
+				/* [tcl::process] list, status, purge,
+				 * autopurge, in the core's order. */
+    Tcl_Channel (*openCommandChannel)(Tcl_Interp *interp, Tcl_Size argc,
+	    const char **argv, int flags);
+    Tcl_Size (*createPipeline)(Tcl_Interp *interp, Tcl_Size argc,
+	    const char **argv, Tcl_Pid **pidArrayPtr, TclFile *inPipePtr,
+	    TclFile *outPipePtr, TclFile *errFilePtr);
+    int (*cleanupChildren)(Tcl_Interp *interp, Tcl_Size numPids,
+	    Tcl_Pid *pidPtr, Tcl_Channel errorChan);
+    int (*createProcess)(Tcl_Interp *interp, size_t argc, const char **argv,
+	    TclFile inputFile, TclFile outputFile, TclFile errorFile,
+	    Tcl_Pid *pidPtr);
+    Tcl_Channel (*createCommandChannel)(TclFile readFile, TclFile writeFile,
+	    TclFile errorFile, size_t numPids, Tcl_Pid *pidPtr);
+    void (*getAndDetachPids)(Tcl_Interp *interp, Tcl_Channel chan);
+    int (*processWait)(Tcl_Pid pid, int options, int *codePtr,
+	    Tcl_Obj **msgObjPtr, Tcl_Obj **errorObjPtr);
+				/* Returns a TclProcessWaitStatus. */
+    void (*setCore)(const TclExecCore *core);
+				/* NULL when the package is linked into the
+				 * core's program. */
+} TclExecHooks;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

@@ -13,6 +13,8 @@
 #include "tclIO.h"
 #include "tclTomMath.h"
 
+#ifndef BUILD_exec
+
 /*
  * Callback structure for accept callback in a TCP server.
  */
@@ -920,6 +922,9 @@ ChanIsBinaryCmd(
     return TCL_OK;
 }
 
+#endif /* !BUILD_exec */
+
+#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
 /*
  *----------------------------------------------------------------------
  *
@@ -1124,6 +1129,9 @@ errorWithOpenChannel:
     (void)Tcl_CloseEx(NULL, chan, 0);
     return TCL_ERROR;
 }
+#endif
+
+#ifndef BUILD_exec
 
 /*
  *---------------------------------------------------------------------------
@@ -2150,6 +2158,8 @@ TclSetUpChanCmd(
     TclDictPutString(NULL, mapObj, "configure", "::fconfigure");
     return Tcl_SetEnsembleMappingDict(interp, ensemble, mapObj);
 }
+#endif /* !BUILD_exec */
+
 
 /*
  * Local Variables:
