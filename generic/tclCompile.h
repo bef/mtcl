@@ -1032,6 +1032,18 @@ typedef struct InstructionDesc {
 MODULE_SCOPE InstructionDesc const tclInstructionTable[];
 
 /*
+ * Compilers built outside the core (the shared build of the module
+ * tcl::compile, see tclCompLean.h) reach the table through a pointer that
+ * the core hands over.
+ */
+#ifdef TCL_INSTRUCTION_TABLE_PTR
+MODULE_SCOPE const InstructionDesc *TCL_INSTRUCTION_TABLE_PTR;
+#   define TclInstructionTable	TCL_INSTRUCTION_TABLE_PTR
+#else
+#   define TclInstructionTable	tclInstructionTable
+#endif
+
+/*
  * Constants used by INST_STRING_CLASS to indicate character classes. These
  * correspond closely by name with what [string is] can support, but there is
  * no requirement to keep the values the same.
@@ -1497,7 +1509,7 @@ TclUpdateStackReqs(
     Tcl_Size i,
     CompileEnv *envPtr)
 {
-    Tcl_Size delta = tclInstructionTable[op].stackEffect;
+    Tcl_Size delta = TclInstructionTable[op].stackEffect;
     if (delta) {
 	if (delta == INT_MIN) {
 	    if (i > INT_MAX || i < INT_MIN+2) {

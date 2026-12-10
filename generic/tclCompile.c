@@ -15,6 +15,8 @@
 #include "tclInt.h"
 #define ALLOW_DEPRECATED_OPCODES
 #include "tclCompile.h"
+#define TCL_COMP_LEAN_NO_REMAP
+#include "tclCompLean.h"
 
 /*
  * Variable that controls whether compilation tracing is enabled and, if so,
@@ -5189,6 +5191,169 @@ RecordByteCodeStats(
 }
 #endif /* TCL_COMPILE_STATS */
 
+#if defined(TCL_MOD_COMPILE) && !defined(TCL_NO_COLD_COMPILERS) \
+	&& !defined(BUILD_compile)
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclFwdCompile<name> --
+ *
+ *	The compile procs of the cold set (tclCompLean.h) when the module
+ *	tcl::compile provides them: each forwards to the module's compiler,
+ *	loading the module on the first call. When the module can't be
+ *	loaded (not installed, "off", a safe interpreter without an ancestor
+ *	that may load it), the forwarder returns TCL_ERROR without a trace in
+ *	the interpreter, so the command is compiled as a plain invocation;
+ *	the interpreter remembers that and doesn't try again (unless the
+ *	package system wasn't set up yet: see CompileLoadTransient).
+ *
+ *----------------------------------------------------------------------
+ */
+
+static const void *compileHooks = NULL;
+static const TclCompileHooks *readyHooks = NULL;
+				/* compileHooks once the core functions have
+				 * been handed over: read without the lock
+				 * of TclGetModuleHooks. */
+static void		CompileHooksFound(const void *hooks);
+static const TclModule compileModule = {
+    "tcl::compile", "Compile", &compileHooks, CompileHooksFound
+};
+#define COMPILE_FAILED_KEY "tcl::compile failed"
+
+/*
+ * Set in a thread while it loads the package: the scripts that load it
+ * (also in an ancestor of a safe interpreter) compile cold commands too.
+ */
+
+static Tcl_ThreadDataKey compileLoadingKey;
+
+/*
+ * The core functions the module's compilers use that no stubs table has;
+ * handed over once, before the first compile through the module.
+ */
+
+static const TclCompileCore compileCore = {
+#define TCL_COMPILE_CORE_ENTRY(name) &name,
+    TCL_COMPILE_CORE(TCL_COMPILE_CORE_ENTRY)
+#undef TCL_COMPILE_CORE_ENTRY
+    0
+};
+
+static void
+CompileHooksFound(
+    const void *hooks)
+{
+    const TclCompileHooks *hooksPtr = (const TclCompileHooks *)hooks;
+
+    if (hooksPtr->size == sizeof(TclCompileHooks)
+	    && hooksPtr->setCore != NULL) {
+	hooksPtr->setCore(&compileCore);
+    }
+}
+
+/*
+ * Whether the error in interp after a failed load means "not yet" rather
+ * than "never": while the init script runs, [package unknown] names a
+ * handler that doesn't exist yet (TCL LOOKUP COMMAND), and the cold commands
+ * the init script compiles must not keep the package from being loaded
+ * later.
+ */
+
+static int
+CompileLoadTransient(
+    Tcl_Interp *interp)
+{
+    Tcl_Obj *options = Tcl_GetReturnOptions(interp, TCL_ERROR);
+    Tcl_Obj *key, *code = NULL, *word = NULL;
+    int transient = 0;
+
+    TclNewLiteralStringObj(key, "-errorcode");
+    Tcl_IncrRefCount(key);
+    Tcl_IncrRefCount(options);
+    if (Tcl_DictObjGet(NULL, options, key, &code) == TCL_OK && code != NULL
+	    && Tcl_ListObjIndex(NULL, code, 1, &word) == TCL_OK
+	    && word != NULL) {
+	transient = (strcmp(TclGetString(word), "LOOKUP") == 0);
+    }
+    Tcl_DecrRefCount(options);
+    Tcl_DecrRefCount(key);
+    return transient;
+}
+
+static const TclCompileHooks *
+GetCompileHooks(
+    Tcl_Interp *interp)
+{
+    const TclCompileHooks *hooksPtr;
+    Tcl_InterpState state;
+    int *loadingPtr, transient = 0;
+
+    if (readyHooks != NULL) {
+	return readyHooks;
+    }
+    loadingPtr = (int *)Tcl_GetThreadData(&compileLoadingKey, sizeof(int));
+    if (interp == NULL || *loadingPtr
+	    || Tcl_GetAssocData(interp, COMPILE_FAILED_KEY, NULL) != NULL) {
+	return NULL;
+    }
+    *loadingPtr = 1;
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    hooksPtr = (const TclCompileHooks *)TclGetModuleHooks(interp,
+	    &compileModule);
+    if (hooksPtr == NULL) {
+	transient = CompileLoadTransient(interp);
+    }
+    (void) Tcl_RestoreInterpState(interp, state);
+    *loadingPtr = 0;
+    if (hooksPtr == NULL || hooksPtr->size != sizeof(TclCompileHooks)) {
+	if (!transient) {
+	    Tcl_SetAssocData(interp, COMPILE_FAILED_KEY, NULL,
+		    (void *) interp);
+	}
+	return NULL;
+    }
+    readyHooks = hooksPtr;
+    return hooksPtr;
+}
+
+/*
+ * Each forwarder only passes on the position of its compiler in the table,
+ * as the last argument so that it is a single jump.
+ */
+
+static TCL_NOINLINE int
+CompileForward(
+    Tcl_Interp *interp,
+    Tcl_Parse *parsePtr,
+    Command *cmdPtr,
+    CompileEnv *envPtr,
+    size_t offset)
+{
+    const TclCompileHooks *hooksPtr = GetCompileHooks(interp);
+
+    if (hooksPtr == NULL) {
+	return TCL_ERROR;
+    }
+    return (*(CompileProc *const *)((const char *)hooksPtr + offset))(
+	    interp, parsePtr, cmdPtr, envPtr);
+}
+
+#define TCL_FWD_DEFINE(name) \
+    int									\
+    TclFwdCompile##name(						\
+	Tcl_Interp *interp,						\
+	Tcl_Parse *parsePtr,						\
+	Command *cmdPtr,						\
+	CompileEnv *envPtr)						\
+    {									\
+	return CompileForward(interp, parsePtr, cmdPtr, envPtr,		\
+		offsetof(TclCompileHooks, name));			\
+    }
+TCL_COLD_COMPILERS(TCL_FWD_DEFINE)
+#undef TCL_FWD_DEFINE
+#endif /* TCL_MOD_COMPILE */
+
 /*
  * Local Variables:
  * mode: c
