@@ -1,0 +1,320 @@
+# init.tcl (minimal variant) --
+#
+# Startup file for builds that pack this directory over the script library
+# (unix/Makefile.in, ZIP_OVERLAY). It behaves like library/init.tcl but costs
+# less memory:
+#
+# - Rarely used code is defined in initlazy.tcl, which is sourced the first
+#   time it is needed: the interactive part of "unknown" (running programs,
+#   history substitution, command abbreviation) and tcl::CopyDirectory.
+#   auto_execok is lazy in library/init.tcl already (autoexecok.tcl).
+# - Proc bodies carry no comments, because a proc keeps its body text.
+# - auto_qualify uses no regular expression: each compiled regular expression
+#   stays in the per-thread regexp cache, and costs kilobytes of heap.
+#
+# Keep the code in step with library/init.tcl. The comments there explain it.
+#
+# Copyright © 1991-1993 The Regents of the University of California.
+# Copyright © 1994-1996 Sun Microsystems, Inc.
+# Copyright © 1998-1999 Scriptics Corporation.
+# Copyright © 2004 Kevin B. Kenny.
+# Copyright © 2018 Sean Woods
+#
+# All rights reserved.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+#
+
+package require -exact tcl 9.1.1
+
+tcl::InitAutoPath
+
+namespace eval tcl::Pkg {}
+
+if {![interp issafe] && $tcl_platform(os) eq "Darwin"
+	&& $tcl_platform(platform) eq "unix"} {
+    package unknown {::tcl::tm::UnknownHandler \
+	    {::tcl::MacOSXPkgUnknown ::tclPkgUnknown}}
+} else {
+    package unknown {::tcl::tm::UnknownHandler ::tclPkgUnknown}
+}
+
+if {[namespace which -command exec] eq ""} {
+    set auto_noexec 1
+}
+
+if {[namespace which -command tclLog] eq ""} {
+    proc tclLog {string} {
+	catch {puts stderr $string}
+    }
+}
+
+# unknown --
+# Autoloads the command, see library/init.tcl. The interactive part is in
+# ::tcl::UnknownInteractive (initlazy.tcl). It is reached by tailcall, so it
+# runs at the level of "unknown" and its [uplevel 1] and [return -level]
+# work as they do in library/init.tcl.
+
+proc unknown args {
+    variable ::tcl::UnknownPending
+    global auto_noload tcl_interactive errorInfo errorCode
+
+    if {[info exists errorInfo]} {
+	set savedErrorInfo $errorInfo
+    }
+    if {[info exists errorCode]} {
+	set savedErrorCode $errorCode
+    }
+
+    set name [lindex $args 0]
+    if {![info exists auto_noload]} {
+	if {[info exists UnknownPending($name)]} {
+	    return -code error "self-referential recursion\
+		    in \"unknown\" for command \"$name\""
+	}
+	set UnknownPending($name) pending
+	set ret [catch {
+		auto_load $name [uplevel 1 {::namespace current}]
+	} msg opts]
+	unset UnknownPending($name)
+	if {$ret != 0} {
+	    dict append opts -errorinfo "\n    (autoloading \"$name\")"
+	    return -options $opts $msg
+	}
+	if {![array size UnknownPending]} {
+	    unset UnknownPending
+	}
+	if {$msg} {
+	    if {[info exists savedErrorCode]} {
+		set ::errorCode $savedErrorCode
+	    } else {
+		unset -nocomplain ::errorCode
+	    }
+	    if {[info exists savedErrorInfo]} {
+		set errorInfo $savedErrorInfo
+	    } else {
+		unset -nocomplain errorInfo
+	    }
+	    set code [catch {uplevel 1 $args} msg opts]
+	    if {$code ==  1} {
+		set errInfo [dict get $opts -errorinfo]
+		set errCode [dict get $opts -errorcode]
+		set cinfo $args
+		if {[string length [encoding convertto utf-8 $cinfo]] > 150} {
+		    set cinfo [string range $cinfo 0 150]
+		    while {[string length [encoding convertto utf-8 $cinfo]] > 150} {
+			set cinfo [string range $cinfo 0 end-1]
+		    }
+		    append cinfo ...
+		}
+		set tail "\n    (\"uplevel\" body line 1)\n    invoked\
+			from within\n\"uplevel 1 \$args\""
+		set expect "$msg\n    while executing\n\"$cinfo\"$tail"
+		if {$errInfo eq $expect} {
+		    dict unset opts -errorinfo
+		    dict incr opts -level
+		    return -options $opts $msg
+		}
+		set last [string last $tail $errInfo]
+		if {$last + [string length $tail] != [string length $errInfo]} {
+		    return -options $opts $msg
+		}
+		set errInfo [string range $errInfo 0 $last-1]
+		set tail "\"$cinfo\""
+		set last [string last $tail $errInfo]
+		if {$last < 0 || $last + [string length $tail] != [string length $errInfo]} {
+		    return -code error -errorcode $errCode \
+			    -errorinfo $errInfo $msg
+		}
+		set errInfo [string range $errInfo 0 $last-1]
+		set tail "\n    invoked from within\n"
+		set last [string last $tail $errInfo]
+		if {$last + [string length $tail] == [string length $errInfo]} {
+		    return -code error -errorcode $errCode \
+			    -errorinfo [string range $errInfo 0 $last-1] $msg
+		}
+		set tail "\n    while executing\n"
+		set last [string last $tail $errInfo]
+		if {$last + [string length $tail] == [string length $errInfo]} {
+		    return -code error -errorcode $errCode \
+			    -errorinfo [string range $errInfo 0 $last-1] $msg
+		}
+		return -options $opts $msg
+	    } else {
+		dict incr opts -level
+		return -options $opts $msg
+	    }
+	}
+    }
+
+    if {([info level] == 1) && ([info script] eq "")
+	    && [info exists tcl_interactive] && $tcl_interactive} {
+	tailcall ::tcl::UnknownInteractive {*}$args
+    }
+    return -code error -errorcode [list TCL LOOKUP COMMAND $name] \
+	"invalid command name \"$name\""
+}
+
+proc auto_load {cmd {namespace {}}} {
+    global auto_index auto_path
+
+    if {$namespace eq ""} {
+	set namespace [uplevel 1 [list ::namespace current]]
+    }
+    set nameList [auto_qualify $cmd $namespace]
+    if {$cmd ni $nameList} {lappend nameList $cmd}
+
+    foreach name $nameList [set _sub_load_cmd {
+	if {[info exists auto_index($name)]} {
+	    namespace inscope :: $auto_index($name)
+	    if {[namespace which -command $name] ne ""} {
+		return 1
+	    }
+	}
+    }]
+
+    if {![info exists auto_path]} {
+	return 0
+    }
+    if {![auto_load_index]} {
+	return 0
+    }
+
+    foreach name $nameList $_sub_load_cmd
+
+    return 0
+}
+
+proc ::tcl::Pkg::source {filename} {
+    if {[interp issafe]} {
+	uplevel 1 [list ::source $filename]
+    } else {
+	uplevel 1 [list ::source -nopkg $filename]
+    }
+}
+
+proc auto_load_index {} {
+    variable ::tcl::auto_oldpath
+    global auto_index auto_path
+
+    if {[info exists auto_oldpath] && ($auto_oldpath eq $auto_path)} {
+	return 0
+    }
+    set auto_oldpath $auto_path
+
+    set issafe [interp issafe]
+    for {set i [expr {[llength $auto_path] - 1}]} {$i >= 0} {incr i -1} {
+	set dir [lindex $auto_path $i]
+	set f ""
+	if {$issafe} {
+	    catch {source [file join $dir tclIndex]}
+	} elseif {[catch {set f [open [file join $dir tclIndex]]}]} {
+	    continue
+	} else {
+	    set error [catch {
+		fconfigure $f -encoding utf-8 -eofchar \x1A
+		set id [gets $f]
+		if {$id eq "# Tcl autoload index file, version 2.0"} {
+		    eval [read $f]
+		} elseif {$id eq "# Tcl autoload index file: each line identifies a Tcl"} {
+		    while {[gets $f line] >= 0} {
+			if {([string index $line 0] eq "#") \
+				|| ([llength $line] != 2)} {
+			    continue
+			}
+			set name [lindex $line 0]
+			set auto_index($name) \
+				"::tcl::Pkg::source [file join $dir [lindex $line 1]]"
+		    }
+		} else {
+		    error "[file join $dir tclIndex] isn't a proper Tcl index file"
+		}
+	    } msg opts]
+	    if {$f ne ""} {
+		close $f
+	    }
+	    if {$error} {
+		return -options $opts $msg
+	    }
+	}
+    }
+    return 1
+}
+
+# auto_qualify --
+# As in library/init.tcl, but runs of two or more colons are collapsed to
+# "::" (and counted) without [regsub -all {::+}].
+
+proc auto_qualify {cmd namespace} {
+    set n 0
+    set s 0
+    set out {}
+    while {[set i [string first :: $cmd $s]] >= 0} {
+	append out [string range $cmd $s $i-1] ::
+	incr n
+	for {set s [expr {$i + 2}]} {[string index $cmd $s] eq ":"} {incr s} {}
+    }
+    if {$n} {
+	set cmd $out[string range $cmd $s end]
+    }
+
+    if {[string match ::* $cmd]} {
+	if {$n > 1} {
+	    return [list $cmd]
+	} else {
+	    return [list [string range $cmd 2 end]]
+	}
+    }
+    if {$n == 0} {
+	if {$namespace eq "::"} {
+	    return [list $cmd]
+	} else {
+	    return [list ${namespace}::$cmd $cmd]
+	}
+    } elseif {$namespace eq "::"} {
+	return [list ::$cmd]
+    } else {
+	return [list ${namespace}::$cmd ::$cmd]
+    }
+}
+
+proc auto_import {pattern} {
+    global auto_index
+
+    if {![string match *::* $pattern]} {
+	return
+    }
+
+    set ns [uplevel 1 [list ::namespace current]]
+    set patternList [auto_qualify $pattern $ns]
+
+    auto_load_index
+
+    foreach pattern $patternList {
+	foreach name [array names auto_index $pattern] {
+	    if {([namespace which -command $name] eq "")
+		    && ([namespace qualifiers $pattern] eq [namespace qualifiers $name])} {
+		namespace inscope :: $auto_index($name)
+	    }
+	}
+    }
+}
+
+# Lazy loaders: the first call sources the file that defines the real
+# command, which replaces the loader, and then calls it.
+
+proc auto_execok arg {
+    uplevel #0 [list ::tcl::Pkg::source [file join [info library] autoexecok.tcl]]
+    tailcall auto_execok $arg
+}
+
+proc ::tcl::UnknownInteractive args {
+    uplevel #0 [list ::tcl::Pkg::source [file join [info library] initlazy.tcl]]
+    tailcall ::tcl::UnknownInteractive {*}$args
+}
+
+proc ::tcl::CopyDirectory {action src dest} {
+    uplevel #0 [list ::tcl::Pkg::source [file join [info library] initlazy.tcl]]
+    tailcall ::tcl::CopyDirectory $action $src $dest
+}

@@ -759,6 +759,10 @@ ZIP_PROG_VFSSEARCH	= @ZIP_PROG_VFSSEARCH@
 # Files of the script library to leave out of the zip, relative to library/,
 # e.g. "http cookiejar tzdata encoding/cp9*.enc" (see unix/zipExclude.sh).
 ZIP_EXCLUDE		=
+# A directory whose files and folders are copied over the script library in
+# the zip, replacing what has the same name, e.g. "$(TOP_DIR)/library/minimal"
+# for the smaller init.tcl. Applied before ZIP_EXCLUDE.
+ZIP_OVERLAY		=
 SHARED_BUILD		= @SHARED_BUILD@
 INSTALL_LIBRARIES	= @INSTALL_LIBRARIES@
 INSTALL_MSGS		= @INSTALL_MSGS@
@@ -811,7 +815,14 @@ ${TCL_ZIP_FILE}: ${ZIP_INSTALL_OBJS} ${TCL_LIBRARY_FILES}
 	    cp -a $(TOP_DIR)/library/* ${TCL_VFS_PATH}; \
 	fi
 	mv ${TCL_VFS_PATH}/manifest.txt ${TCL_VFS_PATH}/pkgIndex.tcl
-	rm -rf ${TCL_VFS_PATH}/dde
+	rm -rf ${TCL_VFS_PATH}/dde ${TCL_VFS_PATH}/minimal
+	@if test -n "${ZIP_OVERLAY}"; then \
+	    echo "copying ${ZIP_OVERLAY} over ${TCL_VFS_PATH}"; \
+	    for f in ${ZIP_OVERLAY}/*; do \
+		rm -rf "${TCL_VFS_PATH}/`basename "$$f"`" && \
+		cp -R "$$f" ${TCL_VFS_PATH}/ || exit 1; \
+	    done; \
+	fi
 	@if test -n "${ZIP_EXCLUDE}"; then \
 	    echo "excluding from ${TCL_VFS_PATH}: ${ZIP_EXCLUDE}"; \
 	    $(SHELL) $(UNIX_DIR)/zipExclude.sh ${TCL_VFS_PATH} '${ZIP_EXCLUDE}'; \
