@@ -2304,8 +2304,9 @@ Tcl_PkgInitStubsCheck(
  *
  *	Stands in for a command of a package that is part of the core in a
  *	default build: loads the package, which replaces this command, and
- *	calls the real command with the same arguments in the same frame (so
- *	that error messages through an ensemble stay the same). The
+ *	calls the real command with the same arguments in the same frame and
+ *	with the same ensemble rewrite (so that error messages through an
+ *	ensemble stay the same). The
  *	interpreter state is kept, so loading the package leaves no trace in
  *	errorInfo. The client data is a TclLazyCommand, so this can also be
  *	the command of an ensemble's EnsembleImplMap entry.
@@ -2328,7 +2329,11 @@ TclLazyObjCmd(
     Tcl_Obj *const *objv)	/* Parameter values */
 {
     const TclLazyCommand *lazyPtr = (const TclLazyCommand *)clientData;
+    Interp *iPtr = (Interp *)interp;
     Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
+    Tcl_Obj *const *sourceObjs = iPtr->ensembleRewrite.sourceObjs;
+    Tcl_Size numRemovedObjs = iPtr->ensembleRewrite.numRemovedObjs;
+    Tcl_Size numInsertedObjs = iPtr->ensembleRewrite.numInsertedObjs;
     Tcl_CmdInfo info;
 
     if (Tcl_PkgRequireEx(interp, lazyPtr->package, NULL, 0, NULL) == NULL) {
@@ -2336,6 +2341,15 @@ TclLazyObjCmd(
 	return TCL_ERROR;
     }
     (void) Tcl_RestoreInterpState(interp, state);
+
+    /*
+     * Loading the package runs scripts, which reset the ensemble rewrite
+     * that [wrong # args] messages of the real command depend on.
+     */
+
+    iPtr->ensembleRewrite.sourceObjs = sourceObjs;
+    iPtr->ensembleRewrite.numRemovedObjs = numRemovedObjs;
+    iPtr->ensembleRewrite.numInsertedObjs = numInsertedObjs;
     if (!Tcl_GetCommandInfo(interp, lazyPtr->name, &info)
 	    || info.objProc2 == TclLazyObjCmd) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
