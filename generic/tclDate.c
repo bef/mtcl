@@ -90,6 +90,12 @@
 #include "tclInt.h"
 
 /*
+ * With TCL_MOD_CLOCK this file belongs to the package tcl::clock, not to
+ * the core (see tclClock.c).
+ */
+#if !defined(TCL_MOD_CLOCK) || defined(BUILD_clock)
+
+/*
  * Bison generates several labels that happen to be unused. Several compilers
  * don't like that, and complain. Simply disable the warning to silence them.
  */
@@ -2786,6 +2792,8 @@ TclClockFreeScan(
     return status;
 }
 
+#endif /* !TCL_MOD_CLOCK || BUILD_clock */
+
 /*
  * Local Variables:
  * mode: c
