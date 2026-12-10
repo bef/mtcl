@@ -3871,6 +3871,25 @@ MODULE_SCOPE Tcl_ObjCmdProc2 TclChanPostEventObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 TclChanPopObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 TclChanPushObjCmd;
 MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
+
+/*
+ * Helpers for core parts that are packages ("modules") in this build: lazy
+ * commands that load the package on their first call, and the table of
+ * functions ("hooks") through which the core reaches a package that backs
+ * part of the C API. See tclPkg.c.
+ */
+
+#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE)
+#   define TCL_MOD_HELPERS
+typedef struct {
+    const char *package;	/* Package that creates the command. */
+    const char *name;		/* Fully qualified command name. */
+} TclLazyCommand;
+MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
+			    const TclLazyCommand *commands);
+MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
+			    const char *package, const void **cachePtr);
+#endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_ConcatObjCmd;

@@ -2296,6 +2296,150 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
+#ifdef TCL_MOD_HELPERS
+/*
+ *----------------------------------------------------------------------
+ *
+ * LazyObjCmd --
+ *
+ *	Stands in for a command of a package that is part of the core in a
+ *	default build: loads the package, which replaces this command, and
+ *	calls the real command with the same arguments in the same frame (so
+ *	that error messages through an ensemble stay the same). The
+ *	interpreter state is kept, so loading the package leaves no trace in
+ *	errorInfo.
+ *
+ * Results:
+ *	A standard Tcl result: the real command's, or the error from
+ *	[package require].
+ *
+ * Side effects:
+ *	Loads the package.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+LazyObjCmd(
+    void *clientData,		/* The TclLazyCommand. */
+    Tcl_Interp *interp,		/* Tcl interpreter */
+    Tcl_Size objc,		/* Parameter count */
+    Tcl_Obj *const *objv)	/* Parameter values */
+{
+    const TclLazyCommand *lazyPtr = (const TclLazyCommand *)clientData;
+    Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
+    Tcl_CmdInfo info;
+
+    if (Tcl_PkgRequireEx(interp, lazyPtr->package, NULL, 0, NULL) == NULL) {
+	Tcl_DiscardInterpState(state);
+	return TCL_ERROR;
+    }
+    (void) Tcl_RestoreInterpState(interp, state);
+    if (!Tcl_GetCommandInfo(interp, lazyPtr->name, &info)
+	    || info.objProc2 == LazyObjCmd) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"package %s did not create \"%s\"", lazyPtr->package,
+		lazyPtr->name));
+	Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "LAZY", (char *)NULL);
+	return TCL_ERROR;
+    }
+    return info.objProc2(info.objClientData2, interp, objc, objv);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclCreateLazyCommands --
+ *
+ *	Creates a lazy command (LazyObjCmd) for each entry of an array that
+ *	ends with an entry whose name is NULL.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Creates commands; the array must stay valid as long as they exist.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclCreateLazyCommands(
+    Tcl_Interp *interp,
+    const TclLazyCommand *commands)
+{
+    for (; commands->name != NULL; commands++) {
+	Tcl_CreateObjCommand2(interp, commands->name, LazyObjCmd,
+		(void *)commands, NULL);
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclGetModuleHooks --
+ *
+ *	Returns the table of functions ("hooks") of a package that backs part
+ *	of the core's C API. The package's init function stores the address
+ *	of its table as interpreter AssocData under the package name. The
+ *	first table found is cached in *cachePtr for the whole process (a
+ *	package that provides hooks cannot be unloaded). Without a cached
+ *	table, the table is looked up in interp, after [package require] if
+ *	needed.
+ *
+ * Results:
+ *	The table, or NULL when it is not available: then, if interp is not
+ *	NULL, its result holds the error.
+ *
+ * Side effects:
+ *	May load the package.
+ *
+ *----------------------------------------------------------------------
+ */
+
+TCL_DECLARE_MUTEX(moduleHooksMutex)
+
+const void *
+TclGetModuleHooks(
+    Tcl_Interp *interp,		/* May be NULL. */
+    const char *package,	/* Package name, also the AssocData key. */
+    const void **cachePtr)	/* Process-wide cache of the table. */
+{
+    const void *hooks;
+    Tcl_InterpState state;
+
+    Tcl_MutexLock(&moduleHooksMutex);
+    hooks = *cachePtr;
+    Tcl_MutexUnlock(&moduleHooksMutex);
+    if (hooks != NULL) {
+	return hooks;
+    }
+    if (interp == NULL) {
+	return NULL;
+    }
+    hooks = Tcl_GetAssocData(interp, package, NULL);
+    if (hooks == NULL) {
+	state = Tcl_SaveInterpState(interp, TCL_OK);
+	if (Tcl_PkgRequireEx(interp, package, NULL, 0, NULL) == NULL) {
+	    Tcl_DiscardInterpState(state);
+	    return NULL;
+	}
+	(void) Tcl_RestoreInterpState(interp, state);
+	hooks = Tcl_GetAssocData(interp, package, NULL);
+	if (hooks == NULL) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "package %s did not register its functions", package));
+	    Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "HOOKS", (char *)NULL);
+	    return NULL;
+	}
+    }
+    Tcl_MutexLock(&moduleHooksMutex);
+    *cachePtr = hooks;
+    Tcl_MutexUnlock(&moduleHooksMutex);
+    return hooks;
+}
+#endif /* TCL_MOD_HELPERS */
+
 /*
  * Local Variables:
  * mode: c

@@ -198,64 +198,20 @@ const EnsembleImplMap tclClockImplMap[] = {
 #ifdef TCL_MOD_CLOCK
 /*
  * The commands that the package tcl::clock creates. Until it is loaded,
- * each of these names is a lazy command (ClockLazyObjCmd).
+ * each of these names is a lazy command (TclCreateLazyCommands).
  */
-static const char *const clockEngineCommands[] = {
-    TCL_CLOCK_NS "::add", TCL_CLOCK_NS "::format", TCL_CLOCK_NS "::scan",
-    TCL_CLOCK_NS "::getenv", TCL_CLOCK_NS "::ConvertLocalToUTC",
-    TCL_CLOCK_NS "::GetDateFields",
-    TCL_CLOCK_NS "::GetJulianDayFromEraYearMonthDay",
-    TCL_CLOCK_NS "::GetJulianDayFromEraYearWeekDay",
-    "::tcl::unsupported::clock::configure",
-    NULL
+static const TclLazyCommand clockEngineCommands[] = {
+    {"tcl::clock", TCL_CLOCK_NS "::add"},
+    {"tcl::clock", TCL_CLOCK_NS "::format"},
+    {"tcl::clock", TCL_CLOCK_NS "::scan"},
+    {"tcl::clock", TCL_CLOCK_NS "::getenv"},
+    {"tcl::clock", TCL_CLOCK_NS "::ConvertLocalToUTC"},
+    {"tcl::clock", TCL_CLOCK_NS "::GetDateFields"},
+    {"tcl::clock", TCL_CLOCK_NS "::GetJulianDayFromEraYearMonthDay"},
+    {"tcl::clock", TCL_CLOCK_NS "::GetJulianDayFromEraYearWeekDay"},
+    {"tcl::clock", "::tcl::unsupported::clock::configure"},
+    {NULL, NULL}
 };
-
-/*
- *----------------------------------------------------------------------
- *
- * ClockLazyObjCmd --
- *
- *	Stands in for a command of the package tcl::clock: loads the package,
- *	which replaces this command, and calls the real command with the same
- *	arguments in the same frame (so that error messages through the
- *	[clock] ensemble stay the same). The interpreter state is kept, so
- *	loading the package leaves no trace in errorInfo.
- *
- * Results:
- *	A standard Tcl result: the real command's, or the error from
- *	[package require tcl::clock].
- *
- * Side effects:
- *	Loads the package tcl::clock.
- *
- *----------------------------------------------------------------------
- */
-
-static int
-ClockLazyObjCmd(
-    void *clientData,		/* Name of the command (clockEngineCommands) */
-    Tcl_Interp *interp,		/* Tcl interpreter */
-    Tcl_Size objc,		/* Parameter count */
-    Tcl_Obj *const *objv)	/* Parameter values */
-{
-    const char *name = (const char *)clientData;
-    Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
-    Tcl_CmdInfo info;
-
-    if (Tcl_PkgRequireEx(interp, "tcl::clock", NULL, 0, NULL) == NULL) {
-	Tcl_DiscardInterpState(state);
-	return TCL_ERROR;
-    }
-    (void) Tcl_RestoreInterpState(interp, state);
-    if (!Tcl_GetCommandInfo(interp, name, &info)
-	    || info.objProc2 == ClockLazyObjCmd) {
-	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-		"package tcl::clock did not create \"%s\"", name));
-	Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "CLOCK", (char *)NULL);
-	return TCL_ERROR;
-    }
-    return info.objProc2(info.objClientData2, interp, objc, objv);
-}
 
 /*
  *----------------------------------------------------------------------
@@ -278,8 +234,6 @@ void
 TclClockInit(
     Tcl_Interp *interp)		/* Tcl interpreter */
 {
-    const char *const *namePtr;
-
     /*
      * Safe interps get [::clock] as alias to a parent, so do not need their
      * own copies of the support routines.
@@ -288,10 +242,7 @@ TclClockInit(
     if (Tcl_IsSafe(interp)) {
 	return;
     }
-    for (namePtr = clockEngineCommands; *namePtr != NULL; namePtr++) {
-	Tcl_CreateObjCommand2(interp, *namePtr, ClockLazyObjCmd,
-		(void *)*namePtr, NULL);
-    }
+    TclCreateLazyCommands(interp, clockEngineCommands);
     Tcl_CreateObjCommand2(interp, TCL_CLOCK_NS "::catch", TclSafeCatchCmd,
 	    NULL, NULL);
 }
