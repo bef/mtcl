@@ -3921,6 +3921,39 @@ typedef struct {
 } TclUnicodeHooks;
 MODULE_SCOPE const TclModule tclUnicodeModule;
 #endif
+
+#ifdef TCL_MOD_ZLIB
+/*
+ * The functions the core gets from the package tcl::zlib (tclZlibCore.c):
+ * the Tcl_Zlib* functions it does not implement itself, the stream
+ * command's function (for [info cmdtype]), and zlib's deflate for zipfs.
+ * The z_stream pointers are void * here, so that this header needs no zlib.h.
+ */
+typedef struct {
+    int (*zlibDeflate)(Tcl_Interp *interp, int format, Tcl_Obj *data,
+	    int level, Tcl_Obj *gzipHeaderDictObj);
+    int (*zlibInflate)(Tcl_Interp *interp, int format, Tcl_Obj *data,
+	    Tcl_Size buffersize, Tcl_Obj *gzipHeaderDictObj);
+    int (*streamInit)(Tcl_Interp *interp, int mode, int format, int level,
+	    Tcl_Obj *dictObj, Tcl_ZlibStream *zshandle);
+    Tcl_Obj *(*streamGetCommandName)(Tcl_ZlibStream zshandle);
+    int (*streamEof)(Tcl_ZlibStream zshandle);
+    int (*streamChecksum)(Tcl_ZlibStream zshandle);
+    int (*streamPut)(Tcl_ZlibStream zshandle, Tcl_Obj *data, int flush);
+    int (*streamGet)(Tcl_ZlibStream zshandle, Tcl_Obj *data,
+	    Tcl_Size count);
+    int (*streamClose)(Tcl_ZlibStream zshandle);
+    int (*streamReset)(Tcl_ZlibStream zshandle);
+    void (*streamSetCompressionDictionary)(Tcl_ZlibStream zshandle,
+	    Tcl_Obj *compressionDictionaryObj);
+    Tcl_ObjCmdProc2 *streamCmdProc;
+    int (*deflateInit2)(void *strm, int level, int method, int windowBits,
+	    int memLevel, int strategy);
+    int (*deflate)(void *strm, int flush);
+    int (*deflateEnd)(void *strm);
+} TclZlibHooks;
+MODULE_SCOPE const TclZlibHooks *TclZlibGetHooks(Tcl_Interp *interp);
+#endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_ConcatObjCmd;

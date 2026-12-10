@@ -31,6 +31,15 @@
 #define TCL_ZLIB_VERSION	"2.0.1"
 
 /*
+ * With TCL_MOD_ZLIB the binding is the package tcl::zlib (built from this
+ * file with BUILD_zlib as well); the core has only tclZlibCore.c.
+ */
+
+#if defined(TCL_MOD_ZLIB) && !defined(BUILD_zlib)
+#include "tclZlibCore.c"
+#else /* !TCL_MOD_ZLIB || BUILD_zlib */
+
+/*
  * Magic flags used with wbits fields to indicate that we're handling the gzip
  * format or automatic detection of format. Putting it here is slightly less
  * gross!
@@ -4166,7 +4175,8 @@ TclZlibInit(
 
     return Tcl_PkgProvideEx(interp, "tcl::zlib", TCL_ZLIB_VERSION, NULL);
 }
-
+#endif /* !TCL_MOD_ZLIB || BUILD_zlib */
+
 /*
  * Local Variables:
  * mode: c

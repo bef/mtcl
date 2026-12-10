@@ -81,6 +81,22 @@
 #include "zutil.h"
 #include "crc32.h"
 
+#ifdef TCL_MOD_ZLIB
+/*
+ * zlib's deflate is in the package tcl::zlib in this build (tclZlibCore.c);
+ * ZipFSMkZipOrImg gets its functions before ZipAddFile uses them. Reading
+ * archives only needs inflate, which stays in the core.
+ */
+#   undef deflateInit2
+#   define deflateInit2(strm, level, method, windowBits, memLevel, strategy) \
+	TclZlibGetHooks(NULL)->deflateInit2((strm), (level), (method), \
+		(windowBits), (memLevel), (strategy))
+#   define deflate(strm, flush) \
+	TclZlibGetHooks(NULL)->deflate((strm), (flush))
+#   define deflateEnd(strm) \
+	TclZlibGetHooks(NULL)->deflateEnd(strm)
+#endif
+
 static const z_crc_t* crc32tab;
 
 /*
@@ -3457,6 +3473,11 @@ ZipFSMkZipOrImg(
      * Caller has verified that the number of arguments is correct.
      */
 
+#ifdef TCL_MOD_ZLIB
+    if (TclZlibGetHooks(interp) == NULL) {
+	return TCL_ERROR;
+    }
+#endif
     passBuf[0] = 0;
     if (passwordObj != NULL) {
 	pw = TclGetStringFromObj(passwordObj, &pwlen);
