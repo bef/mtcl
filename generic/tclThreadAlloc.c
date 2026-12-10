@@ -136,9 +136,11 @@ static void	AtForkRelease(void);
 static void	LockBucket(Cache *cachePtr, int bucket);
 static void	UnlockBucket(Cache *cachePtr, int bucket);
 static void	PutBlocks(Cache *cachePtr, int bucket, size_t numMove);
+#ifndef TCL_THREAD_ALLOC_OBJS_ONLY
 static int	GetBlocks(Cache *cachePtr, int bucket);
 static Block *	Ptr2Block(void *ptr);
 static void *	Block2Ptr(Block *blockPtr, int bucket, size_t reqSize);
+#endif
 static void	MoveObjs(Cache *fromPtr, Cache *toPtr, size_t numMove);
 static void	PutObjs(Cache *fromPtr, size_t numMove);
 
@@ -286,6 +288,44 @@ TclFreeAllocCache(
     TclpSysFree(cachePtr);
 }
 
+#ifdef TCL_THREAD_ALLOC_OBJS_ONLY
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclpAlloc, TclpFree, TclpRealloc --
+ *
+ *	With -DTCL_THREAD_ALLOC_OBJS_ONLY, only Tcl_Obj's come from the
+ *	per-thread caches (no lock on the hot path); all other memory comes
+ *	straight from the system allocator. The buckets below round every
+ *	block up to a power of two after a header, dirty whole chunks at once
+ *	and never give memory back, which a small system cannot afford.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void *
+TclpAlloc(
+    size_t reqSize)
+{
+    return TclpSysAlloc(reqSize);
+}
+
+void
+TclpFree(
+    void *ptr)
+{
+    TclpSysFree(ptr);
+}
+
+void *
+TclpRealloc(
+    void *ptr,
+    size_t reqSize)
+{
+    return TclpSysRealloc(ptr, reqSize);
+}
+#else /* !TCL_THREAD_ALLOC_OBJS_ONLY */
+
 /*
  *----------------------------------------------------------------------
  *
@@ -489,6 +529,7 @@ TclpRealloc(
     }
     return newPtr;
 }
+#endif /* TCL_THREAD_ALLOC_OBJS_ONLY */
 
 /*
  *----------------------------------------------------------------------
@@ -765,6 +806,7 @@ PutObjs(
     fromPtr->lastPtr = lastPtr;
 }
 
+#ifndef TCL_THREAD_ALLOC_OBJS_ONLY
 /*
  *----------------------------------------------------------------------
  *
@@ -819,6 +861,7 @@ Ptr2Block(
 #endif
     return blockPtr;
 }
+#endif /* !TCL_THREAD_ALLOC_OBJS_ONLY */
 
 /*
  *----------------------------------------------------------------------
@@ -916,6 +959,7 @@ PutBlocks(
     cachePtr->buckets[bucket].lastPtr = lastPtr;
 }
 
+#ifndef TCL_THREAD_ALLOC_OBJS_ONLY
 /*
  *----------------------------------------------------------------------
  *
@@ -1031,6 +1075,7 @@ GetBlocks(
     }
     return 1;
 }
+#endif /* !TCL_THREAD_ALLOC_OBJS_ONLY */
 
 /*
  *----------------------------------------------------------------------
