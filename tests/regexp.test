@@ -82,6 +82,14 @@ test regexp-1.13 {regexp ***= metasyntax} {
     set re "***=y"
     regexp -- $re $string
 } 0
+test regexp-1.14 {regexp ***= metasyntax: glob specials} {
+    set re "***=[string repeat {*?[]\\} 60]"
+    list [regexp -- $re x] [regexp -- $re "a[string range $re 4 end]b"]
+} {0 1}
+test regexp-1.15 {regexp ***= metasyntax: glob specials} {
+    set re "***=[string repeat * 104]"
+    list [regexp -- $re x] [regexp -- $re [string repeat * 105]]
+} {0 1}
 
 test regexp-2.1 {getting substrings back from regexp} {
     set foo {}

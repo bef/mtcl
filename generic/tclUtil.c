@@ -4596,7 +4596,7 @@ TclReToGlob(
 	 * escape every character and have * at each end.
 	 */
 
-	Tcl_DStringSetLength(dsPtr, reStrLen + 2);
+	Tcl_DStringSetLength(dsPtr, 2 * reStrLen + 2);
 	dsStr = dsStrStart = Tcl_DStringValue(dsPtr);
 	*dsStr++ = '*';
 	for (p = reStr + 4; p < strEnd; p++) {
