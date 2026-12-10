@@ -21,6 +21,7 @@
 #include "tclOOInt.h"
 #include "tclCompile.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 #include <math.h>
 
 /*
