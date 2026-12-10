@@ -1254,6 +1254,13 @@ TclOOReleaseClassContents(
     }
 
     /*
+     * Cached call chains may name this class's methods, which are freed
+     * below: make every chain of this foundation invalid.
+     */
+
+    fPtr->epoch++;
+
+    /*
      * Stop using the class for definition information.
      */
 

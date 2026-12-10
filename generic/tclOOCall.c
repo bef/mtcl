@@ -1519,9 +1519,16 @@ TclOOGetStereotypeCallChain(
 
     callPtr = (CallChain *) Tcl_Alloc(sizeof(CallChain));
     memset(callPtr, 0, sizeof(CallChain));
-    callPtr->flags = flags & (PUBLIC_METHOD|PRIVATE_METHOD|FILTER_HANDLING);
+    /*
+     * Stamp the chain like one for an instance that uses the class cache, so
+     * that IsStillValid accepts it for this class's instances only, never for
+     * another object that happens to be the newest one.
+     */
+
+    callPtr->flags = (flags & (PUBLIC_METHOD|PRIVATE_METHOD|FILTER_HANDLING))
+	    | USE_CLASS_CACHE;
     callPtr->epoch = fPtr->epoch;
-    callPtr->objectCreationEpoch = fPtr->tsdPtr->nsCount;
+    callPtr->objectCreationEpoch = clsPtr->thisPtr->creationEpoch;
     callPtr->objectEpoch = clsPtr->thisPtr->epoch;
     callPtr->refCount = 1;
     callPtr->chain = callPtr->staticChain;

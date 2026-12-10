@@ -6109,6 +6109,81 @@ test oo-43.13 {TIP 524: definition namespace control: user-level introspection} 
     parent destroy
     namespace delete foodef
 } -result {{} {} ::foodef {} {}}
+test oo-44.1 {info class call: the cached chain is the class's only} -setup {
+    oo::class create S {method m {} {return S}}
+    oo::object create z
+} -body {
+    oo::objdefine S method d {} {}
+    oo::objdefine z method d0 {} {}
+    oo::objdefine z method d1 {} {}
+    set n [string cat m]
+    info class call S $n
+    list [catch {z $n} msg] $msg
+} -cleanup {
+    S destroy
+    z destroy
+    unset -nocomplain n msg
+} -result {1 {unknown method "m": must be d0, d1 or destroy}}
+test oo-44.2 {info class call: the cached chain is the class's only} -setup {
+    oo::class create S {method m {} {return S}}
+    oo::object create z
+} -body {
+    oo::objdefine S method d {} {}
+    oo::objdefine z method d0 {} {}
+    oo::objdefine z method d1 {} {}
+    set n [string cat m]
+    info class call S $n
+    S destroy
+    list [catch {z $n} msg] $msg
+} -cleanup {
+    z destroy
+    unset -nocomplain n msg
+} -result {1 {unknown method "m": must be d0, d1 or destroy}}
+# An object without per-object methods, mixins or filters uses its class's
+# chain cache once its mixin list has been cleared.
+proc ClassCached {o} {
+    oo::objdefine $o mixin -clear
+    return $o
+}
+test oo-44.3 {info class call: the cached chain is reused by instances} -setup {
+    oo::class create C {method m {} {return C}}
+} -body {
+    set n [string cat m]
+    info class call C $n
+    set o [ClassCached [C new]]
+    list [$o $n] [$o m]
+} -cleanup {
+    C destroy
+    unset -nocomplain n o
+} -result {C C}
+test oo-44.4 {info class call: deletemethod drops the cached chain} -setup {
+    oo::class create C {method m {} {return C}}
+} -body {
+    set n [string cat m]
+    info class call C $n
+    oo::define C deletemethod m
+    set o [ClassCached [C new]]
+    list [catch {$o $n} msg] $msg
+} -cleanup {
+    C destroy
+    unset -nocomplain n o msg
+} -result {1 {unknown method "m": must be destroy}}
+test oo-44.5 {deletemethod drops the chains of instances that are gone} -setup {
+    oo::class create C {method m {} {return C}}
+} -body {
+    set n [string cat m]
+    set o [ClassCached [C new]]
+    $o $n
+    $o destroy
+    oo::define C deletemethod m
+    set o [ClassCached [C new]]
+    list [catch {$o $n} msg] $msg
+} -cleanup {
+    C destroy
+    unset -nocomplain n o msg
+} -result {1 {unknown method "m": must be destroy}}
+rename ClassCached {}
+
 
 rename bgerrorIntercept {}
 cleanupTests
