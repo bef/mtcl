@@ -2328,8 +2328,32 @@ TCL_DECLARE_MUTEX(moduleHooksMutex)
  *----------------------------------------------------------------------
  */
 
+static int ModuleLoadInterp(Tcl_Interp *interp, const TclModule *modPtr);
+
 static int
 ModuleLoad(
+    Tcl_Interp *interp,
+    const TclModule *modPtr)
+{
+    Interp *iPtr = (Interp *)interp;
+    Tcl_Obj *const *sourceObjs = iPtr->ensembleRewrite.sourceObjs;
+    Tcl_Size numRemovedObjs = iPtr->ensembleRewrite.numRemovedObjs;
+    Tcl_Size numInsertedObjs = iPtr->ensembleRewrite.numInsertedObjs;
+    int code = ModuleLoadInterp(interp, modPtr);
+
+    /*
+     * Loading the package runs scripts, which reset the ensemble rewrite
+     * that [wrong # args] messages of the calling command depend on.
+     */
+
+    iPtr->ensembleRewrite.sourceObjs = sourceObjs;
+    iPtr->ensembleRewrite.numRemovedObjs = numRemovedObjs;
+    iPtr->ensembleRewrite.numInsertedObjs = numInsertedObjs;
+    return code;
+}
+
+static int
+ModuleLoadInterp(
     Tcl_Interp *interp,
     const TclModule *modPtr)
 {
@@ -2515,11 +2539,7 @@ TclLazyObjCmd(
     Tcl_Obj *const *objv)	/* Parameter values */
 {
     const TclLazyCommand *lazyPtr = (const TclLazyCommand *)clientData;
-    Interp *iPtr = (Interp *)interp;
     Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
-    Tcl_Obj *const *sourceObjs = iPtr->ensembleRewrite.sourceObjs;
-    Tcl_Size numRemovedObjs = iPtr->ensembleRewrite.numRemovedObjs;
-    Tcl_Size numInsertedObjs = iPtr->ensembleRewrite.numInsertedObjs;
     Tcl_CmdInfo info;
 
     if (TclModuleRequire(interp, lazyPtr->module) != TCL_OK) {
@@ -2527,15 +2547,6 @@ TclLazyObjCmd(
 	return TCL_ERROR;
     }
     (void) Tcl_RestoreInterpState(interp, state);
-
-    /*
-     * Loading the package runs scripts, which reset the ensemble rewrite
-     * that [wrong # args] messages of the real command depend on.
-     */
-
-    iPtr->ensembleRewrite.sourceObjs = sourceObjs;
-    iPtr->ensembleRewrite.numRemovedObjs = numRemovedObjs;
-    iPtr->ensembleRewrite.numInsertedObjs = numInsertedObjs;
     if (!Tcl_GetCommandInfo(interp, lazyPtr->name, &info)
 	    || info.objProc2 == TclLazyObjCmd) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
