@@ -1040,7 +1040,12 @@ BinaryFormatCmd(
 	    break;
 	}
 	if ((count == 0) && (cmd != '@')) {
-	    if (cmd != 'x') {
+	    /*
+	     * Consume the argument exactly as the first pass did: 'x' and 'X'
+	     * take none.
+	     */
+
+	    if ((cmd != 'x') && (cmd != 'X')) {
 		arg++;
 	    }
 	    continue;

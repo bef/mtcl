@@ -630,6 +630,12 @@ test binary-15.7 {Tcl_BinaryObjCmd: format - bug #1923966} {
 test binary-15.8 {Tcl_BinaryObjCmd: format - bug #1923966} {
     binary format x1ss 1 1
 } \x00\x01\x00\x01\x00
+test binary-15.9 {Tcl_BinaryObjCmd: format - X0 takes no argument} {
+    binary format X0s 1
+} \x01\x00
+test binary-15.10 {Tcl_BinaryObjCmd: format - X0 takes no argument} {
+    binary format X0a*x "" [string repeat B 64]
+} \x00
 
 test binary-16.1 {Tcl_BinaryObjCmd: format} {
     binary format a*X*a "foo" "z"
