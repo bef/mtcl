@@ -200,16 +200,17 @@ const EnsembleImplMap tclClockImplMap[] = {
  * The commands that the package tcl::clock creates. Until it is loaded,
  * each of these names is a lazy command (TclCreateLazyCommands).
  */
+static const TclModule clockModule = {"tcl::clock", "Clock", NULL, NULL};
 static const TclLazyCommand clockEngineCommands[] = {
-    {"tcl::clock", TCL_CLOCK_NS "::add"},
-    {"tcl::clock", TCL_CLOCK_NS "::format"},
-    {"tcl::clock", TCL_CLOCK_NS "::scan"},
-    {"tcl::clock", TCL_CLOCK_NS "::getenv"},
-    {"tcl::clock", TCL_CLOCK_NS "::ConvertLocalToUTC"},
-    {"tcl::clock", TCL_CLOCK_NS "::GetDateFields"},
-    {"tcl::clock", TCL_CLOCK_NS "::GetJulianDayFromEraYearMonthDay"},
-    {"tcl::clock", TCL_CLOCK_NS "::GetJulianDayFromEraYearWeekDay"},
-    {"tcl::clock", "::tcl::unsupported::clock::configure"},
+    {&clockModule, TCL_CLOCK_NS "::add"},
+    {&clockModule, TCL_CLOCK_NS "::format"},
+    {&clockModule, TCL_CLOCK_NS "::scan"},
+    {&clockModule, TCL_CLOCK_NS "::getenv"},
+    {&clockModule, TCL_CLOCK_NS "::ConvertLocalToUTC"},
+    {&clockModule, TCL_CLOCK_NS "::GetDateFields"},
+    {&clockModule, TCL_CLOCK_NS "::GetJulianDayFromEraYearMonthDay"},
+    {&clockModule, TCL_CLOCK_NS "::GetJulianDayFromEraYearWeekDay"},
+    {&clockModule, "::tcl::unsupported::clock::configure"},
     {NULL, NULL}
 };
 

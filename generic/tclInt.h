@@ -3879,17 +3879,30 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
  * part of the C API. See tclPkg.c.
  */
 
-#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE)
+#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB)
 #   define TCL_MOD_HELPERS
 typedef struct {
-    const char *package;	/* Package that creates the command. */
+    const char *package;	/* Package name; also the AssocData key of
+				 * its hook table. */
+    const char *prefix;		/* For [load {} <prefix> <child>], which puts
+				 * the package into a safe interpreter. */
+    const void **hooksPtr;	/* Process-wide cache of the package's hook
+				 * table, or NULL if it has none. */
+    void (*hooksProc)(const void *hooks);
+				/* Called once per process when the hook
+				 * table is first found; may be NULL. */
+} TclModule;
+typedef struct {
+    const TclModule *module;	/* Package that creates the command. */
     const char *name;		/* Fully qualified command name. */
 } TclLazyCommand;
+MODULE_SCOPE int	TclModuleRequire(Tcl_Interp *interp,
+			    const TclModule *module);
+MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
+			    const TclModule *module);
 MODULE_SCOPE Tcl_ObjCmdProc2 TclLazyObjCmd;
 MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 			    const TclLazyCommand *commands);
-MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
-			    const char *package, const void **cachePtr);
 #endif
 
 #ifdef TCL_MOD_UNICODE
@@ -3906,6 +3919,7 @@ typedef struct {
 				/* utf8proc_errmsg */
     void (*free)(void *ptr);	/* utf8proc_free */
 } TclUnicodeHooks;
+MODULE_SCOPE const TclModule tclUnicodeModule;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

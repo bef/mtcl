@@ -19,6 +19,9 @@
  * looks the table up first.
  */
 static const void *unicodeHooks = NULL;
+const TclModule tclUnicodeModule = {
+    "tcl::unicode", "Unicode", &unicodeHooks, NULL
+};
 #   define UNICODE_HOOKS ((const TclUnicodeHooks *)unicodeHooks)
 #   define utf8proc_map_custom(str, strLen, dstPtr, options, func, data) \
 	UNICODE_HOOKS->mapCustom((str), (strLen), (dstPtr), (options))
@@ -5589,7 +5592,7 @@ TclUtfNormalize(
     }
 
 #ifdef TCL_MOD_UNICODE
-    if (TclGetModuleHooks(interp, "tcl::unicode", &unicodeHooks) == NULL) {
+    if (TclGetModuleHooks(interp, &tclUnicodeModule) == NULL) {
 	return -1;
     }
 #endif

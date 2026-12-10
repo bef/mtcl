@@ -27,14 +27,14 @@
 #if defined(TCL_MOD_UNICODE) && !defined(BUILD_unicode)
 #define GRAPHEME_NS "::tcl::unsupported::grapheme::"
 static const TclLazyCommand graphemeCommands[] = {
-    {"tcl::unicode", GRAPHEME_NS "index"},
-    {"tcl::unicode", GRAPHEME_NS "length"},
-    {"tcl::unicode", GRAPHEME_NS "next"},
-    {"tcl::unicode", GRAPHEME_NS "offset"},
-    {"tcl::unicode", GRAPHEME_NS "prev"},
-    {"tcl::unicode", GRAPHEME_NS "range"},
-    {"tcl::unicode", GRAPHEME_NS "reverse"},
-    {"tcl::unicode", GRAPHEME_NS "split"}
+    {&tclUnicodeModule, GRAPHEME_NS "index"},
+    {&tclUnicodeModule, GRAPHEME_NS "length"},
+    {&tclUnicodeModule, GRAPHEME_NS "next"},
+    {&tclUnicodeModule, GRAPHEME_NS "offset"},
+    {&tclUnicodeModule, GRAPHEME_NS "prev"},
+    {&tclUnicodeModule, GRAPHEME_NS "range"},
+    {&tclUnicodeModule, GRAPHEME_NS "reverse"},
+    {&tclUnicodeModule, GRAPHEME_NS "split"}
 };
 const EnsembleImplMap tclGraphemeImplMap[] = {
     {"index",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[0], 0},

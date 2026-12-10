@@ -2298,25 +2298,211 @@ Tcl_PkgInitStubsCheck(
 }
 #ifdef TCL_MOD_HELPERS
 /*
+ * Helpers for core parts that are packages ("modules") in this build, such
+ * as tcl::clock, tcl::unicode, tcl::zlib: loading them on first use, also
+ * into safe interpreters, and the tables of functions ("hooks") through which
+ * the core calls a module that backs part of the C API.
+ */
+
+TCL_DECLARE_MUTEX(moduleHooksMutex)
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ModuleLoad --
+ *
+ *	Loads a module into an interpreter: [package require] in an
+ *	interpreter that is not safe. A safe interpreter has no package path,
+ *	so the package is required in its nearest ancestor that is not safe,
+ *	which then runs [load {} <prefix> <child>] (as for any static or
+ *	already loaded library), so that the module's SafeInit sets it up in
+ *	the safe interpreter.
+ *
+ * Results:
+ *	A standard Tcl result; on error, the message is in interp.
+ *
+ * Side effects:
+ *	Loads the package, maybe into an ancestor as well. The interpreter
+ *	state of the ancestor is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+ModuleLoad(
+    Tcl_Interp *interp,
+    const TclModule *modPtr)
+{
+    Tcl_Interp *loader = interp;
+    Tcl_InterpState state;
+    Tcl_Obj *objv[4];
+    int code, i;
+
+    while (loader != NULL && Tcl_IsSafe(loader)) {
+	loader = Tcl_GetParent(loader);
+    }
+    if (loader == interp) {
+	return (Tcl_PkgRequireEx(interp, modPtr->package, NULL, 0, NULL)
+		== NULL) ? TCL_ERROR : TCL_OK;
+    }
+    if (loader == NULL) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"can't load package %s into a safe interpreter without an"
+		" ancestor that is not safe", modPtr->package));
+	Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "UNSAFE", (char *)NULL);
+	return TCL_ERROR;
+    }
+
+    state = Tcl_SaveInterpState(loader, TCL_OK);
+    code = (Tcl_PkgRequireEx(loader, modPtr->package, NULL, 0, NULL)
+	    == NULL) ? TCL_ERROR : TCL_OK;
+    if (code == TCL_OK) {
+	code = Tcl_GetInterpPath(loader, interp);
+    }
+    if (code == TCL_OK) {
+	objv[0] = Tcl_NewStringObj("::load", TCL_AUTO_LENGTH);
+	TclNewObj(objv[1]);
+	objv[2] = Tcl_NewStringObj(modPtr->prefix, TCL_AUTO_LENGTH);
+	objv[3] = Tcl_GetObjResult(loader);
+	for (i = 0; i < 4; i++) {
+	    Tcl_IncrRefCount(objv[i]);
+	}
+	code = Tcl_EvalObjv(loader, 4, objv, TCL_EVAL_GLOBAL);
+	for (i = 0; i < 4; i++) {
+	    Tcl_DecrRefCount(objv[i]);
+	}
+    }
+    if (code != TCL_OK) {
+	Tcl_Obj *options = Tcl_GetReturnOptions(loader, code);
+
+	Tcl_SetObjResult(interp, Tcl_GetObjResult(loader));
+	Tcl_IncrRefCount(options);
+	(void) Tcl_SetReturnOptions(interp, options);
+	Tcl_DecrRefCount(options);
+	code = TCL_ERROR;
+    }
+    (void) Tcl_RestoreInterpState(loader, state);
+    return code;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclGetModuleHooks --
+ *
+ *	Returns the table of functions ("hooks") of a module that backs part
+ *	of the core's C API. The module's init function stores the address of
+ *	its table as interpreter AssocData under the package name. The first
+ *	table found is cached in *modPtr->hooksPtr for the whole process (a
+ *	module with hooks cannot be unloaded), and modPtr->hooksProc is called
+ *	with it. Without a cached table, the table is looked up in interp,
+ *	after loading the module if needed.
+ *
+ * Results:
+ *	The table, or NULL when it is not available: then, if interp is not
+ *	NULL, its result holds the error.
+ *
+ * Side effects:
+ *	May load the module.
+ *
+ *----------------------------------------------------------------------
+ */
+
+const void *
+TclGetModuleHooks(
+    Tcl_Interp *interp,		/* May be NULL. */
+    const TclModule *modPtr)
+{
+    const void *hooks;
+    Tcl_InterpState state;
+
+    Tcl_MutexLock(&moduleHooksMutex);
+    hooks = *modPtr->hooksPtr;
+    Tcl_MutexUnlock(&moduleHooksMutex);
+    if (hooks != NULL) {
+	return hooks;
+    }
+    if (interp == NULL) {
+	return NULL;
+    }
+    hooks = Tcl_GetAssocData(interp, modPtr->package, NULL);
+    if (hooks == NULL) {
+	state = Tcl_SaveInterpState(interp, TCL_OK);
+	if (ModuleLoad(interp, modPtr) != TCL_OK) {
+	    Tcl_DiscardInterpState(state);
+	    return NULL;
+	}
+	(void) Tcl_RestoreInterpState(interp, state);
+	hooks = Tcl_GetAssocData(interp, modPtr->package, NULL);
+	if (hooks == NULL) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "package %s did not register its functions",
+		    modPtr->package));
+	    Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "HOOKS", (char *)NULL);
+	    return NULL;
+	}
+    }
+    Tcl_MutexLock(&moduleHooksMutex);
+    if (*modPtr->hooksPtr == NULL) {
+	*modPtr->hooksPtr = hooks;
+	if (modPtr->hooksProc != NULL) {
+	    modPtr->hooksProc(hooks);
+	}
+    }
+    Tcl_MutexUnlock(&moduleHooksMutex);
+    return hooks;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclModuleRequire --
+ *
+ *	Loads a module into an interpreter (ModuleLoad) and, if it has hooks,
+ *	makes sure the core has them (TclGetModuleHooks).
+ *
+ * Results:
+ *	A standard Tcl result; on error, the message is in interp.
+ *
+ * Side effects:
+ *	May load the module.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclModuleRequire(
+    Tcl_Interp *interp,
+    const TclModule *modPtr)
+{
+    if (ModuleLoad(interp, modPtr) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    if (modPtr->hooksPtr != NULL && TclGetModuleHooks(interp, modPtr) == NULL) {
+	return TCL_ERROR;
+    }
+    return TCL_OK;
+}
+
+/*
  *----------------------------------------------------------------------
  *
  * TclLazyObjCmd --
  *
- *	Stands in for a command of a package that is part of the core in a
- *	default build: loads the package, which replaces this command, and
- *	calls the real command with the same arguments in the same frame and
- *	with the same ensemble rewrite (so that error messages through an
- *	ensemble stay the same). The
- *	interpreter state is kept, so loading the package leaves no trace in
- *	errorInfo. The client data is a TclLazyCommand, so this can also be
- *	the command of an ensemble's EnsembleImplMap entry.
+ *	Stands in for a command of a module: loads the module
+ *	(TclModuleRequire), which replaces this command, and calls the real
+ *	command with the same arguments in the same frame and with the same
+ *	ensemble rewrite (so that error messages through an ensemble stay the
+ *	same). The interpreter state is kept, so loading leaves no trace in
+ *	errorInfo. The client data is a TclLazyCommand, so this can also be the
+ *	command of an ensemble's EnsembleImplMap entry.
  *
  * Results:
- *	A standard Tcl result: the real command's, or the error from
- *	[package require].
+ *	A standard Tcl result: the real command's, or the error from loading
+ *	the module.
  *
  * Side effects:
- *	Loads the package.
+ *	Loads the module.
  *
  *----------------------------------------------------------------------
  */
@@ -2336,7 +2522,7 @@ TclLazyObjCmd(
     Tcl_Size numInsertedObjs = iPtr->ensembleRewrite.numInsertedObjs;
     Tcl_CmdInfo info;
 
-    if (Tcl_PkgRequireEx(interp, lazyPtr->package, NULL, 0, NULL) == NULL) {
+    if (TclModuleRequire(interp, lazyPtr->module) != TCL_OK) {
 	Tcl_DiscardInterpState(state);
 	return TCL_ERROR;
     }
@@ -2353,7 +2539,7 @@ TclLazyObjCmd(
     if (!Tcl_GetCommandInfo(interp, lazyPtr->name, &info)
 	    || info.objProc2 == TclLazyObjCmd) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-		"package %s did not create \"%s\"", lazyPtr->package,
+		"package %s did not create \"%s\"", lazyPtr->module->package,
 		lazyPtr->name));
 	Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "LAZY", (char *)NULL);
 	return TCL_ERROR;
@@ -2387,71 +2573,6 @@ TclCreateLazyCommands(
 	Tcl_CreateObjCommand2(interp, commands->name, TclLazyObjCmd,
 		(void *)commands, NULL);
     }
-}
-
-/*
- *----------------------------------------------------------------------
- *
- * TclGetModuleHooks --
- *
- *	Returns the table of functions ("hooks") of a package that backs part
- *	of the core's C API. The package's init function stores the address
- *	of its table as interpreter AssocData under the package name. The
- *	first table found is cached in *cachePtr for the whole process (a
- *	package that provides hooks cannot be unloaded). Without a cached
- *	table, the table is looked up in interp, after [package require] if
- *	needed.
- *
- * Results:
- *	The table, or NULL when it is not available: then, if interp is not
- *	NULL, its result holds the error.
- *
- * Side effects:
- *	May load the package.
- *
- *----------------------------------------------------------------------
- */
-
-TCL_DECLARE_MUTEX(moduleHooksMutex)
-
-const void *
-TclGetModuleHooks(
-    Tcl_Interp *interp,		/* May be NULL. */
-    const char *package,	/* Package name, also the AssocData key. */
-    const void **cachePtr)	/* Process-wide cache of the table. */
-{
-    const void *hooks;
-    Tcl_InterpState state;
-
-    Tcl_MutexLock(&moduleHooksMutex);
-    hooks = *cachePtr;
-    Tcl_MutexUnlock(&moduleHooksMutex);
-    if (hooks != NULL) {
-	return hooks;
-    }
-    if (interp == NULL) {
-	return NULL;
-    }
-    hooks = Tcl_GetAssocData(interp, package, NULL);
-    if (hooks == NULL) {
-	state = Tcl_SaveInterpState(interp, TCL_OK);
-	if (Tcl_PkgRequireEx(interp, package, NULL, 0, NULL) == NULL) {
-	    Tcl_DiscardInterpState(state);
-	    return NULL;
-	}
-	(void) Tcl_RestoreInterpState(interp, state);
-	hooks = Tcl_GetAssocData(interp, package, NULL);
-	if (hooks == NULL) {
-	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-		    "package %s did not register its functions", package));
-	    Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "HOOKS", (char *)NULL);
-	    return NULL;
-	}
-    }
-    Tcl_MutexLock(&moduleHooksMutex);
-    *cachePtr = hooks;
-    Tcl_MutexUnlock(&moduleHooksMutex);
-    return hooks;
 }
 #endif /* TCL_MOD_HELPERS */
 
