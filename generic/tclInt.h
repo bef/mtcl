@@ -3885,10 +3885,27 @@ typedef struct {
     const char *package;	/* Package that creates the command. */
     const char *name;		/* Fully qualified command name. */
 } TclLazyCommand;
+MODULE_SCOPE Tcl_ObjCmdProc2 TclLazyObjCmd;
 MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 			    const TclLazyCommand *commands);
 MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
 			    const char *package, const void **cachePtr);
+#endif
+
+#ifdef TCL_MOD_UNICODE
+/*
+ * Functions of utf8proc that the core's Unicode normalization (tclEncoding.c)
+ * gets from the package tcl::unicode (TclGetModuleHooks).
+ */
+typedef struct {
+    Tcl_Size (*mapCustom)(const unsigned char *str, Tcl_Size strLen,
+	    unsigned char **dstPtr, int options);
+				/* utf8proc_map_custom without custom
+				 * function. */
+    const char *(*errmsg)(Tcl_Size errcode);
+				/* utf8proc_errmsg */
+    void (*free)(void *ptr);	/* utf8proc_free */
+} TclUnicodeHooks;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

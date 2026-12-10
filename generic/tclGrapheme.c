@@ -10,8 +10,44 @@
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
  */
 
+/*
+ * With TCL_MOD_UNICODE this file belongs to the package tcl::unicode (built
+ * with BUILD_unicode as well), not to the core. The core then has lazy
+ * commands in the [::tcl::unsupported::grapheme] ensemble that load the
+ * package, which replaces them with the commands below.
+ */
+
+#ifdef BUILD_unicode
+#   define tclGraphemeImplMap	TclUnicodeGraphemeImplMap
+#endif
+
 #include "tclInt.h"
 #include "../utf8proc/utf8proc.h" /* Relative path to ignore system include */
+
+#if defined(TCL_MOD_UNICODE) && !defined(BUILD_unicode)
+#define GRAPHEME_NS "::tcl::unsupported::grapheme::"
+static const TclLazyCommand graphemeCommands[] = {
+    {"tcl::unicode", GRAPHEME_NS "index"},
+    {"tcl::unicode", GRAPHEME_NS "length"},
+    {"tcl::unicode", GRAPHEME_NS "next"},
+    {"tcl::unicode", GRAPHEME_NS "offset"},
+    {"tcl::unicode", GRAPHEME_NS "prev"},
+    {"tcl::unicode", GRAPHEME_NS "range"},
+    {"tcl::unicode", GRAPHEME_NS "reverse"},
+    {"tcl::unicode", GRAPHEME_NS "split"}
+};
+const EnsembleImplMap tclGraphemeImplMap[] = {
+    {"index",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[0], 0},
+    {"length",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[1], 0},
+    {"next",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[2], 0},
+    {"offset",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[3], 0},
+    {"prev",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[4], 0},
+    {"range",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[5], 0},
+    {"reverse",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[6], 0},
+    {"split",	TclLazyObjCmd, NULL, NULL, (void *)&graphemeCommands[7], 0},
+    {NULL, NULL, NULL, NULL, NULL, 0}
+};
+#else /* !TCL_MOD_UNICODE || BUILD_unicode */
 
 /*
  * Implementation note:
@@ -1023,7 +1059,8 @@ GraphemeSplitCmd(
     Tcl_SetObjResult(interp, objPtr);
     return TCL_OK;
 }
-
+#endif /* !TCL_MOD_UNICODE || BUILD_unicode */
+
 /*
  * Local Variables:
  * mode: c

@@ -2300,14 +2300,15 @@ Tcl_PkgInitStubsCheck(
 /*
  *----------------------------------------------------------------------
  *
- * LazyObjCmd --
+ * TclLazyObjCmd --
  *
  *	Stands in for a command of a package that is part of the core in a
  *	default build: loads the package, which replaces this command, and
  *	calls the real command with the same arguments in the same frame (so
  *	that error messages through an ensemble stay the same). The
  *	interpreter state is kept, so loading the package leaves no trace in
- *	errorInfo.
+ *	errorInfo. The client data is a TclLazyCommand, so this can also be
+ *	the command of an ensemble's EnsembleImplMap entry.
  *
  * Results:
  *	A standard Tcl result: the real command's, or the error from
@@ -2319,8 +2320,8 @@ Tcl_PkgInitStubsCheck(
  *----------------------------------------------------------------------
  */
 
-static int
-LazyObjCmd(
+int
+TclLazyObjCmd(
     void *clientData,		/* The TclLazyCommand. */
     Tcl_Interp *interp,		/* Tcl interpreter */
     Tcl_Size objc,		/* Parameter count */
@@ -2336,7 +2337,7 @@ LazyObjCmd(
     }
     (void) Tcl_RestoreInterpState(interp, state);
     if (!Tcl_GetCommandInfo(interp, lazyPtr->name, &info)
-	    || info.objProc2 == LazyObjCmd) {
+	    || info.objProc2 == TclLazyObjCmd) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"package %s did not create \"%s\"", lazyPtr->package,
 		lazyPtr->name));
@@ -2351,7 +2352,7 @@ LazyObjCmd(
  *
  * TclCreateLazyCommands --
  *
- *	Creates a lazy command (LazyObjCmd) for each entry of an array that
+ *	Creates a lazy command (TclLazyObjCmd) for each entry of an array that
  *	ends with an entry whose name is NULL.
  *
  * Results:
@@ -2369,7 +2370,7 @@ TclCreateLazyCommands(
     const TclLazyCommand *commands)
 {
     for (; commands->name != NULL; commands++) {
-	Tcl_CreateObjCommand2(interp, commands->name, LazyObjCmd,
+	Tcl_CreateObjCommand2(interp, commands->name, TclLazyObjCmd,
 		(void *)commands, NULL);
     }
 }

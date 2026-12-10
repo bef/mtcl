@@ -12,6 +12,19 @@
 #include "tclInt.h"
 #include "../utf8proc/utf8proc.h"
 
+#ifdef TCL_MOD_UNICODE
+/*
+ * utf8proc is the package tcl::unicode in this build. The categories and the
+ * simple case mappings come from a generated table with the same contents
+ * (tools/uniData.c).
+ */
+#   include "tclUniData.c"
+#   define utf8proc_category(ch)	TclUniCategory(ch)
+#   define utf8proc_toupper(ch)	TclUniToUpper(ch)
+#   define utf8proc_tolower(ch)	TclUniToLower(ch)
+#   define utf8proc_totitle(ch)	TclUniToTitle(ch)
+#endif
+
 /*
  * Include the static character classification tables and macros.
  */

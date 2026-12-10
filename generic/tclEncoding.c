@@ -12,6 +12,20 @@
 #include "tclInt.h"
 #include "../utf8proc/utf8proc.h" /* Relative path to ignore system include */
 
+#ifdef TCL_MOD_UNICODE
+/*
+ * utf8proc is the package tcl::unicode in this build: normalization calls it
+ * through the table of functions the package registers. TclUtfNormalize
+ * looks the table up first.
+ */
+static const void *unicodeHooks = NULL;
+#   define UNICODE_HOOKS ((const TclUnicodeHooks *)unicodeHooks)
+#   define utf8proc_map_custom(str, strLen, dstPtr, options, func, data) \
+	UNICODE_HOOKS->mapCustom((str), (strLen), (dstPtr), (options))
+#   define utf8proc_errmsg(errcode)	UNICODE_HOOKS->errmsg(errcode)
+#   define utf8proc_free(ptr)	UNICODE_HOOKS->free(ptr)
+#endif
+
 typedef size_t (LengthProc)(const char *src);
 
 /*
@@ -5574,6 +5588,11 @@ TclUtfNormalize(
 	return -1;
     }
 
+#ifdef TCL_MOD_UNICODE
+    if (TclGetModuleHooks(interp, "tcl::unicode", &unicodeHooks) == NULL) {
+	return -1;
+    }
+#endif
     if (numBytes < 0) {
 	numBytes = -1;
     }
