@@ -20,6 +20,7 @@
 #include "tclInt.h"
 #include "tclRegexp.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 #include <math.h>
 
 /*

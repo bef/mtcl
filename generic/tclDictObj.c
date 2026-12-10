@@ -12,6 +12,7 @@
 
 #include "tclInt.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 
 /*
  * Forward declaration.

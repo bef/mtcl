@@ -12,6 +12,7 @@
 #include "tclInt.h"
 #include "tclIO.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 
 /*
  * Callback structure for accept callback in a TCP server.

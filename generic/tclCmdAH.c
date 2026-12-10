@@ -14,6 +14,7 @@
 #include "tclInt.h"
 #include "tclIO.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 #ifdef _WIN32
 #   include "tclWinInt.h"
 #endif
