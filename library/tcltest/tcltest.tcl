@@ -2991,6 +2991,11 @@ proc tcltest::runAllTests { {shell ""} } {
     }
 
     set timeCmd {clock format [clock seconds] -format "%Y-%m-%d %H:%M:%S %Z" -locale en}
+    if {[catch $timeCmd]} {
+	# A build without [clock format] (the core with TCL_MOD_CLOCK and
+	# no package tcl::clock) can still run its tests.
+	set timeCmd {clock seconds}
+    }
     puts [outputChannel] "Tests began at [eval $timeCmd]"
 
     # Run each of the specified tests
