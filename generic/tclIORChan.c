@@ -27,6 +27,14 @@
 #endif
 
 /*
+ * With TCL_MOD_REFCHAN, the core keeps only TclChanCaughtErrorBypass, which
+ * all channels use, and calls the package tcl::refchan for the rest
+ * (tclIORChanCore.c); the package compiles this file with BUILD_refchan.
+ */
+
+#if !defined(TCL_MOD_REFCHAN) || defined(BUILD_refchan)
+
+/*
  * Signatures of all functions used in the C layer of the reflection.
  */
 
@@ -1016,6 +1024,8 @@ MarshallError(
     return returnOpt;
 }
 
+#endif /* !TCL_MOD_REFCHAN || BUILD_refchan */
+
 static void
 UnmarshallErrorResult(
     Tcl_Interp *interp,
@@ -1054,6 +1064,7 @@ UnmarshallErrorResult(
     ((Interp *) interp)->flags &= ~ERR_ALREADY_LOGGED;
 }
 
+#ifndef BUILD_refchan
 int
 TclChanCaughtErrorBypass(
     Tcl_Interp *interp,
@@ -1109,6 +1120,11 @@ TclChanCaughtErrorBypass(
     Tcl_DecrRefCount(msgObj);
     return 1;
 }
+#endif /* BUILD_refchan */
+
+#if defined(TCL_MOD_REFCHAN) && !defined(BUILD_refchan)
+#include "tclIORChanCore.c"
+#else
 
 /*
  * Driver functions. ================================================
@@ -3405,6 +3421,7 @@ ForwardSetObjError(
     memcpy(paramPtr->base.msgStr, msgStr, len);
 }
 #endif
+#endif /* TCL_MOD_REFCHAN && !BUILD_refchan */
 
 /*
  * Local Variables:

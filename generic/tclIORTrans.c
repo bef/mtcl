@@ -19,6 +19,13 @@
 #include "tclInt.h"
 #include "tclIO.h"
 
+/*
+ * With TCL_MOD_REFCHAN, reflected transforms are part of the package tcl::refchan, which
+ * compiles this file with BUILD_refchan (see tclIORChanCore.c).
+ */
+
+#if !defined(TCL_MOD_REFCHAN) || defined(BUILD_refchan)
+
 #ifndef EINVAL
 #define EINVAL	9
 #endif
@@ -3362,6 +3369,8 @@ TransformLimit(
     return 1;
 }
 
+#endif /* !TCL_MOD_REFCHAN || BUILD_refchan */
+
 /*
  * Local Variables:
  * mode: c

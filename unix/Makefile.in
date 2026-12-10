@@ -1460,7 +1460,7 @@ tclIOSock.o: $(GENERIC_DIR)/tclIOSock.c
 tclIOUtil.o: $(GENERIC_DIR)/tclIOUtil.c $(FSHDR)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclIOUtil.c
 
-tclIORChan.o: $(GENERIC_DIR)/tclIORChan.c $(IOHDR)
+tclIORChan.o: $(GENERIC_DIR)/tclIORChan.c $(GENERIC_DIR)/tclIORChanCore.c $(IOHDR)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclIORChan.c
 
 tclIORTrans.o: $(GENERIC_DIR)/tclIORTrans.c $(IOHDR)

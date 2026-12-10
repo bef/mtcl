@@ -3879,7 +3879,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
  * part of the C API. See tclPkg.c.
  */
 
-#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB)
+#if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
+	|| defined(TCL_MOD_REFCHAN)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -3953,6 +3954,32 @@ typedef struct {
     int (*deflateEnd)(void *strm);
 } TclZlibHooks;
 MODULE_SCOPE const TclZlibHooks *TclZlibGetHooks(Tcl_Interp *interp);
+#endif
+
+#ifdef TCL_MOD_REFCHAN
+/*
+ * Reflected channels and transforms as the package tcl::refchan
+ * (tclIORChanCore.c): the core's [chan create|postevent|push|pop] and
+ * TclChannelTransform call the package's functions. In return the package,
+ * when it is a shared library, gets the core functions that no stubs table
+ * has through setCore, which the core calls when it first finds the table.
+ */
+typedef struct {
+    void (*channelPreserve)(Tcl_Channel chan);
+    void (*channelRelease)(Tcl_Channel chan);
+    bool (*inThreadExit)(void);
+} TclRefchanCore;
+typedef struct {
+    Tcl_ObjCmdProc2 *chanCreate;
+    Tcl_ObjCmdProc2 *chanPostEvent;
+    Tcl_ObjCmdProc2 *chanPush;
+    Tcl_ObjCmdProc2 *chanPop;
+    int (*channelTransform)(Tcl_Interp *interp, Tcl_Channel chan,
+	    Tcl_Obj *cmdObjPtr);
+    void (*setCore)(const TclRefchanCore *core);
+				/* NULL when the package is linked into the
+				 * core's program. */
+} TclRefchanHooks;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

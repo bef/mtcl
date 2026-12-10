@@ -13,6 +13,13 @@
 
 #include "tclInt.h"
 #include "tclIO.h"
+
+/*
+ * With TCL_MOD_REFCHAN, the generic transform are part of the package tcl::refchan, which
+ * compiles this file with BUILD_refchan (see tclIORChanCore.c).
+ */
+
+#if !defined(TCL_MOD_REFCHAN) || defined(BUILD_refchan)
 
 /*
  * Forward declarations of internal procedures. First the driver procedures of
@@ -1375,6 +1382,8 @@ ResultAdd(
     r->used += toWrite;
 }
 
+#endif /* !TCL_MOD_REFCHAN || BUILD_refchan */
+
 /*
  * Local Variables:
  * mode: c
