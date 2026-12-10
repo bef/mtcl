@@ -977,6 +977,10 @@ Tcl_SetObjLength(
 	stringPtr->hasUnicode = 0;
     } else {
 	if (length > stringPtr->maxChars) {
+	    if (length > STRING_MAXCHARS) {
+		Tcl_Panic("max size for a Tcl unicode rep (%" TCL_Z_MODIFIER
+			"d bytes) exceeded", STRING_MAXCHARS);
+	    }
 	    stringPtr = stringRealloc(stringPtr, length);
 	    SET_STRING(objPtr, stringPtr);
 	    stringPtr->maxChars = length;
@@ -1083,6 +1087,9 @@ Tcl_AttemptSetObjLength(
 	 */
 
 	if (length > stringPtr->maxChars) {
+	    if (length > STRING_MAXCHARS) {
+		return 0;
+	    }
 	    stringPtr = stringAttemptRealloc(stringPtr, length);
 	    if (stringPtr == NULL) {
 		return 0;
@@ -3065,7 +3072,7 @@ TclStringRepeat(
     } else if (unichar) {
 	/* Result will be pure Tcl_UniChar array. Pre-size it. */
 	(void)Tcl_GetUnicodeFromObj(objPtr, &length);
-	maxCount = TCL_SIZE_MAX/sizeof(Tcl_UniChar);
+	maxCount = STRING_MAXCHARS + 1;
     } else {
 	/* Result will be concat of string reps. Pre-size it. */
 	(void)TclGetStringFromObj(objPtr, &length);
@@ -3077,8 +3084,11 @@ TclStringRepeat(
 	return objPtr;
     }
 
-    /* maxCount includes space for null */
-    if (count > (maxCount-1)) {
+    /*
+     * maxCount includes space for null. Bound the product count*length, not
+     * count alone, so that the size computed below cannot wrap.
+     */
+    if (count > (maxCount-1) / length) {
 	if (interp) {
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "max size for a Tcl value (%" TCL_SIZE_MODIFIER
@@ -3115,7 +3125,6 @@ TclStringRepeat(
 	    objResultPtr = objPtr;
 	}
 
-	/* TODO - overflow check */
 	if (0 == Tcl_AttemptSetObjLength(objResultPtr, count*length)) {
 	    if (interp) {
 		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
@@ -3144,7 +3153,6 @@ TclStringRepeat(
 	    TclFreeInternalRep(objPtr);
 	    objResultPtr = objPtr;
 	}
-	/* TODO - overflow check */
 	if (0 == Tcl_AttemptSetObjLength(objResultPtr, count*length)) {
 	    if (interp) {
 		Tcl_SetObjResult(interp, Tcl_ObjPrintf(

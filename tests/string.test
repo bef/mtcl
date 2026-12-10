@@ -37,6 +37,7 @@ testConstraint testbytestring   [llength [info commands testbytestring]]
 
 # Used for constraining memory leak tests
 testConstraint memory [llength [info commands memory]]
+testConstraint pointerIs64bit [expr {$tcl_platform(pointerSize) >= 8}]
 if {[testConstraint memory]} {
     proc getbytes {} {
 	set lines [split [memory info] \n]
@@ -1634,6 +1635,21 @@ test string-13.14.$noComp {string repeat} {
     # The string range will ensure us that string repeat gets a unicode string
     run {string repeat [run {string range ab牦cd 2 3}] 3}
 } 牦c牦c牦c
+test string-13.15.$noComp {string repeat: size of a unicode result wraps} -constraints {
+    pointerIs64bit
+} -body {
+    run {string repeat [run {string range ab牦cdef 2 5}] 0x1000000000000000}
+} -returnCodes error -match glob -result {max size for a Tcl value (* bytes) exceeded}
+test string-13.16.$noComp {string repeat: size of a string result wraps} -constraints {
+    pointerIs64bit
+} -body {
+    run {string repeat abcd 0x4000000000000000}
+} -returnCodes error -match glob -result {max size for a Tcl value (* bytes) exceeded}
+test string-13.17.$noComp {string repeat: size of a byte array result wraps} -constraints {
+    pointerIs64bit
+} -body {
+    run {string repeat [binary format a4 abcd] 0x4000000000000000}
+} -returnCodes error -match glob -result {max size for a Tcl value (* bytes) exceeded}
 
 test string-14.1.$noComp {string replace} {
     list [catch {run {string replace}} msg] $msg
