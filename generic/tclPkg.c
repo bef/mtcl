@@ -2328,6 +2328,15 @@ TCL_DECLARE_MUTEX(moduleHooksMutex)
  *----------------------------------------------------------------------
  */
 
+/*
+ * Nesting levels that loading a module may use beyond the interpreter's
+ * recursion limit: a command of the core that loads its module on first
+ * use must not fail only because it runs near the limit (stack-3.1), while
+ * [package require] and the package's scripts need a few dozen levels.
+ */
+
+#define MODULE_LOAD_LEVELS 100
+
 static int ModuleLoadInterp(Tcl_Interp *interp, const TclModule *modPtr);
 
 static int
@@ -2339,7 +2348,14 @@ ModuleLoad(
     Tcl_Obj *const *sourceObjs = iPtr->ensembleRewrite.sourceObjs;
     Tcl_Size numRemovedObjs = iPtr->ensembleRewrite.numRemovedObjs;
     Tcl_Size numInsertedObjs = iPtr->ensembleRewrite.numInsertedObjs;
-    int code = ModuleLoadInterp(interp, modPtr);
+    Tcl_Size maxNestingDepth = iPtr->maxNestingDepth;
+    int code;
+
+    if (iPtr->numLevels > maxNestingDepth - MODULE_LOAD_LEVELS) {
+	iPtr->maxNestingDepth = iPtr->numLevels + MODULE_LOAD_LEVELS;
+    }
+    code = ModuleLoadInterp(interp, modPtr);
+    iPtr->maxNestingDepth = maxNestingDepth;
 
     /*
      * Loading the package runs scripts, which reset the ensemble rewrite
