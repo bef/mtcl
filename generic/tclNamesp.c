@@ -25,6 +25,7 @@
 
 #include "tclInt.h"
 #include "tclCompile.h" /* for TclLogCommandInfo visibility */
+#include "tclCompLean.h"
 
 /*
  * Thread-local storage used to avoid having a global lock on data that is not

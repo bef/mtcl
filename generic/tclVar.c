@@ -19,6 +19,7 @@
 
 #include "tclInt.h"
 #include "tclOOInt.h"
+#include "tclCompLean.h"
 
 /*
  * Prototypes for the variable hash key methods.

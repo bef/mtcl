@@ -14,6 +14,7 @@
 #include "tclInt.h"
 #include "tclIO.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 #ifdef _WIN32
 #   include "tclWinInt.h"
 #endif
@@ -2659,8 +2660,8 @@ ForPostNextCallback(
     if ((result != TCL_BREAK) && (result != TCL_OK)) {
 	if (result == TCL_ERROR) {
 	    Tcl_AddErrorInfo(interp, "\n    (\"for\" loop-end command)");
-	    TclSmallFreeEx(interp, iterPtr);
 	}
+	TclSmallFreeEx(interp, iterPtr);
 	return result;
     }
     TclNRAddCallback(interp, TclNRForIterCallback, iterPtr, NULL, NULL, NULL);

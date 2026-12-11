@@ -3881,7 +3881,7 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 
 #if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
-	|| defined(TCL_MOD_REGEXP)
+	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of

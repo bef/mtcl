@@ -12,6 +12,7 @@
 #include "tclInt.h"
 #include "tclIO.h"
 #include "tclTomMath.h"
+#include "tclCompLean.h"
 
 #ifndef BUILD_exec
 
