@@ -3880,7 +3880,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
  */
 
 #if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
-	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC)
+	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
+	|| defined(TCL_MOD_REGEXP)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -4021,6 +4022,49 @@ typedef struct {
 				/* NULL when the package is linked into the
 				 * core's program. */
 } TclExecHooks;
+#endif
+
+#ifdef TCL_MOD_REGEXP
+/*
+ * The regex engine and its binding as the package tcl::regexp
+ * (tclRegexpCore.c): the core keeps the Tcl_RegExp* API as forwarders to
+ * the package's functions. The package registers the "regexp" object type
+ * when it loads. The package, when it is a shared library, gets the core
+ * functions that no stubs table has through setCore.
+ */
+typedef struct {
+    int (*reToGlob)(Tcl_Interp *interp, const char *reStr, Tcl_Size reStrLen,
+	    Tcl_DString *dsPtr, int *flagsPtr, int *quantifiersFoundPtr);
+    bool (*stringMatchObj)(Tcl_Obj *stringObj, Tcl_Obj *patternObj,
+	    int flags);
+    const char *(*getCStackLimit)(void);
+} TclRegexpCore;
+typedef struct {
+    Tcl_RegExp (*regExpCompile)(Tcl_Interp *interp, const char *pattern);
+    int (*regExpExec)(Tcl_Interp *interp, Tcl_RegExp re, const char *text,
+	    const char *start);
+    int (*regExpMatch)(Tcl_Interp *interp, const char *text,
+	    const char *pattern);
+    void (*regExpRange)(Tcl_RegExp re, Tcl_Size index,
+	    const char **startPtr, const char **endPtr);
+    Tcl_RegExp (*getRegExpFromObj)(Tcl_Interp *interp, Tcl_Obj *objPtr,
+	    int flags);
+    int (*regExpExecObj)(Tcl_Interp *interp, Tcl_RegExp re, Tcl_Obj *textObj,
+	    Tcl_Size offset, Tcl_Size nmatches, int flags);
+    void (*regExpGetInfo)(Tcl_RegExp regexp, Tcl_RegExpInfo *infoPtr);
+    int (*regExpMatchObj)(Tcl_Interp *interp, Tcl_Obj *textObj,
+	    Tcl_Obj *patternObj);
+    int (*regExpExecObjEx)(Tcl_Interp *interp, Tcl_RegExp re,
+	    Tcl_Obj *textObj, Tcl_Size start, Tcl_Size offset,
+	    Tcl_Size nmatches, int flags);
+    int (*regAbout)(Tcl_Interp *interp, Tcl_RegExp re);
+    void (*regExpRangeUniChar)(Tcl_RegExp re, Tcl_Size index,
+	    Tcl_Size *startPtr, Tcl_Size *endPtr);
+    void (*regError)(Tcl_Interp *interp, const char *msg, int status);
+    void (*setCore)(const TclRegexpCore *core);
+				/* NULL when the package is linked into the
+				 * core's program. */
+} TclRegexpHooks;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

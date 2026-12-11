@@ -305,7 +305,10 @@ XTTEST_OBJS = xtTestInit.o tclTest.o tclTestObj.o tclTestProcBodyObj.o \
 	tclMutexTest.o tclThreadTest.o tclUnixTest.o tclXtNotify.o tclXtTest.o \
 	tclTestABSList.o
 
-GENERIC_OBJS = regcomp.o regexec.o regfree.o regerror.o tclAlloc.o \
+# The regex engine; empty when it is the module regexp (modules.mk).
+REGEXP_OBJS = regcomp.o regexec.o regfree.o regerror.o
+
+GENERIC_OBJS = ${REGEXP_OBJS} tclAlloc.o \
 	tclArithSeries.o tclAssembly.o tclAsync.o tclBasic.o tclBinary.o \
 	tclCkalloc.o tclClock.o tclClockFmt.o tclCmdAH.o tclCmdIL.o tclCmdMZ.o \
 	tclCompCmds.o tclCompCmdsGR.o tclCompCmdsSZ.o tclCompExpr.o \
@@ -1594,7 +1597,7 @@ tclProc.o: $(GENERIC_DIR)/tclProc.c $(COMPILEHDR) $(NREHDR)
 tclProcess.o: $(GENERIC_DIR)/tclProcess.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclProcess.c
 
-tclRegexp.o: $(GENERIC_DIR)/tclRegexp.c $(TCLREHDRS)
+tclRegexp.o: $(GENERIC_DIR)/tclRegexp.c $(GENERIC_DIR)/tclRegexpCore.c $(TCLREHDRS)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclRegexp.c
 
 tclResolve.o: $(GENERIC_DIR)/tclResolve.c

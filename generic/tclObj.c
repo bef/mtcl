@@ -377,7 +377,9 @@ TclInitObjSubsystem(void)
     Tcl_RegisterObjType(&tclDoubleType);
     Tcl_RegisterObjType(&tclListType);
     Tcl_RegisterObjType(&tclProcBodyType);
+#ifndef TCL_MOD_REGEXP
     Tcl_RegisterObjType(&tclRegexpType);
+#endif
     Tcl_RegisterObjType(&tclStringType);
 
 #ifdef TCL_COMPILE_STATS

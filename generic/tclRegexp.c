@@ -15,6 +15,8 @@
 #include "tclRegexp.h"
 #include "tclTomMath.h"
 
+#if !defined(TCL_MOD_REGEXP) || defined(BUILD_regexp)
+
 /*
  *----------------------------------------------------------------------
  * The routines in this file use Henry Spencer's regular expression package
@@ -1131,6 +1133,11 @@ FinalizeRegexp(
 
     tsdPtr->initialized = 0;
 }
+#endif /* !TCL_MOD_REGEXP || BUILD_regexp */
+
+#if defined(TCL_MOD_REGEXP) && !defined(BUILD_regexp)
+#include "tclRegexpCore.c"
+#endif
 
 /*
  * Local Variables:
