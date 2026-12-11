@@ -62,10 +62,17 @@
 
 /*
  * Thread local storage used to maintain a per-thread cache of compiled
- * regular expressions.
+ * regular expressions. Each cached expression keeps its compiled form (tens
+ * of kilobytes, more with Unicode classes); a build for small memory can
+ * shrink the cache with -DTCL_REGEXP_CACHE_SIZE=<n> (n >= 1).
  */
 
-#define NUM_REGEXPS 30
+#ifndef TCL_REGEXP_CACHE_SIZE
+#   define TCL_REGEXP_CACHE_SIZE 30
+#elif TCL_REGEXP_CACHE_SIZE < 1
+#   error "TCL_REGEXP_CACHE_SIZE must be at least 1"
+#endif
+#define NUM_REGEXPS TCL_REGEXP_CACHE_SIZE
 
 typedef struct {
     int initialized;		/* Set to 1 when the module is initialized. */

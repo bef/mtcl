@@ -493,6 +493,14 @@ Tcl_ConditionWait(
 {
 }
 
+void
+Tcl_ConditionWait2(
+    TCL_UNUSED(Tcl_Condition *),	/* Really (pthread_cond_t **) */
+    TCL_UNUSED(Tcl_Mutex *),	/* Really (pthread_mutex_t **) */
+    TCL_UNUSED(long long))	/* Timeout on waiting period */
+{
+}
+
 #undef Tcl_ConditionNotify
 void
 Tcl_ConditionNotify(
