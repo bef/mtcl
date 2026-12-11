@@ -650,10 +650,27 @@ DeleteLazyCommand(
     const char *fullName)
 {
     PendingCommand *pendingPtr;
+    ActiveCommandTrace *activePtr;
 
     if (cmdPtr->importRefPtr == NULL && cmdPtr->tracePtr == NULL) {
 	Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
 	return;
+    }
+
+    /*
+     * The core may be running the command's traces: first use from one of
+     * them. A scan in reverse order (leave traces, TclCheckExecutionTraces)
+     * starts again from the command's list for each trace, which is about
+     * to be empty, so it has to end here. A scan in order goes on with the
+     * next trace, which stays valid: it moves to TclOO's command, or
+     * ReleaseTraces ends that scan too.
+     */
+
+    for (activePtr = ((Interp *) interp)->activeCmdTracePtr;
+	    activePtr != NULL; activePtr = activePtr->nextPtr) {
+	if (activePtr->cmdPtr == cmdPtr && activePtr->reverseScan) {
+	    activePtr->nextTracePtr = NULL;
+	}
     }
 
     /*
@@ -738,8 +755,9 @@ SetCommandAside(
     asidePtr->lastPtr = entryPtr;
 
     /*
-     * A delete trace that OoBeginInit ran may have put a command in the
-     * namespace since: skip the names that are taken.
+     * Only this function puts commands in the namespace, and OoBeginInit
+     * runs no script (the lazy commands' traces move without firing), so
+     * the next number is free; skipping taken names is only a safeguard.
      */
 
     do {
@@ -960,10 +978,23 @@ ReleaseTraces(
     const char *fullName)
 {
     CommandTrace *nextPtr;
+    ActiveCommandTrace *activePtr;
     Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
 
     for (; tracePtr != NULL; tracePtr = nextPtr) {
 	nextPtr = tracePtr->nextPtr;
+
+	/*
+	 * A scan of the lazy command's traces in order may still be on its
+	 * way to this one (DeleteLazyCommand); the ones after it go too.
+	 */
+
+	for (activePtr = ((Interp *) interp)->activeCmdTracePtr;
+		activePtr != NULL; activePtr = activePtr->nextPtr) {
+	    if (activePtr->nextTracePtr == tracePtr) {
+		activePtr->nextTracePtr = NULL;
+	    }
+	}
 	if (tracePtr->flags & TCL_TRACE_DELETE) {
 	    tracePtr->traceProc(tracePtr->clientData, interp, fullName, NULL,
 		    TCL_TRACE_DELETE | TCL_TRACE_DESTROYED);
