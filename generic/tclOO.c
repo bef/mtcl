@@ -424,6 +424,20 @@ InitFoundation(
     memset(fPtr, 0, sizeof(Foundation));
     ((Interp *) interp)->objectFoundation = fPtr;
     fPtr->interp = interp;
+#ifdef TCL_MOD_OO
+    /*
+     * The package tcl::oo sets up TclOO on first use: the core or a script
+     * may have created some of these namespaces before (tclOOCore.c).
+     */
+
+    fPtr->ooNs = TclOOAdoptNamespace(interp, "::oo", fPtr, NULL);
+    Tcl_Export(interp, fPtr->ooNs, "[a-z]*", 1);
+    define = TclOOAdoptNamespace(interp, "::oo::define", fPtr, NULL);
+    objdef = TclOOAdoptNamespace(interp, "::oo::objdefine", fPtr, NULL);
+    fPtr->helpersNs = TclOOAdoptNamespace(interp, "::oo::Helpers", fPtr,
+	    DeletedHelpersNamespace);
+    TclOOAdoptNamespace(interp, "::oo::configuresupport", NULL, NULL);
+#else
     fPtr->ooNs = Tcl_CreateNamespace(interp, "::oo", fPtr, NULL);
     Tcl_Export(interp, fPtr->ooNs, "[a-z]*", 1);
     define = Tcl_CreateNamespace(interp, "::oo::define", fPtr, NULL);
@@ -431,6 +445,7 @@ InitFoundation(
     fPtr->helpersNs = Tcl_CreateNamespace(interp, "::oo::Helpers", fPtr,
 	    DeletedHelpersNamespace);
     Tcl_CreateNamespace(interp, "::oo::configuresupport", NULL, NULL);
+#endif
     fPtr->epoch = 1;
     fPtr->tsdPtr = tsdPtr;
 

@@ -81,6 +81,7 @@ typedef struct PendingImports {
     struct PendingImports *nextPtr;
 } PendingImports;
 
+static int		IsOwnLazyCommand(Command *cmdPtr, const char *name);
 static void		OoBeginInit(Tcl_Interp *interp,
 			    const TclOOHooks *hooks);
 static void		OoEndInit(Tcl_Interp *interp);
@@ -142,6 +143,13 @@ TclOOCoreInit(
     Tcl_Command infoCmd;
     Tcl_Obj *mapDict;
 
+    /*
+     * Tcl_CreateInterp does not clear the Interp structure; TclOOInit sets
+     * this field when TclOO is built in, and here it means "TclOO is set
+     * up" (TclOOGetHooks).
+     */
+
+    ((Interp *) interp)->objectFoundation = NULL;
     TclCreateLazyCommands(interp, ooCommands);
     ooNs = Tcl_FindNamespace(interp, "::oo", NULL, TCL_GLOBAL_ONLY);
     Tcl_Export(interp, ooNs, "[a-z]*", 1);
@@ -336,6 +344,28 @@ OoLoadObjCmd(
 #endif /* !TCL_MOD_OO_OFF */
 
 /*
+ * A lazy command of this package that still has its own name in ::oo. One
+ * that a script renamed within ::oo stays: it forwards to TclOO's command,
+ * as a lazy command renamed out of ::oo does.
+ */
+
+static int
+IsOwnLazyCommand(
+    Command *cmdPtr,
+    const char *name)		/* Its name in ::oo. */
+{
+    const TclLazyCommand *lazyPtr;
+
+    if (cmdPtr->objProc2 != TclLazyObjCmd) {
+	return 0;
+    }
+    lazyPtr = (const TclLazyCommand *) cmdPtr->objClientData2;
+    return lazyPtr->module == &tclOOModule
+	    && strncmp(lazyPtr->name, OO_NS, sizeof(OO_NS) - 1) == 0
+	    && strcmp(lazyPtr->name + sizeof(OO_NS) - 1, name) == 0;
+}
+
+/*
  *----------------------------------------------------------------------
  *
  * OoBeginInit --
@@ -351,8 +381,9 @@ OoLoadObjCmd(
  *	None.
  *
  * Side effects:
- *	Sets the process-wide hook table; deletes the lazy commands in ::oo.
- *	Until OoEndInit, the imports of those commands must not be called.
+ *	Sets the process-wide hook table; deletes the lazy commands in ::oo
+ *	that still have their own name (IsOwnLazyCommand). Until OoEndInit,
+ *	the imports of those commands must not be called.
  *
  *----------------------------------------------------------------------
  */
@@ -390,7 +421,8 @@ OoBeginInit(
     for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search); hPtr != NULL;
 	    hPtr = Tcl_NextHashEntry(&search)) {
 	cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
-	if (cmdPtr->objProc2 == TclLazyObjCmd) {
+	if (IsOwnLazyCommand(cmdPtr,
+		(const char *) Tcl_GetHashKey(&nsPtr->cmdTable, hPtr))) {
 	    cmdPtr->refCount++;
 	    lazyPtrs[numLazy++] = cmdPtr;
 	}
@@ -442,7 +474,9 @@ OoBeginInit(
  *	None.
  *
  * Side effects:
- *	See PendingImportsDeleteProc.
+ *	See PendingImportsDeleteProc. Once TclOO has provided tcl::oo, which
+ *	replaces the core's [package ifneeded] entries, deletes
+ *	::tcl::OoLoad.
  *
  *----------------------------------------------------------------------
  */
@@ -451,7 +485,23 @@ static void
 OoEndInit(
     Tcl_Interp *interp)
 {
+#ifndef TCL_MOD_OO_OFF
+    Tcl_InterpState state;
+    Tcl_CmdInfo info;
+    int provided;
+#endif
+
     Tcl_DeleteAssocData(interp, OO_PENDING_KEY);
+
+#ifndef TCL_MOD_OO_OFF
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    provided = Tcl_PkgPresentEx(interp, "tcl::oo", NULL, 0, NULL) != NULL;
+    (void) Tcl_RestoreInterpState(interp, state);
+    if (provided && Tcl_GetCommandInfo(interp, "::tcl::OoLoad", &info)
+	    && info.objProc2 == OoLoadObjCmd) {
+	Tcl_DeleteCommand(interp, "::tcl::OoLoad");
+    }
+#endif
 }
 
 /*

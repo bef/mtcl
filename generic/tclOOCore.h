@@ -54,7 +54,9 @@ typedef struct TclOOCore {
     void (*endInit)(Tcl_Interp *interp);
 				/* Called after setting up TclOO, also when
 				 * that failed: moves the imports of the lazy
-				 * commands to TclOO's commands. */
+				 * commands to TclOO's commands and, once
+				 * TclOO has provided tcl::oo, deletes
+				 * ::tcl::OoLoad. */
     Tcl_Namespace *(*adoptNamespace)(Tcl_Interp *interp, const char *name,
 	    void *clientData, Tcl_NamespaceDeleteProc *deleteProc);
 				/* Tcl_CreateNamespace that also takes a
