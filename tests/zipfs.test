@@ -2071,6 +2071,120 @@ namespace eval test_ns_zipfs {
 	lsort [glob -dir . *]
     } -result [list ./test2]
 
+    #
+    # Archives with inconsistent or hostile headers.
+
+    # Builds an archive of stored entries. Each argument is a dict with the
+    # keys name and data, and optionally usize (the declared uncompressed
+    # size) and cnamelen (the name length in the central directory).
+    proc rawzip {args} {
+	set local ""
+	set central ""
+	foreach e $args {
+	    set name [dict get $e name]
+	    set data [dict getdef $e data ""]
+	    set csize [string length $data]
+	    set usize [dict getdef $e usize $csize]
+	    set nlen [string length $name]
+	    set offset [string length $local]
+	    append local [binary format isssssiiiss \
+		    0x04034b50 20 0 0 0 0 0 $csize $usize $nlen 0] $name $data
+	    append central [binary format issssssiiisssssii \
+		    0x02014b50 20 20 0 0 0 0 0 $csize $usize \
+		    [dict getdef $e cnamelen $nlen] 0 0 0 0 0 $offset] $name
+	}
+	set n [llength $args]
+	return $local$central[binary format issssiis 0x06054b50 0 0 $n $n \
+		[string length $central] [string length $local] 0]
+    }
+
+    test zipfs-hostile-1.1 {
+	Central directory name length past the end of the directory
+    } -constraints zipfs -cleanup {
+	cleanup
+    } -body {
+	zipfs mountdata [rawzip {name a data x cnamelen 300}] $defMountPt
+    } -returnCodes error -result {truncated directory}
+
+    test zipfs-hostile-2.1 {
+	Entry names cannot leave the mount point
+    } -constraints zipfs -cleanup {
+	cleanup
+    } -body {
+	zipfs mountdata [rawzip {name ../hostile-a data x} \
+		{name a/../../hostile-b data x} \
+		{name //zipfs:/hostile-c/x data x} \
+		{name C://zipfs:/hostile-d/x data x} \
+		{name /inside data x}] $defMountPt
+	list [lmap f {hostile-a hostile-b hostile-c hostile-d} {
+	    file exists [zipfs root]$f
+	}] [file exists $defMountPt/inside]
+    } -result {{0 0 0 0} 1}
+
+    test zipfs-hostile-3.1 {
+	Stored entry larger than its data is not served
+    } -constraints zipfs -cleanup {
+	cleanup
+    } -body {
+	zipfs mountdata [rawzip {name big data x usize 4096} \
+		{name ok data y}] $defMountPt
+	list [file exists $defMountPt/big] [file exists $defMountPt/ok]
+    } -result {0 1}
+
+    test zipfs-hostile-4.1 {
+	Entry names nested too deeply are not cataloged
+    } -constraints zipfs -cleanup {
+	cleanup
+    } -body {
+	set deep [string repeat a/ 100]x
+	set fine [string repeat b/ 40]x
+	zipfs mountdata [rawzip [list name $deep data x] \
+		[list name $fine data y]] $defMountPt
+	list [file exists $defMountPt/$deep] [file exists $defMountPt/$fine]
+    } -result {0 1}
+
+    test zipfs-hostile-5.1 {
+	glob: metacharacters in a directory name match literally
+    } -constraints zipfs -cleanup {
+	cleanup
+    } -body {
+	zipfs mountdata [rawzip {name a/x data x} {name a***/y data y}] \
+		$defMountPt
+	lsort [glob $defMountPt/*/*]
+    } -result [list $defMountPt/a***/y $defMountPt/a/x]
+
+    test zipfs-hostile-5.2 {
+	glob: metacharacters in a directory name, relative form
+    } -constraints zipfs -setup {
+	set dir [pwd]
+    } -cleanup {
+	cd $dir
+	cleanup
+    } -body {
+	zipfs mountdata [rawzip {name a/x data x} {name a***/y data y}] \
+		$defMountPt
+	cd $defMountPt
+	lsort [glob */*]
+    } -result {a***/y a/x}
+
+    test zipfs-hostile-6.1 {
+	Safe interpreters cannot change process-wide zipfs settings
+    } -constraints zipfs -setup {
+	set i [interp create -safe]
+	set wrmax $::tcl::zipfs::wrmax
+	set enc $::tcl::zipfs::fallbackEntryEncoding
+    } -cleanup {
+	interp delete $i
+	set ::tcl::zipfs::wrmax $wrmax
+	set ::tcl::zipfs::fallbackEntryEncoding $enc
+    } -body {
+	interp eval $i {
+	    set ::tcl::zipfs::wrmax 7
+	    set ::tcl::zipfs::fallbackEntryEncoding ascii
+	}
+	list [expr {$::tcl::zipfs::wrmax == $wrmax}] \
+		[expr {$::tcl::zipfs::fallbackEntryEncoding eq $enc}]
+    } -result {1 1}
 }
 
 

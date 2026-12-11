@@ -3733,6 +3733,18 @@ MakeSafe(
     Tcl_UnsetVar2(interp, "env", NULL, TCL_GLOBAL_ONLY);
 
     /*
+     * The zipfs settings are linked to process-wide C variables when the
+     * interpreter is created, before it is made safe. Unlink them first:
+     * unsetting a linked variable only creates it again.
+     */
+
+    Tcl_UnlinkVar(interp, "::tcl::zipfs::wrmax");
+    Tcl_UnsetVar2(interp, "::tcl::zipfs::wrmax", NULL, TCL_GLOBAL_ONLY);
+    Tcl_UnlinkVar(interp, "::tcl::zipfs::fallbackEntryEncoding");
+    Tcl_UnsetVar2(interp, "::tcl::zipfs::fallbackEntryEncoding", NULL,
+	    TCL_GLOBAL_ONLY);
+
+    /*
      * Remove unsafe parts of tcl_platform
      */
 

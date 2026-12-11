@@ -134,6 +134,11 @@ returns
 .QW //zipfs:/ ).
 An error is raised if the mount point includes a drive or UNC volume.
 .PP
+Archive entries that would not appear below the mount point (names with
+\fB..\fR components or a zipfs volume of their own), entries nested more than
+64 levels deep, and stored entries whose declared size differs from the size
+of their data are left out of the mount.
+.PP
 \fBNB:\fR because the current working directory is a concept maintained by the
 operating system, using \fBcd\fR into a mounted archive will only work in the
 current process, and then not entirely consistently (e.g., if a shared library

@@ -110,6 +110,8 @@ static const z_crc_t* crc32tab;
 #define ZIPFS_APP_MOUNT	  ZIPFS_VOLUME "app"
 #define ZIPFS_ZIP_MOUNT	  ZIPFS_VOLUME "lib/tcl"
 #define ZIPFS_FALLBACK_ENCODING "cp437"
+#define ZIPFS_MAX_ENTRY_DEPTH 64 /* Levels of an archive entry name below
+				  * its mount point */
 
 /*
  * Various constants and offsets found in ZIP archive files
@@ -1686,6 +1688,18 @@ ZipFSFindTOC(
 	int pathlen = ZipReadShort(start, end, dirEntry + ZIP_CENTRAL_PATHLEN_OFFS);
 	int comlen = ZipReadShort(start, end, dirEntry + ZIP_CENTRAL_FCOMMENTLEN_OFFS);
 	int extra = ZipReadShort(start, end, dirEntry + ZIP_CENTRAL_EXTRALEN_OFFS);
+
+	/*
+	 * The variable fields (name, extra field, comment) must lie inside
+	 * the directory as well: the catalog reads the name from there.
+	 */
+
+	if ((dirEntry-cdirStart) + ZIP_CENTRAL_HEADER_LEN + pathlen + comlen
+		+ extra > (ptrdiff_t)zf->directorySize) {
+	    ZIPFS_ERROR(interp, "truncated directory");
+	    ZIPFS_ERROR_CODE(interp, "TRUNC_DIR");
+	    goto error;
+	}
 	size_t localhdr_off = ZipReadInt(start, end, dirEntry + ZIP_CENTRAL_LOCALHDR_OFFS);
 	const unsigned char *localP = zf->data + zf->baseOffset + localhdr_off;
 	if (localP > (cdirStart - ZIP_LOCAL_HEADER_LEN) ||
@@ -1975,6 +1989,42 @@ IsPasswordValid(
 /*
  *-------------------------------------------------------------------------
  *
+ * IsBelowMountPoint --
+ *
+ *	Tells whether a normalized zipfs path lies below a mount point, not
+ *	on it.
+ *
+ * Results:
+ *	1 if it does, 0 if it doesn't.
+ *
+ * Side effects:
+ *	None.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static int
+IsBelowMountPoint(
+    const char *path,		/* Normalized path. */
+    const char *mountPoint,	/* Normalized mount point. */
+    size_t mountPointLen)	/* strlen(mountPoint). */
+{
+    if (strncmp(path, mountPoint, mountPointLen) != 0) {
+	return 0;
+    }
+    path += mountPointLen;
+    if (mountPointLen == 0 || mountPoint[mountPointLen - 1] != '/') {
+	if (*path != '/') {
+	    return 0;
+	}
+	path++;
+    }
+    return *path != '\0';
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * ZipFSCatalogFilesystem --
  *
  *	This function generates the root node for a ZIPFS filesystem by
@@ -2000,7 +2050,7 @@ ZipFSCatalogFilesystem(
     const char *zipname)	/* Path to ZIP file to build a catalog of. */
 {
     int isNew;
-    size_t i, pwlen;
+    size_t i, pwlen, mountDepth;
     ZipFile *zf0;
     ZipEntry *z;
     Tcl_HashEntry *hPtr;
@@ -2061,6 +2111,7 @@ ZipFSCatalogFilesystem(
 
     zf->mountPoint = (char *) Tcl_GetHashKey(&ZipFS.zipHash, hPtr);
     zf->mountPointLen = strlen(zf->mountPoint);
+    mountDepth = CountSlashes(zf->mountPoint);
 
     zf->nameLength = strlen(zipname);
     zf->name = (char *) Tcl_Alloc(zf->nameLength + 1);
@@ -2175,6 +2226,20 @@ ZipFSCatalogFilesystem(
 
 	Tcl_DStringSetLength(&fpBuf, 0);
 	fullpath = MapPathToZipfs(interp, mountPoint, path, &fpBuf);
+
+	/*
+	 * Names with ".." or a volume of their own (such as "//zipfs:/x")
+	 * would otherwise land outside the mount point, for example in
+	 * another archive's package directory. Names nested more deeply
+	 * than ZIPFS_MAX_ENTRY_DEPTH are skipped because every ancestor
+	 * becomes a key of its own, which makes memory grow with the
+	 * square of the name length.
+	 */
+
+	if (!IsBelowMountPoint(fullpath, mountPoint, zf->mountPointLen)
+		|| (CountSlashes(fullpath) - mountDepth > ZIPFS_MAX_ENTRY_DEPTH)) {
+	    goto nextent;
+	}
 	z = AllocateZipEntry();
 	z->depth = CountSlashes(fullpath);
 	assert(z->depth >= ZIPFS_ROOTDIR_DEPTH);
@@ -2204,6 +2269,18 @@ ZipFSCatalogFilesystem(
 		    lq + ZIP_LOCAL_COMPMETH_OFFS);
 	}
 	z->numCompressedBytes = nbcompr;
+
+	/*
+	 * A stored entry is read straight from the archive for its
+	 * uncompressed size, so that must be the size of its data.
+	 */
+
+	if (!isdir && !z->isEncrypted
+		&& (z->compressMethod == ZIP_COMPMETH_STORED)
+		&& (z->numBytes != nbcompr)) {
+	    Tcl_Free(z);
+	    goto nextent;
+	}
 	hPtr = Tcl_CreateHashEntry(&ZipFS.fileHash, fullpath, &isNew);
 	if (!isNew) {
 	    /* should not happen but skip it anyway */
@@ -5907,6 +5984,12 @@ ZipFSMatchInDirectoryProc(
     memcpy(pat + len, pattern, l + 1);
     scnt = CountSlashes(pat);
 
+    /*
+     * The first len bytes of pat are the directory and are compared
+     * literally: a directory name can contain glob metacharacters. Only
+     * names that start with it are sliced at strip (which is at most len).
+     */
+
     Tcl_HashTable duplicates;
     notDuplicate = 0;
     Tcl_InitHashTable(&duplicates, TCL_STRING_KEYS);
@@ -5923,7 +6006,8 @@ ZipFSMatchInDirectoryProc(
 		    (wanted == TCL_GLOB_TYPE_FILE && !z->isDirectory)) {
 		if ((z->depth == scnt) &&
 			((z->flags & ZE_F_VOLUME) == 0) /* Bug 14db54d81e */
-			&& Tcl_StringCaseMatch(z->name, pat, 0)) {
+			&& (strncmp(z->name, pat, len) == 0)
+			&& Tcl_StringCaseMatch(z->name + len, pat + len, 0)) {
 		    Tcl_CreateHashEntry(&duplicates, z->name + strip,
 			    &notDuplicate);
 		    assert(notDuplicate);
@@ -5944,7 +6028,8 @@ ZipFSMatchInDirectoryProc(
 	for (hPtr = Tcl_FirstHashEntry(&ZipFS.zipHash, &search); hPtr;
 		hPtr = Tcl_NextHashEntry(&search)) {
 	    ZipFile *zf = (ZipFile *)Tcl_GetHashValue(hPtr);
-	    if (Tcl_StringCaseMatch(zf->mountPoint, pat, 0)) {
+	    if ((strncmp(zf->mountPoint, pat, len) == 0)
+		    && Tcl_StringCaseMatch(zf->mountPoint + len, pat + len, 0)) {
 		const char *tail = zf->mountPoint + len;
 		if (*tail == '\0') {
 		    continue;
