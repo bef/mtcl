@@ -66,18 +66,32 @@ static const TclLazyCommand ooCommands[] = {
 };
 
 /*
- * The lazy commands that beginInit took out of ::oo while other namespaces
- * still imported them, until endInit hands those imports to TclOO's
- * commands of the same name. Kept as AssocData under OO_PENDING_KEY.
+ * The names TclOO creates with Tcl_NewObjectInstance, which fails if the
+ * name exists: beginInit deletes any command a script put there.
+ */
+
+static const char *const ooObjectNames[] = {
+    OO_NS "singleton",
+    OO_NS "SingletonInstance",
+    OO_NS "abstract",
+    OO_NS "configurable",
+    OO_NS "configuresupport::configurable",
+    NULL
+};
+
+/*
+ * The commands that beginInit deleted while other namespaces still imported
+ * them, until endInit hands those imports to TclOO's commands of the same
+ * name. Kept as AssocData under OO_PENDING_KEY.
  */
 
 #define OO_PENDING_KEY "tcl::oo::pendingImports"
 
 typedef struct PendingImports {
-    Command *cmdPtr;		/* The deleted lazy command; holds a
+    Command *cmdPtr;		/* The deleted command; holds a
 				 * reference, and still the list of its
 				 * imports. */
-    Tcl_Obj *nameObj;		/* Its name in ::oo. */
+    Tcl_Obj *nameObj;		/* Its fully qualified name. */
     struct PendingImports *nextPtr;
 } PendingImports;
 
@@ -371,19 +385,22 @@ IsOwnLazyCommand(
  * OoBeginInit --
  *
  *	The package calls this (TclOOCore.beginInit) before it sets up TclOO
- *	in an interpreter. TclOO creates some of its commands in ::oo with
+ *	in an interpreter. TclOO creates some of its commands with
  *	Tcl_NewObjectInstance, which fails if the name exists, so the lazy
- *	commands go first. The import references of a lazy command (from
- *	[namespace import oo::*] before first use) are kept for OoEndInit, as
- *	TclCreateObjCommandInNs keeps them when it replaces a command.
+ *	commands go first, and so does any command a script put at one of
+ *	those names (ooObjectNames). The import references of a deleted
+ *	command (from [namespace import oo::*] before first use) are kept for
+ *	OoEndInit, as TclCreateObjCommandInNs keeps them when it replaces a
+ *	command.
  *
  * Results:
  *	None.
  *
  * Side effects:
  *	Sets the process-wide hook table; deletes the lazy commands in ::oo
- *	that still have their own name (IsOwnLazyCommand). Until OoEndInit,
- *	the imports of those commands must not be called.
+ *	that still have their own name (IsOwnLazyCommand) and any command at
+ *	the names in ooObjectNames. Until OoEndInit, the imports of those
+ *	commands must not be called.
  *
  *----------------------------------------------------------------------
  */
@@ -398,7 +415,8 @@ OoBeginInit(
     Tcl_HashSearch search;
     Command **lazyPtrs, *cmdPtr;
     PendingImports *pendingPtr;
-    Tcl_Size i, numLazy = 0;
+    Tcl_Size i, j, numLazy = 0;
+    const char *const *namePtr;
 
     Tcl_MutexLock(&ooHooksMutex);
     if (ooHooks == NULL) {
@@ -416,13 +434,34 @@ OoBeginInit(
      * Collect first: deleting a command changes the table.
      */
 
-    lazyPtrs = (Command **) Tcl_Alloc(
-	    (nsPtr->cmdTable.numEntries + 1) * sizeof(Command *));
+    lazyPtrs = (Command **) Tcl_Alloc((nsPtr->cmdTable.numEntries
+	    + sizeof(ooObjectNames) / sizeof(ooObjectNames[0]))
+	    * sizeof(Command *));
     for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search); hPtr != NULL;
 	    hPtr = Tcl_NextHashEntry(&search)) {
 	cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
 	if (IsOwnLazyCommand(cmdPtr,
 		(const char *) Tcl_GetHashKey(&nsPtr->cmdTable, hPtr))) {
+	    cmdPtr->refCount++;
+	    lazyPtrs[numLazy++] = cmdPtr;
+	}
+    }
+
+    /*
+     * Whatever is at a name TclOO creates an object with: TclOO takes
+     * these names, as it replaces the commands at its other names.
+     */
+
+    for (namePtr = ooObjectNames; *namePtr != NULL; namePtr++) {
+	cmdPtr = (Command *) Tcl_FindCommand(interp, *namePtr, NULL,
+		TCL_GLOBAL_ONLY);
+	if (cmdPtr == NULL) {
+	    continue;
+	}
+	for (j = 0; j < numLazy && lazyPtrs[j] != cmdPtr; j++) {
+	    /* Collected already? */
+	}
+	if (j == numLazy) {
 	    cmdPtr->refCount++;
 	    lazyPtrs[numLazy++] = cmdPtr;
 	}
@@ -448,9 +487,9 @@ OoBeginInit(
 
 	pendingPtr = (PendingImports *) Tcl_Alloc(sizeof(PendingImports));
 	pendingPtr->cmdPtr = cmdPtr;
-	pendingPtr->nameObj = Tcl_NewStringObj((const char *)
-		Tcl_GetHashKey(&nsPtr->cmdTable, cmdPtr->hPtr),
-		TCL_AUTO_LENGTH);
+	TclNewObj(pendingPtr->nameObj);
+	Tcl_GetCommandFullName(interp, (Tcl_Command) cmdPtr,
+		pendingPtr->nameObj);
 	Tcl_IncrRefCount(pendingPtr->nameObj);
 	pendingPtr->nextPtr = (PendingImports *)
 		Tcl_GetAssocData(interp, OO_PENDING_KEY, NULL);
@@ -509,8 +548,8 @@ OoEndInit(
  *
  * PendingImportsDeleteProc --
  *
- *	Hands the imports of the lazy commands that OoBeginInit deleted to
- *	the commands of the same name in ::oo, as TclCreateObjCommandInNs
+ *	Hands the imports of the commands that OoBeginInit deleted to the
+ *	commands TclOO created under the same names, as TclCreateObjCommandInNs
  *	does for a command it replaces. Imports of a name that TclOO did not
  *	create are deleted. When the interpreter is being deleted, only the
  *	references are released (its commands, imports included, go anyway).
@@ -531,26 +570,18 @@ PendingImportsDeleteProc(
 {
     PendingImports *pendingPtr = (PendingImports *) clientData, *nextPtr;
     Interp *iPtr = (Interp *) interp;
-    Namespace *nsPtr = NULL;
+    int live = !(iPtr->flags & DELETED);
     Command *oldPtr, *newPtr;
     ImportRef *firstPtr, *refPtr, *nextRefPtr;
     ImportedCmdData *dataPtr;
-    Tcl_HashEntry *hPtr;
 
-    if (!(iPtr->flags & DELETED)) {
-	nsPtr = (Namespace *) Tcl_FindNamespace(interp, "::oo", NULL,
-		TCL_GLOBAL_ONLY);
-    }
     for (; pendingPtr != NULL; pendingPtr = nextPtr) {
 	nextPtr = pendingPtr->nextPtr;
 	oldPtr = pendingPtr->cmdPtr;
 	newPtr = NULL;
-	if (nsPtr != NULL) {
-	    hPtr = Tcl_FindHashEntry(&nsPtr->cmdTable,
-		    TclGetString(pendingPtr->nameObj));
-	    if (hPtr != NULL) {
-		newPtr = (Command *) Tcl_GetHashValue(hPtr);
-	    }
+	if (live) {
+	    newPtr = (Command *) Tcl_FindCommand(interp,
+		    TclGetString(pendingPtr->nameObj), NULL, TCL_GLOBAL_ONLY);
 	}
 	if (newPtr != NULL && oldPtr->importRefPtr != NULL) {
 	    /*
@@ -573,7 +604,7 @@ PendingImportsDeleteProc(
 	    }
 	    refPtr->nextPtr = newPtr->importRefPtr;
 	    newPtr->importRefPtr = firstPtr;
-	} else if (nsPtr != NULL) {
+	} else if (live) {
 	    for (refPtr = oldPtr->importRefPtr; refPtr != NULL;
 		    refPtr = nextRefPtr) {
 		nextRefPtr = refPtr->nextPtr;

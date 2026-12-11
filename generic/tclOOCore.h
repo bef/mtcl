@@ -49,8 +49,9 @@ typedef struct TclOOCore {
 				/* Called by the package before it sets up
 				 * TclOO in interp: makes hooks the
 				 * process-wide table and takes the core's
-				 * lazy commands out of ::oo, so that TclOO
-				 * can create its own. */
+				 * lazy commands out of ::oo, and any command
+				 * at a name TclOO creates an object with, so
+				 * that TclOO can create its own. */
     void (*endInit)(Tcl_Interp *interp);
 				/* Called after setting up TclOO, also when
 				 * that failed: moves the imports of the lazy
