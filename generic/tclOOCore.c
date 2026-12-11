@@ -380,9 +380,13 @@ OoLoadObjCmd(
 	return (Tcl_PkgRequireEx(interp, "tcl::oo", TCLOO_PATCHLEVEL, 1,
 		NULL) == NULL) ? TCL_ERROR : TCL_OK;
     }
-    if (iPtr->objectFoundation != NULL) {
-	return TCL_OK;
-    }
+
+    /*
+     * Also when TclOO is set up already: then TclOOInit failed after
+     * building TclOO, before it provided the packages, and loading the
+     * package again provides them (Oo_Init).
+     */
+
     if (Tcl_IsSafe(interp)) {
 	return TclModuleRequire(interp, &tclOOModule);
     }
