@@ -67,14 +67,22 @@ static const TclLazyCommand ooCommands[] = {
 };
 
 /*
- * The names TclOO takes besides those of ooCommands: it creates this
- * object too, in a namespace a script may create before first use.
+ * The namespaces besides ::oo where TclOO creates commands. A script may
+ * put commands there before first use (the core creates the first three
+ * namespaces itself); TclOO would replace them and run their delete traces
+ * while it sets itself up. OoBeginInit sets aside every command in these,
+ * and in OO_SUBTREE and all namespaces below it (TclOO creates two there).
  */
 
-static const char *const ooOtherNames[] = {
-    OO_NS "configuresupport::configurable",
+static const char *const ooNamespaces[] = {
+    OO_NS "define",
+    OO_NS "objdefine",
+    OO_NS "Helpers",
+    OO_NS "InfoObject",
+    OO_NS "InfoClass",
     NULL
 };
+#define OO_SUBTREE OO_NS "configuresupport"
 
 /*
  * The core's lazy commands that beginInit deleted while other namespaces
@@ -125,6 +133,8 @@ static Command *	FindExactCommand(Tcl_Interp *interp,
 static void		MoveCommand(Tcl_Interp *interp, Command *cmdPtr,
 			    Namespace *nsPtr, const char *tail);
 static int		TakeName(Tcl_Interp *interp, const char *fullName);
+static void		SetNamespaceAside(Tcl_Interp *interp,
+			    const char *nsName, int subtree);
 static void		DeleteLazyCommand(Tcl_Interp *interp,
 			    Command *cmdPtr, const char *tail);
 static void		SetCommandAside(Tcl_Interp *interp, Command *cmdPtr,
@@ -519,9 +529,9 @@ MoveCommand(
 }
 
 /*
- * Frees one of TclOO's names for OoBeginInit: deletes the core's lazy
- * command there, or sets aside whatever other command is there. Returns 1
- * if it deleted a command (which may have run a delete trace).
+ * Frees a name for OoBeginInit: deletes the core's lazy command there, or
+ * sets aside whatever other command is there. Returns 1 if it deleted a
+ * command (which may have run a delete trace).
  */
 
 static int
@@ -547,6 +557,74 @@ TakeName(
     }
     SetCommandAside(interp, cmdPtr, fullName);
     return 0;
+}
+
+/*
+ * Sets aside every command in a namespace (TakeName), and with subtree set
+ * in all namespaces below it too, breadth first, without recursion.
+ */
+
+static void
+SetNamespaceAside(
+    Tcl_Interp *interp,
+    const char *nsName,
+    int subtree)
+{
+    Tcl_Obj *todoObj, *nsNameObj, *namesObj, *nameObj, **names;
+    Tcl_HashTable *childTablePtr;
+    Tcl_HashSearch search;
+    Tcl_HashEntry *hPtr;
+    Namespace *nsPtr;
+    Tcl_Size i, j, count;
+
+    TclNewObj(todoObj);
+    Tcl_IncrRefCount(todoObj);
+    Tcl_ListObjAppendElement(NULL, todoObj,
+	    Tcl_NewStringObj(nsName, TCL_AUTO_LENGTH));
+    for (i = 0; Tcl_ListObjIndex(NULL, todoObj, i, &nsNameObj) == TCL_OK
+	    && nsNameObj != NULL; i++) {
+	nsPtr = (Namespace *) Tcl_FindNamespace(interp,
+		TclGetString(nsNameObj), NULL, TCL_GLOBAL_ONLY);
+	if (nsPtr == NULL) {
+	    continue;
+	}
+
+	/*
+	 * Collect the names first: setting a command aside changes the
+	 * table.
+	 */
+
+	TclNewObj(namesObj);
+	Tcl_IncrRefCount(namesObj);
+	for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
+		hPtr != NULL; hPtr = Tcl_NextHashEntry(&search)) {
+	    TclNewObj(nameObj);
+	    Tcl_GetCommandFullName(interp,
+		    (Tcl_Command) Tcl_GetHashValue(hPtr), nameObj);
+	    Tcl_ListObjAppendElement(NULL, namesObj, nameObj);
+	}
+	if (subtree) {
+#ifndef BREAK_NAMESPACE_COMPAT
+	    childTablePtr = &nsPtr->childTable;
+#else
+	    childTablePtr = nsPtr->childTablePtr;
+#endif
+	    if (childTablePtr != NULL) {
+		for (hPtr = Tcl_FirstHashEntry(childTablePtr, &search);
+			hPtr != NULL; hPtr = Tcl_NextHashEntry(&search)) {
+		    Tcl_ListObjAppendElement(NULL, todoObj, Tcl_NewStringObj(
+			    ((Namespace *) Tcl_GetHashValue(hPtr))->fullName,
+			    TCL_AUTO_LENGTH));
+		}
+	    }
+	}
+	Tcl_ListObjGetElements(NULL, namesObj, &count, &names);
+	for (j = 0; j < count; j++) {
+	    TakeName(interp, TclGetString(names[j]));
+	}
+	Tcl_DecrRefCount(namesObj);
+    }
+    Tcl_DecrRefCount(todoObj);
 }
 
 /*
@@ -663,20 +741,21 @@ SetCommandAside(
  * OoBeginInit --
  *
  *	The package calls this (TclOOCore.beginInit) before it sets up TclOO
- *	in an interpreter. TclOO creates its commands in ::oo (and one in
- *	::oo::configuresupport), partly with Tcl_NewObjectInstance, which
- *	fails if the name exists. So the core's lazy commands there go, and
- *	any other command a script put at one of those names is set aside
- *	until OoEndInit.
+ *	in an interpreter. TclOO creates its commands in ::oo and in the
+ *	namespaces of ooNamespaces and OO_SUBTREE, partly with
+ *	Tcl_NewObjectInstance, which fails if the name exists, and otherwise
+ *	replacing what is there. So the core's lazy commands in ::oo go, and
+ *	any other command a script put at one of TclOO's names in ::oo, or
+ *	anywhere in those namespaces, is set aside until OoEndInit.
  *
  * Results:
  *	None.
  *
  * Side effects:
  *	Sets the process-wide hook table; deletes the lazy commands in ::oo
- *	that still have their own name (IsOwnLazyCommand) and moves other
- *	commands at TclOO's names away. Until OoEndInit, the imports of those
- *	commands must not be called.
+ *	that still have their own name (IsOwnLazyCommand) and moves the other
+ *	commands away. Until OoEndInit, the imports of those commands must not
+ *	be called.
  *
  *----------------------------------------------------------------------
  */
@@ -708,9 +787,10 @@ OoBeginInit(
 	for (lazyPtr = ooCommands; lazyPtr->name != NULL; lazyPtr++) {
 	    deleted |= TakeName(interp, lazyPtr->name);
 	}
-	for (namePtr = ooOtherNames; *namePtr != NULL; namePtr++) {
-	    deleted |= TakeName(interp, *namePtr);
+	for (namePtr = ooNamespaces; *namePtr != NULL; namePtr++) {
+	    SetNamespaceAside(interp, *namePtr, 0);
 	}
+	SetNamespaceAside(interp, OO_SUBTREE, 1);
     } while (deleted);
 }
 
