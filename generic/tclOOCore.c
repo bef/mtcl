@@ -145,8 +145,41 @@ static const TclOOCore ooCore = {
     OoBeginInit,
     OoEndInit,
     OoAdoptNamespace,
-    TclRegisterCommandTypeName
-    /* The core functions for the shared package (TclOOCore) go here. */
+    TclRegisterCommandTypeName,
+#ifndef TCL_MOD_OO_OFF
+    TclAliasCreate,
+    Tcl_ApplyObjCmd,
+    &tclByteCodeType,
+    TclClearRootEnsemble,
+    TclCompileBasic1ArgCmd,
+    TclCompileBasic1Or2ArgCmd,
+    TclCompileBasic2ArgCmd,
+    TclCompileBasicMin1ArgCmd,
+    TclCompileInfoObjectClassCmd,
+    TclCompileInfoObjectCreationIdCmd,
+    TclCompileInfoObjectIsACmd,
+    TclCompileInfoObjectNamespaceCmd,
+    TclCompileObjectNextCmd,
+    TclCompileObjectNextToCmd,
+    TclCompileObjectSelfCmd,
+    TclCopyNamespaceProcedures,
+    TclCopyNamespaceVariables,
+    TclCreateConstantInNS,
+    TclCreateObjCommandInNs,
+    TclDictPutString,
+    TclDStringAppendObj,
+    TclListObjAppendElements,
+    TclListObjCopy,
+    TclMakeEnsemble,
+    TclNewNamespaceObj,
+    TclNRCreateCommandInNs,
+    TclNsDecrRefCount,
+    TclObjLookupVarEx,
+    TclPtrObjMakeUpvarIdx,
+    TclPushTailcallPoint,
+    TclScanElement,
+    TclStringCmp
+#endif /* !TCL_MOD_OO_OFF */
 };
 
 #ifndef TCL_MOD_OO_OFF
