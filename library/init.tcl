@@ -427,7 +427,19 @@ proc auto_qualify {cmd namespace} {
 
     # count separators and clean them up
     # (making sure that foo:::::bar will be treated as foo::bar)
-    set n [regsub -all {::+} $cmd :: cmd]
+    # without [regsub -all {::+}]: auto-loading must not need the regex
+    # engine, which may be a package that is loaded through auto-loading.
+    set n 0
+    set s 0
+    set out {}
+    while {[set i [string first :: $cmd $s]] >= 0} {
+	append out [string range $cmd $s $i-1] ::
+	incr n
+	for {set s [expr {$i + 2}]} {[string index $cmd $s] eq ":"} {incr s} {}
+    }
+    if {$n} {
+	set cmd $out[string range $cmd $s end]
+    }
 
     # Ignore namespace if the name starts with ::
     # Handle special case of only leading ::

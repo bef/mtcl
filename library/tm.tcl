@@ -48,6 +48,8 @@ namespace eval ::tcl::tm {
     variable paths {}
 
     # The regex pattern a file name has to match to make it a Tcl Module.
+    # UnknownHandler checks it with string operations, so that finding
+    # packages doesn't need the regex engine.
 
     set pkgpattern {^([_[:alpha:]][:_[:alnum:]]*)-([[:digit:]].*)[.]tm$}
 
@@ -181,10 +183,8 @@ proc ::tcl::tm::list {} {
 
 proc ::tcl::tm::UnknownHandler {original name args} {
     # Import the list of paths to search for packages in module form.
-    # Import the pattern used to check package names in detail.
 
     variable paths
-    variable pkgpattern
 
     # Without paths to search we can do nothing. (Except falling back to the
     # regular search).
@@ -226,9 +226,24 @@ proc ::tcl::tm::UnknownHandler {original name args} {
 		foreach file [glob -nocomplain -directory $currentsearchpath *.tm] {
 		    set pkgfilename [join [lrange [file split $file] $strip end] ::]
 
-		    if {![regexp -- $pkgpattern $pkgfilename --> pkgname pkgversion]} {
-			# Ignore everything not matching our pattern for
-			# package names.
+		    # Ignore everything not matching our pattern for package
+		    # names, $pkgpattern: a name up to the first "-" that
+		    # starts with a letter or "_" and has only letters, digits,
+		    # "_" and ":" after that, then a version that starts with a
+		    # digit, then ".tm".
+
+		    set dash [string first - $pkgfilename]
+		    if {$dash < 1 || ![string match *.tm $pkgfilename]} {
+			continue
+		    }
+		    set pkgname [string range $pkgfilename 0 [expr {$dash - 1}]]
+		    set pkgversion [string range $pkgfilename [expr {$dash + 1}] end-3]
+		    set first [string index $pkgname 0]
+		    if {!([string is alpha -strict $first] || $first eq "_")
+			    || ![string is alnum [string map {: {} _ {}} \
+				    [string range $pkgname 1 end]]]
+			    || ![string is digit -strict \
+				    [string index $pkgversion 0]]} {
 			continue
 		    }
 		    try {

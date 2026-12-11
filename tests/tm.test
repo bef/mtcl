@@ -235,6 +235,47 @@ test tm-3.13 {tm: module path management, roots} -setup {
     ::tcl::tm::path list
 } -result [concat [genpaths /BAR] [genpaths /FOO]]
 
+test tm-4.1 {tm: module file names, checked without regexp as by pkgpattern} -setup {
+    set dir [makeDirectory tm-names]
+    makeDirectory ns $dir
+    set names [list foo-1.0.tm _x-2.tm Foo9-0.1a1.tm x_y-3.tm \u00e4b-1.tm \
+	    x-1-2.tm a-1.tm.tm 9foo-1.tm -1.tm foo.tm foo-a1.tm foo-.tm \
+	    foo-1.TM a.b-1.tm a--1.tm {fo o-1.tm} foo-1.tm.bak \u00b2a-1.tm \
+	    a\u00b2-1.tm a\u0663-1.tm b-\u0663.tm _-1.tm]
+    foreach name $names {
+	close [open [file join $dir $name] w]
+    }
+    close [open [file join $dir ns sub-1.0.tm] w]
+    set child [interp create]
+} -cleanup {
+    interp delete $child
+    removeDirectory tm-names
+} -body {
+    $child eval [list ::tcl::tm::path add $dir]
+    $child eval {
+	catch {package require tm-names-none}
+	catch {package require ns::none}
+    }
+    set found {}
+    foreach pkg [$child eval {package names}] {
+	foreach version [$child eval [list package versions $pkg]] {
+	    if {[string first $dir [$child eval \
+		    [list package ifneeded $pkg $version]]] >= 0} {
+		lappend found [list $pkg $version]
+	    }
+	}
+    }
+    set expected {}
+    foreach name [list {*}$names ns::sub-1.0.tm] {
+	if {[regexp -- $::tcl::tm::pkgpattern $name -> pkg version]
+		&& ![catch {package vcompare $version 0}]} {
+	    lappend expected [list $pkg $version]
+	}
+    }
+    list [lsort $found] [expr {[lsort $found] eq [lsort $expected]}]
+} -result [list [lsort [list {foo 1.0} {_x 2} {Foo9 0.1a1} {x_y 3} \
+	[list \u00e4b 1] [list a\u0663 1] {_ 1} {ns::sub 1.0}]] 1]
+
 rename genpaths {}
 ::tcltest::cleanupTests
 return
