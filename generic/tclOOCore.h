@@ -41,7 +41,8 @@ typedef struct {
 /*
  * What the core gives the package, as interpreter AssocData under
  * TCL_OO_CORE_KEY, so that the package finds it before it sets up TclOO,
- * however it was loaded.
+ * however it was loaded. A core without the package (TCL_MOD_OO_OFF) has
+ * none, so a package built for a core with it fails to load there.
  */
 
 typedef struct TclOOCore {

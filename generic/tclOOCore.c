@@ -12,7 +12,7 @@
  *	functions (TclOOGetHooks); the package gets the core functions it
  *	needs through a table stored as interpreter AssocData. With
  *	TCL_MOD_OO_OFF there is no package: the lazy commands fail with the
- *	[package require] error.
+ *	[package require] error, and the core has no table for a package.
  *
  * Copyright © 2026 The Tcl Core Team.
  *
@@ -66,6 +66,7 @@ static const TclLazyCommand ooCommands[] = {
     {NULL, NULL}
 };
 
+#ifndef TCL_MOD_OO_OFF
 /*
  * The namespaces besides ::oo where TclOO creates commands. A script may
  * put commands there before first use (the core creates the first three
@@ -153,16 +154,13 @@ static Tcl_Namespace *	OoAdoptNamespace(Tcl_Interp *interp,
 			    Tcl_NamespaceDeleteProc *deleteProc);
 static Tcl_InterpDeleteProc PendingDeleteProc;
 static Tcl_InterpDeleteProc SetAsideDeleteProc;
-#ifndef TCL_MOD_OO_OFF
 static Tcl_ObjCmdProc2	OoLoadObjCmd;
-#endif
 
 static const TclOOCore ooCore = {
     OoBeginInit,
     OoEndInit,
     OoAdoptNamespace,
     TclRegisterCommandTypeName,
-#ifndef TCL_MOD_OO_OFF
     TclAliasCreate,
     Tcl_ApplyObjCmd,
     &tclByteCodeType,
@@ -195,10 +193,8 @@ static const TclOOCore ooCore = {
     TclPushTailcallPoint,
     TclScanElement,
     TclStringCmp
-#endif /* !TCL_MOD_OO_OFF */
 };
 
-#ifndef TCL_MOD_OO_OFF
 /*
  * Both names load the package (::tcl::OoLoad, below); setting up TclOO
  * then replaces these entries with its own.
@@ -278,9 +274,14 @@ TclOOCoreInit(
 	Tcl_Panic("%s", Tcl_GetStringResult(interp));
     }
     Tcl_ResetResult(interp);
-#endif
+
+    /*
+     * Without a package (TCL_MOD_OO_OFF) there is no table: a tcl::oo
+     * built for another mode then fails to load, with an error.
+     */
 
     Tcl_SetAssocData(interp, TCL_OO_CORE_KEY, NULL, (void *) &ooCore);
+#endif
 }
 
 /*
@@ -442,7 +443,6 @@ OoLoadObjCmd(
     Tcl_DecrRefCount(scriptObj);
     return code;
 }
-#endif /* !TCL_MOD_OO_OFF */
 
 /*
  * A lazy command of this package under its own name. One that a script
@@ -824,16 +824,13 @@ static void
 OoEndInit(
     Tcl_Interp *interp)
 {
-#ifndef TCL_MOD_OO_OFF
     Tcl_InterpState state;
     Tcl_CmdInfo info;
     int provided;
-#endif
 
     Tcl_DeleteAssocData(interp, OO_PENDING_KEY);
     Tcl_DeleteAssocData(interp, OO_ASIDE_KEY);
 
-#ifndef TCL_MOD_OO_OFF
     state = Tcl_SaveInterpState(interp, TCL_OK);
     provided = Tcl_PkgPresentEx(interp, "tcl::oo", NULL, 0, NULL) != NULL;
     (void) Tcl_RestoreInterpState(interp, state);
@@ -841,7 +838,6 @@ OoEndInit(
 	    && info.objProc2 == OoLoadObjCmd) {
 	Tcl_DeleteCommand(interp, "::tcl::OoLoad");
     }
-#endif
 }
 
 /*
@@ -1088,6 +1084,7 @@ OoAdoptNamespace(
     nsPtr->deleteProc = deleteProc;
     return (Tcl_Namespace *) nsPtr;
 }
+#endif /* !TCL_MOD_OO_OFF */
 #endif /* TCL_MOD_OO */
 
 /*
