@@ -48,15 +48,16 @@ typedef struct TclOOCore {
     void (*beginInit)(Tcl_Interp *interp, const TclOOHooks *hooks);
 				/* Called by the package before it sets up
 				 * TclOO in interp: makes hooks the
-				 * process-wide table and takes the core's
-				 * lazy commands out of ::oo, and any command
-				 * at a name TclOO creates an object with, so
-				 * that TclOO can create its own. */
+				 * process-wide table, deletes the core's
+				 * lazy commands in ::oo and sets aside other
+				 * commands at TclOO's names, so that TclOO
+				 * can create its own. */
     void (*endInit)(Tcl_Interp *interp);
 				/* Called after setting up TclOO, also when
 				 * that failed: moves the imports of the lazy
-				 * commands to TclOO's commands and, once
-				 * TclOO has provided tcl::oo, deletes
+				 * commands to TclOO's commands, puts the
+				 * commands set aside back over TclOO's and,
+				 * once TclOO has provided tcl::oo, deletes
 				 * ::tcl::OoLoad. */
     Tcl_Namespace *(*adoptNamespace)(Tcl_Interp *interp, const char *name,
 	    void *clientData, Tcl_NamespaceDeleteProc *deleteProc);
