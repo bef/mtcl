@@ -16,6 +16,22 @@
 #define ALLOW_DEPRECATED_OPCODES
 #include "tclCompile.h"
 #include "tclOOInt.h"
+#include "tclOOCore.h"
+
+#ifdef TCL_MOD_OO
+/*
+ * TclOO is the package tcl::oo: [disassemble constructor|destructor|method|
+ * objmethod] load it first (TclOOGetHooks), then call it through its table.
+ * TclOOGetProcFromMethod uses Tcl_DisassembleObjCmd's interp.
+ */
+
+#define Tcl_GetObjectFromObj(interp, objPtr) \
+	(TclOOGetHooks((interp), 0)->getObjectFromObj((interp), (objPtr)))
+#define TclOOGetClassFromObj(interp, objPtr) \
+	(TclOOGetHooks((interp), 0)->getClassFromObj((interp), (objPtr)))
+#define TclOOGetProcFromMethod(mPtr) \
+	(TclOOGetHooks(interp, 0)->getProcFromMethod(mPtr))
+#endif
 
 /*
  * -DTCL_NO_DISASSEMBLER leaves out ::tcl::unsupported::disassemble and
@@ -1484,6 +1500,11 @@ Tcl_DisassembleObjCmd(
 	    Tcl_WrongNumArgs(interp, 2, objv, "className");
 	    return TCL_ERROR;
 	}
+#ifdef TCL_MOD_OO
+	if (TclOOGetHooks(interp, 1) == NULL) {
+	    return TCL_ERROR;
+	}
+#endif
 
 	/*
 	 * Look up the body of a constructor.
@@ -1522,6 +1543,11 @@ Tcl_DisassembleObjCmd(
 	    Tcl_WrongNumArgs(interp, 2, objv, "className");
 	    return TCL_ERROR;
 	}
+#ifdef TCL_MOD_OO
+	if (TclOOGetHooks(interp, 1) == NULL) {
+	    return TCL_ERROR;
+	}
+#endif
 
 	/*
 	 * Look up the body of a destructor.
@@ -1560,6 +1586,11 @@ Tcl_DisassembleObjCmd(
 	    Tcl_WrongNumArgs(interp, 2, objv, "className methodName");
 	    return TCL_ERROR;
 	}
+#ifdef TCL_MOD_OO
+	if (TclOOGetHooks(interp, 1) == NULL) {
+	    return TCL_ERROR;
+	}
+#endif
 
 	/*
 	 * Look up the body of a class method.
@@ -1578,6 +1609,11 @@ Tcl_DisassembleObjCmd(
 	    Tcl_WrongNumArgs(interp, 2, objv, "objectName methodName");
 	    return TCL_ERROR;
 	}
+#ifdef TCL_MOD_OO
+	if (TclOOGetHooks(interp, 1) == NULL) {
+	    return TCL_ERROR;
+	}
+#endif
 
 	/*
 	 * Look up the body of an instance method.

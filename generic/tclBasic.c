@@ -19,6 +19,7 @@
 
 #include "tclInt.h"
 #include "tclOOInt.h"
+#include "tclOOCore.h"
 #include "tclCompile.h"
 #include "tclTomMath.h"
 #include "tclCompLean.h"
@@ -848,9 +849,12 @@ Tcl_CreateInterp(void)
 	TclRegisterCommandTypeName(TclLocalAliasObjCmd, "alias");
 	TclRegisterCommandTypeName(TclChildObjCmd, "interp");
 	TclRegisterCommandTypeName(TclInvokeImportedCmd, "import");
+#ifndef TCL_MOD_OO
+	/* With TCL_MOD_OO, the package tcl::oo registers these. */
 	TclRegisterCommandTypeName(TclOOPublicObjectCmd, "object");
 	TclRegisterCommandTypeName(TclOOPrivateObjectCmd, "privateObject");
 	TclRegisterCommandTypeName(TclOOMyClassObjCmd, "privateClass");
+#endif
 	TclRegisterCommandTypeName(TclNRInterpCoroutine, "coroutine");
     }
 
@@ -1318,9 +1322,13 @@ Tcl_CreateInterp(void)
 	Tcl_Panic("%s", Tcl_GetStringResult(interp));
     }
 
+#ifdef TCL_MOD_OO
+    TclOOCoreInit(interp);
+#else
     if (TclOOInit(interp) != TCL_OK) {
 	Tcl_Panic("%s", Tcl_GetStringResult(interp));
     }
+#endif
 
     if (TclZlibInit(interp) != TCL_OK || TclZipfsInitInterp(interp) != TCL_OK) {
 	Tcl_Panic("%s", Tcl_GetStringResult(interp));

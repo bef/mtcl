@@ -22,6 +22,7 @@
 #endif
 #include "tclCompile.h"
 #include "tclOOInt.h"
+#include "tclOOCore.h"
 #include "tclTomMath.h"
 #include <math.h>
 
@@ -1931,6 +1932,59 @@ PrintArgumentWords(
 }
 #endif // TCL_COMPILE_DEBUG
 
+#ifdef TCL_MOD_OO
+/*
+ *----------------------------------------------------------------------
+ *
+ * ExecGetObjectFromObj --
+ *
+ *	Tcl_GetObjectFromObj for the TclOO instructions when TclOO is the
+ *	package tcl::oo (TCL_MOD_OO). tclooIsObject, tclooClass,
+ *	tclooNamespace and tclooId can run before the interpreter has set up
+ *	TclOO, through [::tcl::unsupported::assemble]: then no object exists,
+ *	so the value is not one, and the package is not loaded.
+ *
+ * Results:
+ *	The object, or NULL with an error in interp.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static Tcl_Object
+ExecGetObjectFromObj(
+    Tcl_Interp *interp,
+    Tcl_Obj *objPtr)
+{
+    const TclOOHooks *hooks = TclOOGetHooks(interp, 0);
+
+    if (hooks == NULL) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"%s does not refer to an object", TclGetString(objPtr)));
+	Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "OBJECT",
+		TclGetString(objPtr), (char *)NULL);
+	return NULL;
+    }
+    return hooks->getObjectFromObj(interp, objPtr);
+}
+
+/*
+ * The other TclOO functions the instructions call: they run in a method
+ * (self, next, nextto) or on an object found before, so TclOO is set up in
+ * the interpreter. TclOOContextTypeName uses TEBC's interp.
+ */
+
+#define Tcl_GetObjectFromObj	ExecGetObjectFromObj
+#define TclOOGetClassFromObj(interp, objPtr) \
+	(TclOOGetHooks((interp), 0)->getClassFromObj((interp), (objPtr)))
+#define TclOOObjectName(interp, oPtr) \
+	(TclOOGetHooks((interp), 0)->objectName((interp), (oPtr)))
+#define TclOOContextTypeName(contextPtr) \
+	(TclOOGetHooks(interp, 0)->contextTypeName(contextPtr))
+#endif /* TCL_MOD_OO */
+
 /*
  *----------------------------------------------------------------------
  *

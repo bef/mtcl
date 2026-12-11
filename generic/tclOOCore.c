@@ -1,0 +1,583 @@
+/*
+ * tclOOCore.c --
+ *
+ *	The core's part of TclOO when TclOO is the package tcl::oo
+ *	(TCL_MOD_OO): the package sets up TclOO in an interpreter on its
+ *	first use. Until then the interpreter has lazy commands for the
+ *	commands in ::oo (TclLazyObjCmd), the [info object] and [info class]
+ *	entries that lead to two of them, the namespaces where scripts add
+ *	their own definition commands, and [package ifneeded] entries for
+ *	tcl::oo and TclOO. The core's TclOO instructions and
+ *	[::tcl::unsupported::disassemble] reach TclOO through a table of
+ *	functions (TclOOGetHooks); the package gets the core functions it
+ *	needs through a table stored as interpreter AssocData. With
+ *	TCL_MOD_OO_OFF there is no package: the lazy commands fail with the
+ *	[package require] error.
+ *
+ * Copyright © 2026 The Tcl Core Team.
+ *
+ * See the file "license.terms" for information on usage and redistribution of
+ * this file, and for a DISCLAIMER OF ALL WARRANTIES.
+ */
+
+#include "tclInt.h"
+#include "tclOOCore.h"
+
+#ifdef TCL_MOD_OO
+
+/*
+ * The package's table of functions, the same in every interpreter. The
+ * package sets it (beginInit) in each thread before it sets up TclOO in an
+ * interpreter there, so a thread that has an interpreter with TclOO has
+ * seen it under ooHooksMutex and may read it without the mutex
+ * (TclOOGetHooks). TclGetModuleHooks reads it under its own mutex; only the
+ * same value is ever stored.
+ */
+
+static const void *ooHooks = NULL;
+TCL_DECLARE_MUTEX(ooHooksMutex)
+
+const TclModule tclOOModule = {
+    "tcl::oo", "Oo", &ooHooks, NULL
+};
+
+/*
+ * The commands TclOO creates directly in ::oo: lazy commands until the
+ * package is loaded.
+ */
+
+#define OO_NS "::oo::"
+static const TclLazyCommand ooCommands[] = {
+    {&tclOOModule, OO_NS "class"},
+    {&tclOOModule, OO_NS "object"},
+    {&tclOOModule, OO_NS "define"},
+    {&tclOOModule, OO_NS "objdefine"},
+    {&tclOOModule, OO_NS "copy"},
+    {&tclOOModule, OO_NS "abstract"},
+    {&tclOOModule, OO_NS "singleton"},
+    {&tclOOModule, OO_NS "configurable"},
+    {&tclOOModule, OO_NS "Slot"},
+    {&tclOOModule, OO_NS "SingletonInstance"},
+    {&tclOOModule, OO_NS "DelegateName"},
+    {&tclOOModule, OO_NS "UnknownDefinition"},
+    {&tclOOModule, OO_NS "InfoObject"},
+    {&tclOOModule, OO_NS "InfoClass"},
+    {NULL, NULL}
+};
+
+/*
+ * The lazy commands that beginInit took out of ::oo while other namespaces
+ * still imported them, until endInit hands those imports to TclOO's
+ * commands of the same name. Kept as AssocData under OO_PENDING_KEY.
+ */
+
+#define OO_PENDING_KEY "tcl::oo::pendingImports"
+
+typedef struct PendingImports {
+    Command *cmdPtr;		/* The deleted lazy command; holds a
+				 * reference, and still the list of its
+				 * imports. */
+    Tcl_Obj *nameObj;		/* Its name in ::oo. */
+    struct PendingImports *nextPtr;
+} PendingImports;
+
+static void		OoBeginInit(Tcl_Interp *interp,
+			    const TclOOHooks *hooks);
+static void		OoEndInit(Tcl_Interp *interp);
+static Tcl_Namespace *	OoAdoptNamespace(Tcl_Interp *interp,
+			    const char *name, void *clientData,
+			    Tcl_NamespaceDeleteProc *deleteProc);
+static Tcl_InterpDeleteProc PendingImportsDeleteProc;
+#ifndef TCL_MOD_OO_OFF
+static Tcl_ObjCmdProc2	OoLoadObjCmd;
+#endif
+
+static const TclOOCore ooCore = {
+    OoBeginInit,
+    OoEndInit,
+    OoAdoptNamespace,
+    TclRegisterCommandTypeName
+    /* The core functions for the shared package (TclOOCore) go here. */
+};
+
+#ifndef TCL_MOD_OO_OFF
+/*
+ * Both names load the package (::tcl::OoLoad, below); setting up TclOO
+ * then replaces these entries with its own.
+ */
+
+static const char ooIfNeededScript[] =
+#ifndef TCL_NO_DEPRECATED
+"package ifneeded TclOO " TCLOO_PATCHLEVEL " {::tcl::OoLoad TclOO};"
+#endif
+"package ifneeded tcl::oo " TCLOO_PATCHLEVEL " {::tcl::OoLoad tcl::oo}";
+#define OO_IFNEEDED_LOAD "::tcl::OoLoad tcl::oo"
+#endif /* !TCL_MOD_OO_OFF */
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclOOCoreInit --
+ *
+ *	Called by Tcl_CreateInterp in place of TclOOInit: prepares the
+ *	interpreter for setting up TclOO on first use.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Creates the lazy commands in ::oo (exported as TclOO exports them),
+ *	the namespaces ::oo::define, ::oo::objdefine and ::oo::Helpers,
+ *	[info object] and [info class], the [package ifneeded] entries and
+ *	::tcl::OoLoad, and the AssocData TCL_OO_CORE_KEY.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclOOCoreInit(
+    Tcl_Interp *interp)
+{
+    Tcl_Namespace *ooNs;
+    Tcl_Command infoCmd;
+    Tcl_Obj *mapDict;
+
+    TclCreateLazyCommands(interp, ooCommands);
+    ooNs = Tcl_FindNamespace(interp, "::oo", NULL, TCL_GLOBAL_ONLY);
+    Tcl_Export(interp, ooNs, "[a-z]*", 1);
+
+    /*
+     * Scripts and packages add their own commands here before they use
+     * TclOO ([proc ::oo::define::classmethod ...]).
+     */
+
+    Tcl_CreateNamespace(interp, "::oo::define", NULL, NULL);
+    Tcl_CreateNamespace(interp, "::oo::objdefine", NULL, NULL);
+    Tcl_CreateNamespace(interp, "::oo::Helpers", NULL, NULL);
+
+    /*
+     * [info object] and [info class], as TclOOInitInfo installs them.
+     */
+
+    infoCmd = Tcl_FindCommand(interp, "info", NULL, TCL_GLOBAL_ONLY);
+    if (infoCmd) {
+	Tcl_GetEnsembleMappingDict(NULL, infoCmd, &mapDict);
+	TclDictPutString(NULL, mapDict, "object", "::oo::InfoObject");
+	TclDictPutString(NULL, mapDict, "class", "::oo::InfoClass");
+	Tcl_SetEnsembleMappingDict(interp, infoCmd, mapDict);
+    }
+
+#ifndef TCL_MOD_OO_OFF
+    Tcl_CreateObjCommand2(interp, "::tcl::OoLoad", OoLoadObjCmd, NULL, NULL);
+    if (Tcl_EvalEx(interp, ooIfNeededScript, TCL_INDEX_NONE, 0) != TCL_OK) {
+	Tcl_Panic("%s", Tcl_GetStringResult(interp));
+    }
+    Tcl_ResetResult(interp);
+#endif
+
+    Tcl_SetAssocData(interp, TCL_OO_CORE_KEY, NULL, (void *) &ooCore);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclOOGetHooks --
+ *
+ *	The table of TclOO functions for an interpreter: only one that has
+ *	set up TclOO may use them.
+ *
+ * Results:
+ *	The table if TclOO is set up in interp. Otherwise NULL when load is 0
+ *	(the interpreter result is untouched); else the table after loading
+ *	the package, or NULL with the error in interp if that fails.
+ *
+ * Side effects:
+ *	May load the package.
+ *
+ *----------------------------------------------------------------------
+ */
+
+const TclOOHooks *
+TclOOGetHooks(
+    Tcl_Interp *interp,
+    int load)
+{
+    Tcl_InterpState state;
+
+    if (((Interp *) interp)->objectFoundation == NULL) {
+	if (!load) {
+	    return NULL;
+	}
+	state = Tcl_SaveInterpState(interp, TCL_OK);
+	if (TclModuleRequire(interp, &tclOOModule) != TCL_OK) {
+	    Tcl_DiscardInterpState(state);
+	    return NULL;
+	}
+	if (((Interp *) interp)->objectFoundation == NULL
+		|| ooHooks == NULL) {
+	    Tcl_DiscardInterpState(state);
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "package tcl::oo did not set up TclOO", TCL_AUTO_LENGTH));
+	    Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "HOOKS", (char *)NULL);
+	    return NULL;
+	}
+	(void) Tcl_RestoreInterpState(interp, state);
+    }
+    return (const TclOOHooks *) ooHooks;
+}
+
+#ifndef TCL_MOD_OO_OFF
+/*
+ *----------------------------------------------------------------------
+ *
+ * OoLoadObjCmd --
+ *
+ *	Implements [::tcl::OoLoad tcl::oo|TclOO], the script of the core's
+ *	[package ifneeded] entries: loads the package. TclOO requires
+ *	tcl::oo, which provides both. A safe interpreter loads tcl::oo
+ *	through its nearest ancestor that is not safe (TclModuleRequire). Any
+ *	other interpreter looks for the package's own [package ifneeded] entry
+ *	with the [package unknown] handler, as [package require] does, and
+ *	runs it.
+ *
+ * Results:
+ *	A standard Tcl result.
+ *
+ * Side effects:
+ *	Loads the package; the [package unknown] handler may define other
+ *	packages too.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+OoLoadObjCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const *objv)
+{
+    static const char *const names[] = {"TclOO", "tcl::oo", NULL};
+    Interp *iPtr = (Interp *) interp;
+    Tcl_Obj *cmdObj, *scriptObj;
+    const char *script;
+    int index, code;
+
+    if (objc != 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "package");
+	return TCL_ERROR;
+    }
+    if (Tcl_GetIndexFromObj(interp, objv[1], names, "package", 0,
+	    &index) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    if (index == 0) {
+	return (Tcl_PkgRequireEx(interp, "tcl::oo", TCLOO_PATCHLEVEL, 1,
+		NULL) == NULL) ? TCL_ERROR : TCL_OK;
+    }
+    if (iPtr->objectFoundation != NULL) {
+	return TCL_OK;
+    }
+    if (Tcl_IsSafe(interp)) {
+	return TclModuleRequire(interp, &tclOOModule);
+    }
+
+    /*
+     * Run the [package unknown] handler as PkgRequireCoreStep1 does. It
+     * replaces this entry with the package's own, if it finds one; changing
+     * the entry that [package require] is running is safe, it runs a copy.
+     */
+
+    if (iPtr->packageUnknown != NULL) {
+	cmdObj = Tcl_ObjPrintf("%s tcl::oo %s", iPtr->packageUnknown,
+		TCLOO_PATCHLEVEL);
+	Tcl_IncrRefCount(cmdObj);
+	code = Tcl_EvalObjEx(interp, cmdObj, TCL_EVAL_GLOBAL);
+	Tcl_DecrRefCount(cmdObj);
+	if (code != TCL_OK && code != TCL_ERROR) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "bad return code: %d", code));
+	    Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "BADRESULT",
+		    (char *)NULL);
+	    code = TCL_ERROR;
+	}
+	if (code != TCL_OK) {
+	    Tcl_AddErrorInfo(interp, "\n    (\"package unknown\" script)");
+	    return code;
+	}
+    }
+
+    /*
+     * The entry now, from [package ifneeded].
+     */
+
+    cmdObj = Tcl_NewStringObj(
+	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);
+    Tcl_IncrRefCount(cmdObj);
+    code = Tcl_EvalObjEx(interp, cmdObj, TCL_EVAL_GLOBAL);
+    Tcl_DecrRefCount(cmdObj);
+    if (code != TCL_OK) {
+	return code;
+    }
+    scriptObj = Tcl_GetObjResult(interp);
+    script = TclGetString(scriptObj);
+    if (script[0] == '\0' || strcmp(script, OO_IFNEEDED_LOAD) == 0) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"can't find package tcl::oo", TCL_AUTO_LENGTH));
+	Tcl_SetErrorCode(interp, "TCL", "PACKAGE", "UNFOUND", (char *)NULL);
+	return TCL_ERROR;
+    }
+    Tcl_IncrRefCount(scriptObj);
+    Tcl_ResetResult(interp);
+    code = Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
+    Tcl_DecrRefCount(scriptObj);
+    return code;
+}
+#endif /* !TCL_MOD_OO_OFF */
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * OoBeginInit --
+ *
+ *	The package calls this (TclOOCore.beginInit) before it sets up TclOO
+ *	in an interpreter. TclOO creates some of its commands in ::oo with
+ *	Tcl_NewObjectInstance, which fails if the name exists, so the lazy
+ *	commands go first. The import references of a lazy command (from
+ *	[namespace import oo::*] before first use) are kept for OoEndInit, as
+ *	TclCreateObjCommandInNs keeps them when it replaces a command.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Sets the process-wide hook table; deletes the lazy commands in ::oo.
+ *	Until OoEndInit, the imports of those commands must not be called.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+OoBeginInit(
+    Tcl_Interp *interp,
+    const TclOOHooks *hooks)
+{
+    Namespace *nsPtr;
+    Tcl_HashEntry *hPtr;
+    Tcl_HashSearch search;
+    Command **lazyPtrs, *cmdPtr;
+    PendingImports *pendingPtr;
+    Tcl_Size i, numLazy = 0;
+
+    Tcl_MutexLock(&ooHooksMutex);
+    if (ooHooks == NULL) {
+	ooHooks = hooks;
+    }
+    Tcl_MutexUnlock(&ooHooksMutex);
+
+    nsPtr = (Namespace *) Tcl_FindNamespace(interp, "::oo", NULL,
+	    TCL_GLOBAL_ONLY);
+    if (nsPtr == NULL) {
+	return;
+    }
+
+    /*
+     * Collect first: deleting a command changes the table.
+     */
+
+    lazyPtrs = (Command **) Tcl_Alloc(
+	    (nsPtr->cmdTable.numEntries + 1) * sizeof(Command *));
+    for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search); hPtr != NULL;
+	    hPtr = Tcl_NextHashEntry(&search)) {
+	cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
+	if (cmdPtr->objProc2 == TclLazyObjCmd) {
+	    cmdPtr->refCount++;
+	    lazyPtrs[numLazy++] = cmdPtr;
+	}
+    }
+
+    for (i = 0; i < numLazy; i++) {
+	cmdPtr = lazyPtrs[i];
+	if (cmdPtr->hPtr == NULL || (cmdPtr->flags & CMD_DYING)) {
+	    /* Deleted by a trace of one deleted before. */
+	    TclCleanupCommandMacro(cmdPtr);
+	    continue;
+	}
+	if (cmdPtr->importRefPtr == NULL) {
+	    Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
+	    TclCleanupCommandMacro(cmdPtr);
+	    continue;
+	}
+
+	/*
+	 * Keep the imports and the reference to the command, whose list of
+	 * imports DeleteImportedCmd still uses if an import is deleted.
+	 */
+
+	pendingPtr = (PendingImports *) Tcl_Alloc(sizeof(PendingImports));
+	pendingPtr->cmdPtr = cmdPtr;
+	pendingPtr->nameObj = Tcl_NewStringObj((const char *)
+		Tcl_GetHashKey(&nsPtr->cmdTable, cmdPtr->hPtr),
+		TCL_AUTO_LENGTH);
+	Tcl_IncrRefCount(pendingPtr->nameObj);
+	pendingPtr->nextPtr = (PendingImports *)
+		Tcl_GetAssocData(interp, OO_PENDING_KEY, NULL);
+	Tcl_SetAssocData(interp, OO_PENDING_KEY, PendingImportsDeleteProc,
+		pendingPtr);
+	cmdPtr->flags |= CMD_REDEF_IN_PROGRESS;
+	Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
+    }
+    Tcl_Free(lazyPtrs);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * OoEndInit --
+ *
+ *	The package calls this (TclOOCore.endInit) after it has set up TclOO
+ *	in an interpreter, or failed to.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	See PendingImportsDeleteProc.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+OoEndInit(
+    Tcl_Interp *interp)
+{
+    Tcl_DeleteAssocData(interp, OO_PENDING_KEY);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * PendingImportsDeleteProc --
+ *
+ *	Hands the imports of the lazy commands that OoBeginInit deleted to
+ *	the commands of the same name in ::oo, as TclCreateObjCommandInNs
+ *	does for a command it replaces. Imports of a name that TclOO did not
+ *	create are deleted. When the interpreter is being deleted, only the
+ *	references are released (its commands, imports included, go anyway).
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Changes or deletes imported commands; frees the list.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+PendingImportsDeleteProc(
+    void *clientData,
+    Tcl_Interp *interp)
+{
+    PendingImports *pendingPtr = (PendingImports *) clientData, *nextPtr;
+    Interp *iPtr = (Interp *) interp;
+    Namespace *nsPtr = NULL;
+    Command *oldPtr, *newPtr;
+    ImportRef *firstPtr, *refPtr, *nextRefPtr;
+    ImportedCmdData *dataPtr;
+    Tcl_HashEntry *hPtr;
+
+    if (!(iPtr->flags & DELETED)) {
+	nsPtr = (Namespace *) Tcl_FindNamespace(interp, "::oo", NULL,
+		TCL_GLOBAL_ONLY);
+    }
+    for (; pendingPtr != NULL; pendingPtr = nextPtr) {
+	nextPtr = pendingPtr->nextPtr;
+	oldPtr = pendingPtr->cmdPtr;
+	newPtr = NULL;
+	if (nsPtr != NULL) {
+	    hPtr = Tcl_FindHashEntry(&nsPtr->cmdTable,
+		    TclGetString(pendingPtr->nameObj));
+	    if (hPtr != NULL) {
+		newPtr = (Command *) Tcl_GetHashValue(hPtr);
+	    }
+	}
+	if (newPtr != NULL && oldPtr->importRefPtr != NULL) {
+	    /*
+	     * Each import holds a reference to its real command
+	     * (DoImport, DeleteImportedCmd).
+	     */
+
+	    firstPtr = refPtr = oldPtr->importRefPtr;
+	    oldPtr->importRefPtr = NULL;
+	    while (1) {
+		dataPtr = (ImportedCmdData *)
+			refPtr->importedCmdPtr->objClientData2;
+		newPtr->refCount++;
+		TclCleanupCommandMacro(dataPtr->realCmdPtr);
+		dataPtr->realCmdPtr = newPtr;
+		if (refPtr->nextPtr == NULL) {
+		    break;
+		}
+		refPtr = refPtr->nextPtr;
+	    }
+	    refPtr->nextPtr = newPtr->importRefPtr;
+	    newPtr->importRefPtr = firstPtr;
+	} else if (nsPtr != NULL) {
+	    for (refPtr = oldPtr->importRefPtr; refPtr != NULL;
+		    refPtr = nextRefPtr) {
+		nextRefPtr = refPtr->nextPtr;
+		Tcl_DeleteCommandFromToken(interp,
+			(Tcl_Command) refPtr->importedCmdPtr);
+	    }
+	}
+	TclCleanupCommandMacro(oldPtr);
+	Tcl_DecrRefCount(pendingPtr->nameObj);
+	Tcl_Free(pendingPtr);
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * OoAdoptNamespace --
+ *
+ *	TclOOCore.adoptNamespace: Tcl_CreateNamespace for TclOO's setup,
+ *	which also takes a namespace that exists (the core created it, or a
+ *	script did with [namespace eval]).
+ *
+ * Results:
+ *	The namespace, or NULL with an error in interp.
+ *
+ * Side effects:
+ *	Sets the namespace's client data and delete function.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static Tcl_Namespace *
+OoAdoptNamespace(
+    Tcl_Interp *interp,
+    const char *name,
+    void *clientData,
+    Tcl_NamespaceDeleteProc *deleteProc)
+{
+    Namespace *nsPtr = (Namespace *) Tcl_FindNamespace(interp, name, NULL,
+	    TCL_GLOBAL_ONLY);
+
+    if (nsPtr == NULL) {
+	return Tcl_CreateNamespace(interp, name, clientData, deleteProc);
+    }
+    nsPtr->clientData = clientData;
+    nsPtr->deleteProc = deleteProc;
+    return (Tcl_Namespace *) nsPtr;
+}
+#endif /* TCL_MOD_OO */
+
+/*
+ * Local Variables:
+ * mode: c
+ * c-basic-offset: 4
+ * fill-column: 78
+ * End:
+ */
