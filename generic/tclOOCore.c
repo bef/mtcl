@@ -132,6 +132,8 @@ typedef struct SetAside {
 
 static int		IsOwnLazyCommand(Command *cmdPtr,
 			    const char *fullName);
+static Tcl_HashEntry *	FindRenamedEntry(Namespace *nsPtr);
+static int		CheckNoRename(Tcl_Interp *interp);
 static Command *	FindExactCommand(Tcl_Interp *interp,
 			    const char *fullName, int create,
 			    Namespace **nsPtrPtr, const char **tailPtr);
@@ -146,7 +148,7 @@ static void		ReleaseTraces(Tcl_Interp *interp,
 			    CommandTrace *tracePtr, const char *fullName);
 static void		SetCommandAside(Tcl_Interp *interp, Command *cmdPtr,
 			    const char *fullName);
-static void		OoBeginInit(Tcl_Interp *interp,
+static int		OoBeginInit(Tcl_Interp *interp,
 			    const TclOOHooks *hooks);
 static void		OoEndInit(Tcl_Interp *interp);
 static Tcl_Namespace *	OoAdoptNamespace(Tcl_Interp *interp,
@@ -778,10 +780,13 @@ SetCommandAside(
  *	Tcl_NewObjectInstance, which fails if the name exists, and otherwise
  *	replacing what is there. So the core's lazy commands in ::oo go, and
  *	any other command a script put at one of TclOO's names in ::oo, or
- *	anywhere in those namespaces, is set aside until OoEndInit.
+ *	anywhere in those namespaces, is set aside until OoEndInit. Not while
+ *	a command there is being renamed (CheckNoRename).
  *
  * Results:
- *	None.
+ *	TCL_OK. TCL_ERROR, with an error in interp (error code TCL OO
+ *	RENAME), while a command there is being renamed; then nothing has
+ *	changed, and the package must not set up TclOO.
  *
  * Side effects:
  *	Sets the process-wide hook table; deletes the lazy commands in ::oo
@@ -792,13 +797,17 @@ SetCommandAside(
  *----------------------------------------------------------------------
  */
 
-static void
+static int
 OoBeginInit(
     Tcl_Interp *interp,
     const TclOOHooks *hooks)
 {
     const TclLazyCommand *lazyPtr;
     const char *const *namePtr;
+
+    if (CheckNoRename(interp) != TCL_OK) {
+	return TCL_ERROR;
+    }
 
     Tcl_MutexLock(&ooHooksMutex);
     if (ooHooks == NULL) {
@@ -817,6 +826,113 @@ OoBeginInit(
 	SetNamespaceAside(interp, *namePtr, 0);
     }
     SetNamespaceAside(interp, OO_SUBTREE, 1);
+    return TCL_OK;
+}
+
+/*
+ * An entry of a namespace's command table whose command is being renamed:
+ * TclRenameCommand gives the command its new entry, runs the rename traces
+ * and only then deletes the old entry, which until then still points to
+ * the command. NULL if there is none.
+ */
+
+static Tcl_HashEntry *
+FindRenamedEntry(
+    Namespace *nsPtr)
+{
+    Tcl_HashSearch search;
+    Tcl_HashEntry *hPtr;
+
+    for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
+	    hPtr != NULL; hPtr = Tcl_NextHashEntry(&search)) {
+	if (((Command *) Tcl_GetHashValue(hPtr))->hPtr != hPtr) {
+	    return hPtr;
+	}
+    }
+    return NULL;
+}
+
+/*
+ * For OoBeginInit: fails with an error (error code TCL OO RENAME) while a
+ * command in ::oo, in the namespaces of ooNamespaces, or in OO_SUBTREE or a
+ * namespace below it is being renamed (first use from a rename trace).
+ * Deleting that command or setting it aside would leave its old entry to
+ * TclOO, which TclRenameCommand deletes afterwards. Changes nothing.
+ */
+
+static int
+CheckNoRename(
+    Tcl_Interp *interp)
+{
+    const char *const *namePtr;
+    Namespace *nsPtr, **todo;
+    Tcl_HashTable *childTablePtr;
+    Tcl_HashSearch search;
+    Tcl_HashEntry *hPtr, *renamedPtr = NULL;
+    Tcl_Size count = 0, size = 8;
+
+    nsPtr = (Namespace *) Tcl_FindNamespace(interp, "::oo", NULL,
+	    TCL_GLOBAL_ONLY);
+    if (nsPtr != NULL) {
+	renamedPtr = FindRenamedEntry(nsPtr);
+    }
+    for (namePtr = ooNamespaces; *namePtr != NULL && renamedPtr == NULL;
+	    namePtr++) {
+	nsPtr = (Namespace *) Tcl_FindNamespace(interp, *namePtr, NULL,
+		TCL_GLOBAL_ONLY);
+	if (nsPtr != NULL) {
+	    renamedPtr = FindRenamedEntry(nsPtr);
+	}
+    }
+
+    /*
+     * OO_SUBTREE and the namespaces below it, depth first, with a stack of
+     * those still to look at. No script runs here, so none goes away.
+     */
+
+    todo = (Namespace **) Tcl_Alloc(size * sizeof(Namespace *));
+    if (renamedPtr == NULL) {
+	todo[0] = (Namespace *) Tcl_FindNamespace(interp, OO_SUBTREE, NULL,
+		TCL_GLOBAL_ONLY);
+	count = (todo[0] != NULL);
+    }
+    while (count > 0 && renamedPtr == NULL) {
+	nsPtr = todo[--count];
+	renamedPtr = FindRenamedEntry(nsPtr);
+#ifndef BREAK_NAMESPACE_COMPAT
+	childTablePtr = &nsPtr->childTable;
+#else
+	childTablePtr = nsPtr->childTablePtr;
+#endif
+	if (childTablePtr == NULL) {
+	    continue;
+	}
+	for (hPtr = Tcl_FirstHashEntry(childTablePtr, &search);
+		hPtr != NULL; hPtr = Tcl_NextHashEntry(&search)) {
+	    if (count == size) {
+		size *= 2;
+		todo = (Namespace **) Tcl_Realloc(todo,
+			size * sizeof(Namespace *));
+	    }
+	    todo[count++] = (Namespace *) Tcl_GetHashValue(hPtr);
+	}
+    }
+    Tcl_Free(todo);
+    if (renamedPtr == NULL) {
+	return TCL_OK;
+    }
+
+    /*
+     * nsPtr is the namespace of the entry, and the entry's key the old
+     * name there.
+     */
+
+    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+	    "can't set up TclOO while \"%s::%s\" is being renamed",
+	    nsPtr->fullName,
+	    (const char *) Tcl_GetHashKey(&nsPtr->cmdTable, renamedPtr)));
+    Tcl_SetErrorCode(interp, "TCL", "OO", "RENAME", (char *)NULL);
+    return TCL_ERROR;
 }
 
 /*
