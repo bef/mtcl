@@ -86,19 +86,23 @@ static const char *const ooNamespaces[] = {
 
 /*
  * The core's lazy commands that beginInit deleted while other namespaces
- * still imported them, until endInit hands those imports to TclOO's
- * commands of the same name. Kept as AssocData under OO_PENDING_KEY.
+ * still imported them, or while they had traces, until endInit hands those
+ * imports and traces to TclOO's commands of the same name. Kept as
+ * AssocData under OO_PENDING_KEY.
  */
 
-#define OO_PENDING_KEY "tcl::oo::pendingImports"
+#define OO_PENDING_KEY "tcl::oo::pending"
 
-typedef struct PendingImports {
+typedef struct PendingCommand {
     Command *cmdPtr;		/* The deleted lazy command; holds a
 				 * reference, and still the list of its
 				 * imports. */
-    Tcl_Obj *nameObj;		/* Its name in ::oo. */
-    struct PendingImports *nextPtr;
-} PendingImports;
+    Tcl_Obj *nameObj;		/* Its fully qualified name. */
+    CommandTrace *tracePtr;	/* Its traces, taken off it before it was
+				 * deleted, so that none of them fired. */
+    int execTraces;		/* Whether it had CMD_HAS_EXEC_TRACES. */
+    struct PendingCommand *nextPtr;
+} PendingCommand;
 
 /*
  * The commands a script put at TclOO's names before first use. beginInit
@@ -132,11 +136,13 @@ static Command *	FindExactCommand(Tcl_Interp *interp,
 			    Namespace **nsPtrPtr, const char **tailPtr);
 static void		MoveCommand(Tcl_Interp *interp, Command *cmdPtr,
 			    Namespace *nsPtr, const char *tail);
-static int		TakeName(Tcl_Interp *interp, const char *fullName);
+static void		TakeName(Tcl_Interp *interp, const char *fullName);
 static void		SetNamespaceAside(Tcl_Interp *interp,
 			    const char *nsName, int subtree);
 static void		DeleteLazyCommand(Tcl_Interp *interp,
-			    Command *cmdPtr, const char *tail);
+			    Command *cmdPtr, const char *fullName);
+static void		ReleaseTraces(Tcl_Interp *interp,
+			    CommandTrace *tracePtr, const char *fullName);
 static void		SetCommandAside(Tcl_Interp *interp, Command *cmdPtr,
 			    const char *fullName);
 static void		OoBeginInit(Tcl_Interp *interp,
@@ -145,7 +151,7 @@ static void		OoEndInit(Tcl_Interp *interp);
 static Tcl_Namespace *	OoAdoptNamespace(Tcl_Interp *interp,
 			    const char *name, void *clientData,
 			    Tcl_NamespaceDeleteProc *deleteProc);
-static Tcl_InterpDeleteProc PendingImportsDeleteProc;
+static Tcl_InterpDeleteProc PendingDeleteProc;
 static Tcl_InterpDeleteProc SetAsideDeleteProc;
 #ifndef TCL_MOD_OO_OFF
 static Tcl_ObjCmdProc2	OoLoadObjCmd;
@@ -530,11 +536,10 @@ MoveCommand(
 
 /*
  * Frees a name for OoBeginInit: deletes the core's lazy command there, or
- * sets aside whatever other command is there. Returns 1 if it deleted a
- * command (which may have run a delete trace).
+ * sets aside whatever other command is there. Runs no script.
  */
 
-static int
+static void
 TakeName(
     Tcl_Interp *interp,
     const char *fullName)
@@ -544,19 +549,18 @@ TakeName(
     Command *cmdPtr = FindExactCommand(interp, fullName, 0, &nsPtr, &tail);
 
     if (cmdPtr == NULL) {
-	return 0;
+	return;
     }
     if (cmdPtr->flags & CMD_DYING) {
 	/* Being deleted: this frees the name at once. */
 	Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
-	return 0;
+	return;
     }
     if (IsOwnLazyCommand(cmdPtr, fullName)) {
-	DeleteLazyCommand(interp, cmdPtr, tail);
-	return 1;
+	DeleteLazyCommand(interp, cmdPtr, fullName);
+	return;
     }
     SetCommandAside(interp, cmdPtr, fullName);
-    return 0;
 }
 
 /*
@@ -628,37 +632,43 @@ SetNamespaceAside(
 }
 
 /*
- * Deletes a lazy command of the core in ::oo. Its import references (from
- * [namespace import oo::*] before first use) are kept for OoEndInit, as
- * TclCreateObjCommandInNs keeps them when it replaces a command.
+ * Deletes a lazy command of the core in ::oo without running a script. Its
+ * import references (from [namespace import oo::*] before first use) are
+ * kept for OoEndInit, as TclCreateObjCommandInNs keeps them when it
+ * replaces a command, and so are its traces, taken off it first so that
+ * none fires: upstream they are on TclOO's command from the start.
  */
 
 static void
 DeleteLazyCommand(
     Tcl_Interp *interp,
     Command *cmdPtr,
-    const char *tail)		/* Its name in ::oo. */
+    const char *fullName)
 {
-    PendingImports *pendingPtr;
+    PendingCommand *pendingPtr;
 
-    if (cmdPtr->importRefPtr == NULL) {
+    if (cmdPtr->importRefPtr == NULL && cmdPtr->tracePtr == NULL) {
 	Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
 	return;
     }
 
     /*
-     * Keep the imports and the reference to the command, whose list of
-     * imports DeleteImportedCmd still uses if an import is deleted.
+     * Keep the imports, the traces and the reference to the command, whose
+     * list of imports DeleteImportedCmd still uses if an import is deleted.
      */
 
     cmdPtr->refCount++;
-    pendingPtr = (PendingImports *) Tcl_Alloc(sizeof(PendingImports));
+    pendingPtr = (PendingCommand *) Tcl_Alloc(sizeof(PendingCommand));
     pendingPtr->cmdPtr = cmdPtr;
-    pendingPtr->nameObj = Tcl_NewStringObj(tail, TCL_AUTO_LENGTH);
+    pendingPtr->nameObj = Tcl_NewStringObj(fullName, TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(pendingPtr->nameObj);
-    pendingPtr->nextPtr = (PendingImports *)
+    pendingPtr->tracePtr = cmdPtr->tracePtr;
+    pendingPtr->execTraces = (cmdPtr->flags & CMD_HAS_EXEC_TRACES) != 0;
+    cmdPtr->tracePtr = NULL;
+    cmdPtr->flags &= ~CMD_HAS_EXEC_TRACES;
+    pendingPtr->nextPtr = (PendingCommand *)
 	    Tcl_GetAssocData(interp, OO_PENDING_KEY, NULL);
-    Tcl_SetAssocData(interp, OO_PENDING_KEY, PendingImportsDeleteProc,
+    Tcl_SetAssocData(interp, OO_PENDING_KEY, PendingDeleteProc,
 	    pendingPtr);
     cmdPtr->flags |= CMD_REDEF_IN_PROGRESS;
     Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
@@ -767,7 +777,6 @@ OoBeginInit(
 {
     const TclLazyCommand *lazyPtr;
     const char *const *namePtr;
-    int deleted;
 
     Tcl_MutexLock(&ooHooksMutex);
     if (ooHooks == NULL) {
@@ -776,22 +785,16 @@ OoBeginInit(
     Tcl_MutexUnlock(&ooHooksMutex);
 
     /*
-     * Deleting a lazy command may run a delete trace, which may put a
-     * command at one of the names again: repeat until a pass deletes
-     * nothing (so ran no script). A lazy command is deleted only once,
-     * so this ends.
+     * None of this runs a script, so nothing can take a name again.
      */
 
-    do {
-	deleted = 0;
-	for (lazyPtr = ooCommands; lazyPtr->name != NULL; lazyPtr++) {
-	    deleted |= TakeName(interp, lazyPtr->name);
-	}
-	for (namePtr = ooNamespaces; *namePtr != NULL; namePtr++) {
-	    SetNamespaceAside(interp, *namePtr, 0);
-	}
-	SetNamespaceAside(interp, OO_SUBTREE, 1);
-    } while (deleted);
+    for (lazyPtr = ooCommands; lazyPtr->name != NULL; lazyPtr++) {
+	TakeName(interp, lazyPtr->name);
+    }
+    for (namePtr = ooNamespaces; *namePtr != NULL; namePtr++) {
+	SetNamespaceAside(interp, *namePtr, 0);
+    }
+    SetNamespaceAside(interp, OO_SUBTREE, 1);
 }
 
 /*
@@ -806,7 +809,7 @@ OoBeginInit(
  *	None.
  *
  * Side effects:
- *	See PendingImportsDeleteProc and SetAsideDeleteProc. Once TclOO has
+ *	See PendingDeleteProc and SetAsideDeleteProc. Once TclOO has
  *	provided tcl::oo, which replaces the core's [package ifneeded]
  *	entries, deletes ::tcl::OoLoad.
  *
@@ -840,50 +843,49 @@ OoEndInit(
 /*
  *----------------------------------------------------------------------
  *
- * PendingImportsDeleteProc --
+ * PendingDeleteProc --
  *
- *	Hands the imports of the lazy commands that OoBeginInit deleted to
- *	the commands of the same name in ::oo, as TclCreateObjCommandInNs
- *	does for a command it replaces. Imports of a name that TclOO did not
- *	create are deleted. When the interpreter is being deleted, only the
- *	references are released (its commands, imports included, go anyway).
+ *	Hands the imports and traces of the lazy commands that OoBeginInit
+ *	deleted to TclOO's commands of the same name, as
+ *	TclCreateObjCommandInNs does for the imports of a command it
+ *	replaces. Imports of a name that TclOO did not create are deleted,
+ *	and the traces of such a name are released as deleting the command
+ *	would have (ReleaseTraces). When the interpreter is being deleted,
+ *	only the references are released (its commands, imports included, go
+ *	anyway) and the traces too.
  *
  * Results:
  *	None.
  *
  * Side effects:
- *	Changes or deletes imported commands; frees the list.
+ *	Changes or deletes imported commands; adds traces to commands; frees
+ *	the list.
  *
  *----------------------------------------------------------------------
  */
 
 static void
-PendingImportsDeleteProc(
+PendingDeleteProc(
     void *clientData,
     Tcl_Interp *interp)
 {
-    PendingImports *pendingPtr = (PendingImports *) clientData, *nextPtr;
+    PendingCommand *pendingPtr = (PendingCommand *) clientData, *nextPtr;
     Interp *iPtr = (Interp *) interp;
-    Namespace *nsPtr = NULL;
+    int live = !(iPtr->flags & DELETED);
+    Namespace *nsPtr;
+    const char *tail;
     Command *oldPtr, *newPtr;
     ImportRef *firstPtr, *refPtr, *nextRefPtr;
     ImportedCmdData *dataPtr;
-    Tcl_HashEntry *hPtr;
+    CommandTrace *lastPtr;
 
-    if (!(iPtr->flags & DELETED)) {
-	nsPtr = (Namespace *) Tcl_FindNamespace(interp, "::oo", NULL,
-		TCL_GLOBAL_ONLY);
-    }
     for (; pendingPtr != NULL; pendingPtr = nextPtr) {
 	nextPtr = pendingPtr->nextPtr;
 	oldPtr = pendingPtr->cmdPtr;
 	newPtr = NULL;
-	if (nsPtr != NULL) {
-	    hPtr = Tcl_FindHashEntry(&nsPtr->cmdTable,
-		    TclGetString(pendingPtr->nameObj));
-	    if (hPtr != NULL) {
-		newPtr = (Command *) Tcl_GetHashValue(hPtr);
-	    }
+	if (live) {
+	    newPtr = FindExactCommand(interp,
+		    TclGetString(pendingPtr->nameObj), 0, &nsPtr, &tail);
 	}
 	if (newPtr != NULL && oldPtr->importRefPtr != NULL) {
 	    /*
@@ -906,7 +908,7 @@ PendingImportsDeleteProc(
 	    }
 	    refPtr->nextPtr = newPtr->importRefPtr;
 	    newPtr->importRefPtr = firstPtr;
-	} else if (nsPtr != NULL) {
+	} else if (live) {
 	    for (refPtr = oldPtr->importRefPtr; refPtr != NULL;
 		    refPtr = nextRefPtr) {
 		nextRefPtr = refPtr->nextPtr;
@@ -914,10 +916,63 @@ PendingImportsDeleteProc(
 			(Tcl_Command) refPtr->importedCmdPtr);
 	    }
 	}
+
+	if (pendingPtr->tracePtr != NULL && newPtr != NULL) {
+	    /*
+	     * In front of any traces the command has, in their order; as
+	     * Tcl_TraceCommand does for an execution trace.
+	     */
+
+	    for (lastPtr = pendingPtr->tracePtr; lastPtr->nextPtr != NULL;
+		    lastPtr = lastPtr->nextPtr) {
+		/* Empty loop body. */
+	    }
+	    lastPtr->nextPtr = newPtr->tracePtr;
+	    newPtr->tracePtr = pendingPtr->tracePtr;
+	    if (pendingPtr->execTraces) {
+		if (newPtr->compileProc != NULL
+			&& !(newPtr->flags & CMD_HAS_EXEC_TRACES)) {
+		    iPtr->compileEpoch++;
+		}
+		newPtr->flags |= CMD_HAS_EXEC_TRACES;
+	    }
+	} else if (pendingPtr->tracePtr != NULL) {
+	    ReleaseTraces(interp, pendingPtr->tracePtr,
+		    TclGetString(pendingPtr->nameObj));
+	}
 	TclCleanupCommandMacro(oldPtr);
 	Tcl_DecrRefCount(pendingPtr->nameObj);
 	Tcl_Free(pendingPtr);
     }
+}
+
+/*
+ * Releases the traces of a lazy command that TclOO did not replace, as
+ * deleting the command with them would have (Tcl_DeleteCommandFromToken,
+ * CallCommandTraces): each trace that asked for deletion is called, which
+ * runs no script in a deleted interpreter (TraceCommandProc).
+ */
+
+static void
+ReleaseTraces(
+    Tcl_Interp *interp,
+    CommandTrace *tracePtr,
+    const char *fullName)
+{
+    CommandTrace *nextPtr;
+    Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
+
+    for (; tracePtr != NULL; tracePtr = nextPtr) {
+	nextPtr = tracePtr->nextPtr;
+	if (tracePtr->flags & TCL_TRACE_DELETE) {
+	    tracePtr->traceProc(tracePtr->clientData, interp, fullName, NULL,
+		    TCL_TRACE_DELETE | TCL_TRACE_DESTROYED);
+	}
+	if (tracePtr->refCount-- <= 1) {
+	    Tcl_Free(tracePtr);
+	}
+    }
+    (void) Tcl_RestoreInterpState(interp, state);
 }
 
 /*

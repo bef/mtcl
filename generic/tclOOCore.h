@@ -55,8 +55,9 @@ typedef struct TclOOCore {
 				 * its own without running a script. */
     void (*endInit)(Tcl_Interp *interp);
 				/* Called after setting up TclOO, also when
-				 * that failed: moves the imports of the lazy
-				 * commands to TclOO's commands, puts the
+				 * that failed: moves the imports and traces
+				 * of the lazy commands to TclOO's commands
+				 * without running them, puts the
 				 * commands set aside back over TclOO's and,
 				 * once TclOO has provided tcl::oo, deletes
 				 * ::tcl::OoLoad. */
