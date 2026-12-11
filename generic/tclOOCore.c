@@ -611,8 +611,16 @@ SetCommandAside(
 	asidePtr->lastPtr->nextPtr = entryPtr;
     }
     asidePtr->lastPtr = entryPtr;
-    snprintf(tail, sizeof(tail), "%" TCL_SIZE_MODIFIER "d",
-	    asidePtr->count++);
+
+    /*
+     * A delete trace that OoBeginInit ran may have put a command in the
+     * namespace since: skip the names that are taken.
+     */
+
+    do {
+	snprintf(tail, sizeof(tail), "%" TCL_SIZE_MODIFIER "d",
+		asidePtr->count++);
+    } while (Tcl_FindHashEntry(&nsPtr->cmdTable, tail) != NULL);
     MoveCommand(interp, cmdPtr, nsPtr, tail);
 }
 
