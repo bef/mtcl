@@ -3958,6 +3958,21 @@ typedef struct {
 MODULE_SCOPE const TclZlibHooks *TclZlibGetHooks(Tcl_Interp *interp);
 #endif
 
+#ifdef TCL_MOD_CLOCK
+/*
+ * The format/scan engine of [clock] as the package tcl::clock (tclClock.c).
+ * The package, when it is a shared library, takes the core functions that
+ * no stubs table has from this table, which TclClockInit stores as
+ * interpreter AssocData under TCL_CLOCK_CORE_KEY. (No hook table with
+ * setCore: [package require tcl::clock] replaces the lazy commands without
+ * the core ever looking for one.)
+ */
+typedef struct {
+    Tcl_Obj *(*dictObjSmartRef)(Tcl_Interp *interp, Tcl_Obj *dictPtr);
+} TclClockCore;
+#define TCL_CLOCK_CORE_KEY "tcl::clock::core"
+#endif
+
 #ifdef TCL_MOD_REFCHAN
 /*
  * Reflected channels and transforms as the package tcl::refchan

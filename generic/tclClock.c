@@ -215,18 +215,27 @@ static const TclLazyCommand clockEngineCommands[] = {
 };
 
 /*
+ * Core functions a shared package cannot reach through a stubs table.
+ */
+
+static const TclClockCore clockCore = {
+    TclDictObjSmartRef
+};
+
+/*
  *----------------------------------------------------------------------
  *
  * TclClockInit --
  *
  *	The core part of [clock] when the engine is the package tcl::clock:
- *	creates the lazy commands, and [::tcl::clock::catch] for clock.tcl.
+ *	creates the lazy commands, and [::tcl::clock::catch] for clock.tcl,
+ *	and stores the table of core functions for the package.
  *
  * Results:
  *	None.
  *
  * Side effects:
- *	Installs the commands.
+ *	Installs the commands and the AssocData TCL_CLOCK_CORE_KEY.
  *
  *----------------------------------------------------------------------
  */
@@ -246,6 +255,7 @@ TclClockInit(
     TclCreateLazyCommands(interp, clockEngineCommands);
     Tcl_CreateObjCommand2(interp, TCL_CLOCK_NS "::catch", TclSafeCatchCmd,
 	    NULL, NULL);
+    Tcl_SetAssocData(interp, TCL_CLOCK_CORE_KEY, NULL, (void *) &clockCore);
 }
 #endif /* TCL_MOD_CLOCK */
 #endif /* TCL_CLOCK_CORE */
