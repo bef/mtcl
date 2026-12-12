@@ -590,9 +590,14 @@ Tcltest_Init(
     if (TestCommonInit(interp) != TCL_OK) {
 	return TCL_ERROR;
     }
+#ifndef TCL_MOD_OO_OFF
+    /*
+     * With TclOO off there is no package tcl::oo to take the stubs from.
+     */
     if (Tcl_OOInitStubs(interp) == NULL) {
 	return TCL_ERROR;
     }
+#endif
     /*
      * Create additional commands and math functions for testing Tcl.
      */

@@ -6526,7 +6526,16 @@ ContextObjectContainsConstant(
      * check out!
      */
 
+#ifdef TCL_MOD_OO
+    /*
+     * TclOO's functions are in the package tcl::oo: read the context as
+     * Tcl_ObjectContextObject does.
+     */
+
+    Object *oPtr = ((CallContext *) context)->oPtr;
+#else
     Object *oPtr = (Object *) Tcl_ObjectContextObject(context);
+#endif
     Namespace *nsPtr = (Namespace *) oPtr->namespacePtr;
     Var *varPtr = VarHashFindVar(&nsPtr->varTable, varNamePtr);
 
@@ -6643,7 +6652,13 @@ AppendLocals(
     if (iPtr->varFramePtr->isProcCallFrame & FRAME_IS_METHOD) {
 	Tcl_ObjectContext context = (Tcl_ObjectContext)
 		iPtr->varFramePtr->clientData;
+#ifdef TCL_MOD_OO
+	/* As Tcl_ObjectContextMethod, see ContextObjectContainsConstant. */
+	CallContext *contextPtr = (CallContext *) context;
+	Method *mPtr = contextPtr->callPtr->chain[contextPtr->index].mPtr;
+#else
 	Method *mPtr = (Method *) Tcl_ObjectContextMethod(context);
+#endif
 	PrivateVariableMapping *privatePtr;
 
 	if (mPtr->declaringObjectPtr) {

@@ -424,6 +424,20 @@ InitFoundation(
     memset(fPtr, 0, sizeof(Foundation));
     ((Interp *) interp)->objectFoundation = fPtr;
     fPtr->interp = interp;
+#ifdef TCL_MOD_OO
+    /*
+     * The package tcl::oo sets up TclOO on first use: the core or a script
+     * may have created some of these namespaces before (tclOOCore.c).
+     */
+
+    fPtr->ooNs = TclOOAdoptNamespace(interp, "::oo", fPtr, NULL);
+    Tcl_Export(interp, fPtr->ooNs, "[a-z]*", 1);
+    define = TclOOAdoptNamespace(interp, "::oo::define", fPtr, NULL);
+    objdef = TclOOAdoptNamespace(interp, "::oo::objdefine", fPtr, NULL);
+    fPtr->helpersNs = TclOOAdoptNamespace(interp, "::oo::Helpers", fPtr,
+	    DeletedHelpersNamespace);
+    TclOOAdoptNamespace(interp, "::oo::configuresupport", NULL, NULL);
+#else
     fPtr->ooNs = Tcl_CreateNamespace(interp, "::oo", fPtr, NULL);
     Tcl_Export(interp, fPtr->ooNs, "[a-z]*", 1);
     define = Tcl_CreateNamespace(interp, "::oo::define", fPtr, NULL);
@@ -431,6 +445,7 @@ InitFoundation(
     fPtr->helpersNs = Tcl_CreateNamespace(interp, "::oo::Helpers", fPtr,
 	    DeletedHelpersNamespace);
     Tcl_CreateNamespace(interp, "::oo::configuresupport", NULL, NULL);
+#endif
     fPtr->epoch = 1;
     fPtr->tsdPtr = tsdPtr;
 
@@ -724,6 +739,24 @@ MakeAdditionalClasses(
     // Note that these also contain commands implemented in C,
     // especially the [property] definition command.
 
+#ifdef TCL_MOD_OO
+    /*
+     * The package tcl::oo sets up TclOO on first use: a script may have
+     * created these namespaces before (tclOOCore.c).
+     */
+
+    Tcl_Namespace *cfgObjNs = TclOOAdoptNamespace(interp,
+	    "::oo::configuresupport::configurableobject", NULL, NULL);
+    TclCreateObjCommandInNs(interp, "property", cfgObjNs,
+	    TclOODefinePropertyCmd, INT2PTR(1) /*useInstance*/, NULL);
+    TclCreateObjCommandInNs(interp, "properties", cfgObjNs,
+	    TclOODefinePropertyCmd, INT2PTR(1) /*useInstance*/, NULL);
+    Tcl_Export(interp, cfgObjNs, "property", /*reset*/1);
+    TclSetNsPath((Namespace *) cfgObjNs, 1, &objDefineNs);
+
+    Tcl_Namespace *cfgClsNs = TclOOAdoptNamespace(interp,
+	    "::oo::configuresupport::configurableclass", NULL, NULL);
+#else
     Tcl_Namespace *cfgObjNs = Tcl_CreateNamespace(interp,
 	    "::oo::configuresupport::configurableobject", NULL, NULL);
     TclCreateObjCommandInNs(interp, "property", cfgObjNs,
@@ -735,6 +768,7 @@ MakeAdditionalClasses(
 
     Tcl_Namespace *cfgClsNs = Tcl_CreateNamespace(interp,
 	    "::oo::configuresupport::configurableclass", NULL, NULL);
+#endif
     TclCreateObjCommandInNs(interp, "property", cfgClsNs,
 	    TclOODefinePropertyCmd, INT2PTR(0) /*useInstance*/, NULL);
     TclCreateObjCommandInNs(interp, "properties", cfgClsNs,
