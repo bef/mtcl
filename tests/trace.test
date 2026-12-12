@@ -2797,6 +2797,17 @@ test trace-43.2 {error in enter trace: errorInfo and errorstack, bug [afa8c9f5bb
     invoked from within
 "goo"} {INNER {error bar} CALL goo UP 1}}
 
+test trace-44.1 {command deleted by its delete trace from its own enter trace} -setup {
+    proc traceDel {} {}
+} -body {
+    trace add command traceDel delete {rename ::traceDel {}; list}
+    trace add execution traceDel enter {rename ::traceDel {}; list}
+    list [catch {traceDel} msg] $msg [info commands ::traceDel]
+} -cleanup {
+    catch {rename ::traceDel {}}
+    unset -nocomplain msg
+} -result {1 {invalid command name "traceDel"} {}}
+
 # Delete procedures when done, so we don't clash with other tests
 # (e.g. foobar will clash with 'unknown' tests).
 catch {rename foobar {}}

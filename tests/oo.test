@@ -6185,6 +6185,27 @@ test oo-44.5 {deletemethod drops the chains of instances that are gone} -setup {
 rename ClassCached {}
 
 
+test oo-45.1 {deleting a class from an enter trace on it} -setup {
+    oo::class create ::TraceDel
+} -body {
+    trace add execution ::TraceDel enter {apply {args {rename ::TraceDel {}}}}
+    list [catch {TraceDel new} msg] $msg [info commands ::TraceDel]
+} -cleanup {
+    catch {::TraceDel destroy}
+    unset -nocomplain msg
+} -result {1 {invalid command name "TraceDel"} {}}
+test oo-45.2 {deleting the new name of an object from a rename trace on it} -setup {
+    oo::class create ::TraceDel
+    ::TraceDel create ::traceDelObj
+} -body {
+    trace add command ::traceDelObj rename {apply {args {rename ::traceDelObj2 {}}}}
+    list [catch {rename ::traceDelObj ::traceDelObj2} msg] $msg \
+	[info commands ::traceDelObj] [info commands ::traceDelObj2]
+} -cleanup {
+    ::TraceDel destroy
+    unset -nocomplain msg
+} -result {0 {} {} {}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

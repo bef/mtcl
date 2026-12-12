@@ -3777,14 +3777,22 @@ Tcl_DeleteCommandFromToken(
 
     if (cmdPtr->tracePtr != NULL) {
 	CommandTrace *tracePtr;
+	ActiveCommandTrace *activePtr;
 	/* CallCommandTraces() does not cmdPtr, that's
 	 * done just before Tcl_DeleteCommandFromToken() returns */
 	CallCommandTraces(iPtr,cmdPtr,NULL,NULL,TCL_TRACE_DELETE);
 
 	/*
-	 * Now delete these traces.
+	 * Now delete these traces. A trace scan over this command that is
+	 * still running must not go on to a trace freed here.
 	 */
 
+	for (activePtr = iPtr->activeCmdTracePtr; activePtr != NULL;
+		activePtr = activePtr->nextPtr) {
+	    if (activePtr->cmdPtr == cmdPtr) {
+		activePtr->nextTracePtr = NULL;
+	    }
+	}
 	tracePtr = cmdPtr->tracePtr;
 	while (tracePtr != NULL) {
 	    CommandTrace *nextPtr = tracePtr->nextPtr;
