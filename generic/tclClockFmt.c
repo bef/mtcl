@@ -663,24 +663,49 @@ ClockFmtObj_DupInternalRep(
     }
 }
 
+/*
+ * Take and release a reference to a format/scan storage. TclClockScan and
+ * TclClockFormat hold one while they walk its tokens, since callbacks may
+ * free the format object that owns the storage (or its representation).
+ */
+
+static inline void
+ClockFmtScnStoragePreserve(
+    ClockFmtScnStorage *fss)
+{
+    Tcl_MutexLock(&ClockFmtMutex);
+    fss->objRefCount++;
+    Tcl_MutexUnlock(&ClockFmtMutex);
+}
+
+static void
+ClockFmtScnStorageRelease(
+    ClockFmtScnStorage *fss)
+{
+    if (!initialized) {
+	return;
+    }
+    Tcl_MutexLock(&ClockFmtMutex);
+    /* decrement object reference count of format/scan storage */
+    if (--fss->objRefCount <= 0) {
+#if CLOCK_FMT_SCN_STORAGE_GC_SIZE > 0
+	/* don't remove it right now (may be reusable), just add to GC */
+	ClockFmtScnStorageGC_In(fss);
+#else
+	/* remove storage (format representation) */
+	ClockFmtScnStorageDelete(fss);
+#endif
+    }
+    Tcl_MutexUnlock(&ClockFmtMutex);
+}
+
 static void
 ClockFmtObj_FreeInternalRep(
     Tcl_Obj *objPtr)
 {
     ClockFmtScnStorage *fss = ObjClockFmtScn(objPtr);
-    if (fss != NULL && initialized) {
-	Tcl_MutexLock(&ClockFmtMutex);
-	/* decrement object reference count of format/scan storage */
-	if (--fss->objRefCount <= 0) {
-#if CLOCK_FMT_SCN_STORAGE_GC_SIZE > 0
-	    /* don't remove it right now (may be reusable), just add to GC */
-	    ClockFmtScnStorageGC_In(fss);
-#else
-	    /* remove storage (format representation) */
-	    ClockFmtScnStorageDelete(fss);
-#endif
-	}
-	Tcl_MutexUnlock(&ClockFmtMutex);
+    if (fss != NULL) {
+	ClockFmtScnStorageRelease(fss);
     }
     ObjClockFmtScn(objPtr) = NULL;
     if (ObjLocFmtKey(objPtr) != objPtr) {
@@ -930,8 +955,7 @@ ClockLocalizeFormat(
     Tcl_IncrRefCount(keyObj);
 
     if (opts->mcDictObj == NULL) {
-	TclClockMCDict(opts);
-	if (opts->mcDictObj == NULL) {
+	if (!TclClockMCDict(opts)) {
 	    goto done;
 	}
     }
@@ -953,17 +977,15 @@ ClockLocalizeFormat(
 	    valObj = Tcl_GetObjResult(opts->interp);
 	}
 
-	/* ensure mcDictObj remains unshared */
-	if (opts->mcDictObj->refCount > 1) {
-	    /* smart reference (shared dict as object with no ref-counter) */
-	    opts->mcDictObj = TclDictObjSmartRef(opts->interp,
-		    opts->mcDictObj);
-	}
 	if (!valObj) {
 	    goto done;
 	}
-	/* cache it inside mc-dictionary (this incr. ref count of keyObj/valObj) */
-	if (Tcl_DictObjPut(opts->interp, opts->mcDictObj, keyObj, valObj) != TCL_OK) {
+	/*
+	 * Cache it inside mc-dictionary (this incr. ref count of keyObj/valObj).
+	 * The command holds a reference to mcDictObj, so it is still valid
+	 * even if LocalizeFormat cleared the caches.
+	 */
+	if (TclClockMCDictPut(opts, keyObj, valObj) != TCL_OK) {
 	    valObj = NULL;
 	    goto done;
 	}
@@ -1808,7 +1830,7 @@ ClockScnToken_TimeZone_Proc(
     int minLen, maxLen;
     int len = 0;
     const char *p = yyInput;
-    Tcl_Obj *tzObjStor = NULL;
+    Tcl_Obj *tzObjStor = NULL, *tzObj;
 
     DetermineGreedySearchLen(opts, info, tok, &minLen, &maxLen);
 
@@ -1879,13 +1901,13 @@ ClockScnToken_TimeZone_Proc(
     /* try to apply new time zone */
     Tcl_IncrRefCount(tzObjStor);
 
-    opts->timezoneObj = TclClockSetupTimeZone(opts->dataPtr, opts->interp,
-	    tzObjStor);
+    tzObj = TclClockSetupTimeZone(opts->dataPtr, opts->interp, tzObjStor);
 
     Tcl_DecrRefCount(tzObjStor);
-    if (opts->timezoneObj == NULL) {
+    if (tzObj == NULL) {
 	return TCL_ERROR;
     }
+    ClockSetOptsTimezone(opts, tzObj);
 
     yyInput += len;
     return TCL_OK;
@@ -2367,7 +2389,7 @@ TclClockScan(
     ClockFmtScnCmdArgs *opts)	/* Command options */
 {
     ClockClientData *dataPtr = opts->dataPtr;
-    const ClockFmtScnStorage *fss;
+    ClockFmtScnStorage *fss;
     const ClockScanToken *tok;
     const ClockScanTokenMap *map;
     const char *p, *x, *end;
@@ -2383,6 +2405,7 @@ TclClockScan(
 	    || !(tok = fss->scnTok)) {
 	return TCL_ERROR;
     }
+    ClockFmtScnStoragePreserve(fss);
 
     /* prepare parsing */
 
@@ -2686,6 +2709,7 @@ TclClockScan(
 
     ret = TCL_OK;
   done:
+    ClockFmtScnStorageRelease(fss);
     return ret;
 
     /* Error case reporting. */
@@ -3000,6 +3024,21 @@ ClockFmtToken_LocaleERA_Proc(
     return TCL_OK;
 }
 
+/*
+ * Error for a locale catalog entry that is shorter than the format needs
+ * (a LOCALE_ERAS row, LOCALE_NUMERALS, MONTHS_* or DAYS_OF_WEEK_*).
+ */
+
+static int
+ClockMalformedLocaleData(
+    Tcl_Interp *interp)
+{
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+	    "malformed locale data", TCL_AUTO_LENGTH));
+    Tcl_SetErrorCode(interp, "CLOCK", "malformedLocaleData", (char *)NULL);
+    return TCL_ERROR;
+}
+
 static int
 ClockFmtToken_LocaleERAYear_Proc(
     ClockFmtScnCmdArgs *opts,
@@ -3049,10 +3088,16 @@ ClockFmtToken_LocaleERAYear_Proc(
 		    &objPtr) != TCL_OK) {
 		return TCL_ERROR;
 	    }
+	    if (objPtr == NULL) {
+		goto malformed;
+	    }
 	} else {				/* %Ey */
 	    if (Tcl_ListObjIndex(opts->interp, dateFmt->localeEra, 2,
 		    &objPtr) != TCL_OK) {
 		return TCL_ERROR;
+	    }
+	    if (objPtr == NULL) {
+		goto malformed;
 	    }
 	    if (Tcl_GetIntFromObj(opts->interp, objPtr, val) != TCL_OK) {
 		return TCL_ERROR;
@@ -3067,6 +3112,9 @@ ClockFmtToken_LocaleERAYear_Proc(
 		}
 		if (Tcl_ListObjIndex(opts->interp, mcObj, *val, &objPtr) != TCL_OK) {
 		    return TCL_ERROR;
+		}
+		if (objPtr == NULL) {
+		    goto malformed;
 		}
 	    } else {
 		/* year as integer */
@@ -3085,6 +3133,9 @@ ClockFmtToken_LocaleERAYear_Proc(
 	dateFmt->output += len;
     }
     return TCL_OK;
+
+  malformed:
+    return ClockMalformedLocaleData(opts->interp);
 }
 
 /*
@@ -3407,6 +3458,7 @@ TclClockFormat(
     ClockFormatToken *tok;
     const ClockFormatTokenMap *map;
     char resMem[MIN_FMT_RESULT_BLOCK_ALLOC];
+    int ret = TCL_ERROR;
 
     /* get localized format */
     if (ClockLocalizeFormat(opts) == NULL) {
@@ -3417,6 +3469,7 @@ TclClockFormat(
 	    || !(tok = fss->fmtTok)) {
 	return TCL_ERROR;
     }
+    ClockFmtScnStoragePreserve(fss);
 
     /* result container object */
     dateFmt->resMem = resMem;
@@ -3424,7 +3477,7 @@ TclClockFormat(
     if (fss->fmtMinAlloc > sizeof(resMem)) {
 	dateFmt->resMem = (char *)Tcl_AttemptAlloc(fss->fmtMinAlloc);
 	if (dateFmt->resMem == NULL) {
-	    return TCL_ERROR;
+	    goto release;
 	}
 	dateFmt->resEnd = dateFmt->resMem + fss->fmtMinAlloc;
     }
@@ -3453,7 +3506,7 @@ TclClockFormat(
 		}
 	    } else {
 		if (map->fmtproc(opts, dateFmt, tok, &val) != TCL_OK) {
-		    goto done;
+		    goto error;
 		}
 		/* if not calculate only (output inside fmtproc) */
 		if (!(map->flags & CLFMT_CALC)) {
@@ -3477,8 +3530,11 @@ TclClockFormat(
 		if (mcObj == NULL) {
 		    goto error;
 		}
-		if (Tcl_ListObjIndex(opts->interp, mcObj, val, &mcObj) != TCL_OK
-			|| mcObj == NULL) {
+		if (Tcl_ListObjIndex(opts->interp, mcObj, val, &mcObj) != TCL_OK) {
+		    goto error;
+		}
+		if (mcObj == NULL) {
+		    ClockMalformedLocaleData(opts->interp);
 		    goto error;
 		}
 		s = TclGetString(mcObj);
@@ -3550,7 +3606,7 @@ TclClockFormat(
 	if (dateFmt->resMem == resMem) {
 	    result->bytes = (char *)Tcl_AttemptAlloc(size);
 	    if (result->bytes == NULL) {
-		return TCL_ERROR;
+		goto release;
 	    }
 	    memcpy(result->bytes, dateFmt->resMem, size);
 	} else if ((dateFmt->resEnd - dateFmt->resMem) / size > MAX_FMT_RESULT_THRESHOLD) {
@@ -3568,10 +3624,12 @@ TclClockFormat(
 	}
 	result->bytes[result->length] = '\0';
 	Tcl_SetObjResult(opts->interp, result);
-	return TCL_OK;
+	ret = TCL_OK;
     }
 
-    return TCL_ERROR;
+  release:
+    ClockFmtScnStorageRelease(fss);
+    return ret;
 }
 
 /*
