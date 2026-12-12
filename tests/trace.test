@@ -2807,6 +2807,26 @@ test trace-44.1 {command deleted by its delete trace from its own enter trace} -
     catch {rename ::traceDel {}}
     unset -nocomplain msg
 } -result {1 {invalid command name "traceDel"} {}}
+test trace-44.2 {execution trace removed from a command renamed while it is deleted} -setup {
+    namespace eval traceA {proc foo {} {lappend ::traceLog foo}; namespace export foo}
+    namespace eval traceB {namespace import ::traceA::foo}
+    set ::traceLog {}
+} -body {
+    trace add command ::traceA::foo delete {apply {args {
+	lappend ::traceLog [catch ::traceB::foo]
+    }}}
+    trace add execution ::traceA::foo enter {apply {args {
+	lappend ::traceLog enter
+    }}}
+    trace add command ::traceA::foo delete {apply {args {
+	rename ::traceA::foo ::traceA::bar
+    }}}
+    rename ::traceA::foo {}
+    list $::traceLog [info commands ::traceA::*] [info commands ::traceB::*]
+} -cleanup {
+    namespace delete traceA traceB
+    unset -nocomplain ::traceLog
+} -result {{foo 0} {} {}}
 
 # Delete procedures when done, so we don't clash with other tests
 # (e.g. foobar will clash with 'unknown' tests).

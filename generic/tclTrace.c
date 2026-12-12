@@ -132,6 +132,9 @@ static void		TraceCommandProc(void *clientData,
 			    Tcl_Interp *interp, const char *oldName,
 			    const char *newName, int flags);
 static Tcl_CmdObjTraceProc2 TraceExecutionProc;
+static void		UntraceCommand(Interp *iPtr, Command *cmdPtr,
+			    int flags, Tcl_CommandTraceProc *proc,
+			    void *clientData);
 #ifndef TCL_NO_DEPRECATED
 static int		StringTraceProc(void *clientData,
 			    Tcl_Interp *interp, Tcl_Size level,
@@ -1063,18 +1066,46 @@ Tcl_UntraceCommand(
     Tcl_CommandTraceProc *proc,	/* Function assocated with trace. */
     void *clientData)		/* Arbitrary argument to pass to proc. */
 {
-    CommandTrace *tracePtr;
-    CommandTrace *prevPtr;
     Command *cmdPtr;
-    Interp *iPtr = (Interp *)interp;
-    ActiveCommandTrace *activePtr;
-    int hasExecTraces = 0;
 
     cmdPtr = (Command *) Tcl_FindCommand(interp, cmdName, NULL,
 	    TCL_LEAVE_ERR_MSG);
     if (cmdPtr == NULL) {
 	return;
     }
+    UntraceCommand((Interp *) interp, cmdPtr, flags, proc, clientData);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * UntraceCommand --
+ *
+ *	Remove a previously-created trace from a command given by its token,
+ *	the second half of Tcl_UntraceCommand.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	If cmdPtr has a trace with the given flags, proc, and clientData,
+ *	then that trace is removed.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+UntraceCommand(
+    Interp *iPtr,		/* Interpreter containing command. */
+    Command *cmdPtr,		/* Command to remove the trace from. */
+    int flags,			/* As for Tcl_UntraceCommand. */
+    Tcl_CommandTraceProc *proc,	/* Function assocated with trace. */
+    void *clientData)		/* Arbitrary argument to pass to proc. */
+{
+    CommandTrace *tracePtr;
+    CommandTrace *prevPtr;
+    ActiveCommandTrace *activePtr;
+    int hasExecTraces = 0;
 
     flags &= (TCL_TRACE_RENAME | TCL_TRACE_DELETE | TCL_TRACE_ANY_EXEC);
 
@@ -1226,7 +1257,7 @@ TraceCommandProc(
 
     if (flags & (TCL_TRACE_DESTROYED | TCL_TRACE_DELETE)) {
 	int untraceFlags = tcmdPtr->flags;
-	Tcl_InterpState state;
+	Interp *iPtr = (Interp *) interp;
 
 	if (tcmdPtr->stepTrace != NULL) {
 	    Tcl_DeleteTrace(interp, tcmdPtr->stepTrace);
@@ -1262,14 +1293,16 @@ TraceCommandProc(
 	 * command we're tracing has just gone away. Then decrement the
 	 * clientData refCount that was set up by trace creation.
 	 *
-	 * Note that we save the (return) state of the interpreter to prevent
-	 * bizarre error messages.
+	 * Remove it from the command being deleted, not from the command
+	 * named oldName: a trace may have renamed the dying command away, and
+	 * the trace would then stay on it with its clientData freed below.
+	 * Only CallCommandTraces (and ReleaseTraces in tclOOCore.c) call
+	 * this function, and the record of their scan is on top of the active
+	 * command traces again by now.
 	 */
 
-	state = Tcl_SaveInterpState(interp, TCL_OK);
-	Tcl_UntraceCommand(interp, oldName, untraceFlags,
+	UntraceCommand(iPtr, iPtr->activeCmdTracePtr->cmdPtr, untraceFlags,
 		TraceCommandProc, clientData);
-	Tcl_RestoreInterpState(interp, state);
 	tcmdPtr->refCount--;
     }
     if (tcmdPtr->refCount-- <= 1) {

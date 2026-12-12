@@ -144,7 +144,7 @@ static void		SetNamespaceAside(Tcl_Interp *interp,
 			    const char *nsName, int subtree);
 static void		DeleteLazyCommand(Tcl_Interp *interp,
 			    Command *cmdPtr, const char *fullName);
-static void		ReleaseTraces(Tcl_Interp *interp,
+static void		ReleaseTraces(Tcl_Interp *interp, Command *cmdPtr,
 			    CommandTrace *tracePtr, const char *fullName);
 static void		SetCommandAside(Tcl_Interp *interp, Command *cmdPtr,
 			    const char *fullName);
@@ -1071,7 +1071,7 @@ PendingDeleteProc(
 		newPtr->flags |= CMD_HAS_EXEC_TRACES;
 	    }
 	} else if (pendingPtr->tracePtr != NULL) {
-	    ReleaseTraces(interp, pendingPtr->tracePtr,
+	    ReleaseTraces(interp, oldPtr, pendingPtr->tracePtr,
 		    TclGetString(pendingPtr->nameObj));
 	}
 	TclCleanupCommandMacro(oldPtr);
@@ -1084,18 +1084,29 @@ PendingDeleteProc(
  * Releases the traces of a lazy command that TclOO did not replace, as
  * deleting the command with them would have (Tcl_DeleteCommandFromToken,
  * CallCommandTraces): each trace that asked for deletion is called, which
- * runs no script in a deleted interpreter (TraceCommandProc).
+ * runs no script in a deleted interpreter (TraceCommandProc). The traces
+ * were taken off cmdPtr, which is on top of the active command traces
+ * meanwhile, as in CallCommandTraces: TraceCommandProc removes its trace
+ * from the command found there, and there is none left on cmdPtr.
  */
 
 static void
 ReleaseTraces(
     Tcl_Interp *interp,
+    Command *cmdPtr,
     CommandTrace *tracePtr,
     const char *fullName)
 {
+    Interp *iPtr = (Interp *) interp;
     CommandTrace *nextPtr;
-    ActiveCommandTrace *activePtr;
+    ActiveCommandTrace active, *activePtr;
     Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
+
+    active.cmdPtr = cmdPtr;
+    active.nextTracePtr = NULL;
+    active.reverseScan = false;
+    active.nextPtr = iPtr->activeCmdTracePtr;
+    iPtr->activeCmdTracePtr = &active;
 
     for (; tracePtr != NULL; tracePtr = nextPtr) {
 	nextPtr = tracePtr->nextPtr;
@@ -1105,7 +1116,7 @@ ReleaseTraces(
 	 * way to this one (DeleteLazyCommand); the ones after it go too.
 	 */
 
-	for (activePtr = ((Interp *) interp)->activeCmdTracePtr;
+	for (activePtr = iPtr->activeCmdTracePtr;
 		activePtr != NULL; activePtr = activePtr->nextPtr) {
 	    if (activePtr->nextTracePtr == tracePtr) {
 		activePtr->nextTracePtr = NULL;
@@ -1119,6 +1130,7 @@ ReleaseTraces(
 	    Tcl_Free(tracePtr);
 	}
     }
+    iPtr->activeCmdTracePtr = active.nextPtr;
     (void) Tcl_RestoreInterpState(interp, state);
 }
 
