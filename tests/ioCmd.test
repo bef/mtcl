@@ -2519,6 +2519,49 @@ foreach {n how} {5 close 6 delete} {
 	unset -nocomplain ::armed c g
     } -result {{} {} 0}
 }
+test iocmd-32.7 {a read handler closes the copy's output and starts a second copy} -setup {
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {"read" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan read]
+		}
+	    }
+	    read {
+		if {[incr ::n] == 1} {
+		    close $::out1
+		    fcopy $::in $::out2 -command [list cb cb2]
+		}
+		return ""
+	    }
+	}
+    }
+    proc cb {name args} {
+	lappend ::r $name {*}$args
+	if {$name eq "cb2"} {set ::done 1}
+    }
+    set n 0
+    set r {}
+    set in [chan create read h]
+    lassign [chan pipe] rd1 out1
+    lassign [chan pipe] rd2 out2
+    # Held here, so that the callback outlives the first copy.
+    set cmd [list cb cb1]
+    set timer [after 2000 {set ::done timeout}]
+} -body {
+    fcopy $in $out1 -command $cmd
+    vwait ::done
+    list $r $done
+} -cleanup {
+    after cancel $timer
+    foreach ch [list $in $rd1 $rd2 $out2] {
+	catch {close $ch}
+    }
+    rename h {}
+    rename cb {}
+    unset -nocomplain n r in rd1 out1 rd2 out2 cmd timer done
+} -result {{cb2 0} 1}
 
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and

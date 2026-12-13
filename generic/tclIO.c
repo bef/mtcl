@@ -9894,6 +9894,19 @@ TclCopyChannel(
  *----------------------------------------------------------------------
  */
 
+/*
+ * True once StopCopy has detached the copy from its channels. A script run by
+ * a driver call can stop the copy, for example by closing one of the
+ * channels, and can then start another copy on them.
+ */
+
+static inline bool
+CopyStopped(
+    CopyState *csPtr)
+{
+    return csPtr->readPtr->state->csPtrR != csPtr;
+}
+
 static void
 MBCallback(
     CopyState *csPtr,
@@ -10167,6 +10180,10 @@ CopyData(
     }
 
     while (csPtr->toRead != 0) {
+	if (CopyStopped(csPtr)) {
+	    break;
+	}
+
 	/*
 	 * Check for unreported background errors.
 	 */
@@ -10240,6 +10257,10 @@ CopyData(
 	    underflow = (size >= 0) && (size < sizeb);	/* Input underflow */
 	}
 
+	if (CopyStopped(csPtr)) {
+	    break;
+	}
+
 	if (size < 0) {
 	readError:
 	    if (interp) {
@@ -10302,6 +10323,10 @@ CopyData(
 	} else {
 	    buffer = TclGetStringFromObj(bufObj, &sizeb);
 	    sizeb = WriteChars(outStatePtr->topChanPtr, buffer, sizeb);
+	}
+
+	if (CopyStopped(csPtr)) {
+	    break;
 	}
 
 	/*
@@ -10403,6 +10428,18 @@ CopyData(
     if (bufObj != NULL) {
 	TclDecrRefCount(bufObj);
 	bufObj = NULL;
+    }
+
+    /*
+     * A copy stopped during a driver call was cancelled: StopCopy has run,
+     * and the channels may carry another copy by now.
+     */
+
+    if (CopyStopped(csPtr)) {
+	if (errObj) {
+	    Tcl_BounceRefCount(errObj);
+	}
+	goto done;
     }
 
     /*
@@ -10796,6 +10833,15 @@ StopCopy(
     outStatePtr = csPtr->writePtr->state;
 
     /*
+     * A copy is detached from both channels at once. Once it is, it was
+     * stopped before, and the channels may carry another copy.
+     */
+
+    if (inStatePtr->csPtrR != csPtr && outStatePtr->csPtrW != csPtr) {
+	return;
+    }
+
+    /*
      * Restore the old blocking mode and output buffering mode.
      */
 
@@ -10826,13 +10872,11 @@ StopCopy(
 	csPtr->cmdPtr = NULL;
     }
 
-    if (inStatePtr->csPtrR) {
-	assert(inStatePtr->csPtrR == csPtr);
+    if (inStatePtr->csPtrR == csPtr) {
 	inStatePtr->csPtrR = NULL;
 	CopyDecrRefCount(csPtr);
     }
-    if (outStatePtr->csPtrW) {
-	assert(outStatePtr->csPtrW == csPtr);
+    if (outStatePtr->csPtrW == csPtr) {
 	outStatePtr->csPtrW = NULL;
 	CopyDecrRefCount(csPtr);
     }
