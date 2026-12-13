@@ -1253,6 +1253,48 @@ test lseq-4.23.32 {compiled {*} of a series longer than the longest list} -const
     rename lseqCount {}
 } -returnCodes error -result {max length of a Tcl list exceeded}
 
+# The string of a series longer than memory holds can't be made, and making it
+# panics. It must do so at once, not after estimating its size element by
+# element. The child is killed if it takes longer than 30 seconds.
+proc lseqStringInChild {n} {
+    set script "string length \[lseq $n\]"
+    set chan [open |[list [interpreter] << $script 2>@1] r]
+    fconfigure $chan -blocking 0
+    set ::lseqChildOut {}
+    fileevent $chan readable [list apply {{chan} {
+	append ::lseqChildOut [read $chan]
+	if {[eof $chan]} {
+	    fconfigure $chan -blocking 1
+	    catch {close $chan}
+	    set ::lseqChildDone done
+	}
+    }} $chan]
+    set id [after 30000 {set ::lseqChildDone timeout}]
+    vwait ::lseqChildDone
+    after cancel $id
+    if {$::lseqChildDone eq "timeout"} {
+	catch {exec kill -9 {*}[pid $chan]}
+	catch {close $chan}
+	return timeout
+    }
+    return $::lseqChildOut
+}
+test lseq-4.24 {string of a series too long for any string} -constraints {
+    has64BitLengths exec unix
+} -body {
+    lseqStringInChild [expr {2**62 + 1}]
+} -cleanup {
+    unset -nocomplain ::lseqChildOut ::lseqChildDone
+} -match glob -result {*too large to represent*}
+test lseq-4.25 {string of a series too long for memory} -constraints {
+    has64BitLengths exec unix
+} -body {
+    lseqStringInChild [expr {2**44}]
+} -cleanup {
+    unset -nocomplain ::lseqChildOut ::lseqChildDone
+} -match glob -result {*unable to alloc*}
+rename lseqStringInChild {}
+
 # cleanup
 ::tcltest::cleanupTests
 

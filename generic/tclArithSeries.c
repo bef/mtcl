@@ -1225,6 +1225,21 @@ UpdateStringOfArithSeries(
     }
 
     /*
+     * Every element takes at least one byte and a separator. A series can
+     * be far longer than memory holds, and pass 1 takes time in proportion
+     * to its length, so fail at once if even that much can't be had.
+     */
+    if (arithSeriesRepPtr->len > (TCL_SIZE_MAX - 1) / 2) {
+	Tcl_Panic("UpdateStringOfArithSeries: too large to represent");
+    } else {
+	size_t minLen = 2 * (size_t)arithSeriesRepPtr->len + 1;
+	void *probe = Tcl_AttemptAlloc(minLen);
+
+	TclOOM(probe, minLen);
+	Tcl_Free(probe);
+    }
+
+    /*
      * Pass 1: estimate space.
      */
     if (!arithSeriesRepPtr->isDouble) {
@@ -1232,6 +1247,9 @@ UpdateStringOfArithSeries(
 	    double d = (double)ArithSeriesIndexInt(arithSeriesRepPtr, i);
 	    Tcl_Size slen = d>0 ? log10(d)+1 : d<0 ? log10(-d)+2 : 1;
 
+	    if (bytlen > TCL_SIZE_MAX - slen) {
+		Tcl_Panic("UpdateStringOfArithSeries: too large to represent");
+	    }
 	    bytlen += slen;
 	}
     } else {
@@ -1251,6 +1269,9 @@ UpdateStringOfArithSeries(
 	    }
 	    bytlen += elen;
 	}
+    }
+    if (bytlen > TCL_SIZE_MAX - arithSeriesRepPtr->len) {
+	Tcl_Panic("UpdateStringOfArithSeries: too large to represent");
     }
     bytlen += arithSeriesRepPtr->len; // Space for each separator
 
