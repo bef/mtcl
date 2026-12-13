@@ -230,6 +230,7 @@ static int		StackSetBlockMode(Channel *chanPtr, int mode);
 static int		SetBlockMode(Tcl_Interp *interp, Channel *chanPtr,
 			    int mode);
 static void		StopCopy(CopyState *csPtr);
+static int		StackChangeFlush(ChannelState *statePtr);
 static void		CopyDecrRefCount(CopyState *csPtr);
 static void		TranslateInputEOL(ChannelState *statePtr, char *dst,
 			    const char *src, Tcl_Size *dstLenPtr,
@@ -1858,6 +1859,50 @@ Tcl_CreateChannel(
 /*
  *----------------------------------------------------------------------
  *
+ * StackChangeFlush --
+ *
+ *	Tcl_Flush for Tcl_StackChannel and Tcl_UnstackChannel, which flush a
+ *	channel even while it is in a background copy. The copy is hidden
+ *	from CheckChannelErrors only, which runs no scripts. It stays in place
+ *	while the flush runs scripts: one that stops the copy (closing its
+ *	other channel) then finds both of its sides, and one that starts
+ *	another copy on the channel is refused.
+ *
+ * Results:
+ *	TCL_OK or TCL_ERROR, as Tcl_Flush.
+ *
+ * Side effects:
+ *	As Tcl_Flush.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+StackChangeFlush(
+    ChannelState *statePtr)	/* State of the channel to flush. */
+{
+    CopyState *csPtrR = statePtr->csPtrR;
+    CopyState *csPtrW = statePtr->csPtrW;
+    int code;
+
+    statePtr->csPtrR = NULL;
+    statePtr->csPtrW = NULL;
+    code = CheckChannelErrors(statePtr, TCL_WRITABLE);
+    statePtr->csPtrR = csPtrR;
+    statePtr->csPtrW = csPtrW;
+    if (code != 0) {
+	return TCL_ERROR;
+    }
+
+    if (FlushChannel(NULL, statePtr->topChanPtr, 0) != 0) {
+	return TCL_ERROR;
+    }
+    return TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Tcl_StackChannel --
  *
  *	Replaces an entry in the hash table for a Tcl_Channel record. The
@@ -1962,28 +2007,15 @@ Tcl_StackChannel(
     /*
      * Flush the buffers. This ensures that any data still in them at this
      * time is not handled by the new transformation. Restrict this to
-     * writable channels. Take care to hide a possible bg-copy in progress
-     * from Tcl_Flush and the CheckForChannelErrors inside.
+     * writable channels. A bg-copy in progress does not stop the flush
+     * (StackChangeFlush). Scripts that the flush runs cannot stack or
+     * unstack (InStackChange).
      */
 
     if ((mask & TCL_WRITABLE) != 0) {
-	CopyState *csPtrR = statePtr->csPtrR;
-	CopyState *csPtrW = statePtr->csPtrW;
-
-	statePtr->csPtrR = NULL;
-	statePtr->csPtrW = NULL;
-
-	/*
-	 * TODO: Examine what can go wrong if Tcl_Flush() call disturbs
-	 * the stacking state of this channel during its operations.
-	 * Scripts that it runs cannot stack or unstack (InStackChange).
-	 */
-
 	StackChangeEnter(&change, statePtr);
-	if (Tcl_Flush((Tcl_Channel) prevChanPtr) != TCL_OK) {
+	if (StackChangeFlush(statePtr) != TCL_OK) {
 	    StackChangeLeave(&change);
-	    statePtr->csPtrR = csPtrR;
-	    statePtr->csPtrW = csPtrW;
 	    if (interp) {
 		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 			"could not flush channel \"%s\"",
@@ -1992,9 +2024,6 @@ Tcl_StackChannel(
 	    return NULL;
 	}
 	StackChangeLeave(&change);
-
-	statePtr->csPtrR = csPtrR;
-	statePtr->csPtrW = csPtrW;
     }
 
     /*
@@ -2187,22 +2216,13 @@ Tcl_UnstackChannel(
 	/*
 	 * Flush the buffers. This ensures that any data still in them at this
 	 * time _is_ handled by the transformation we are unstacking right
-	 * now. Restrict this to writable channels. Take care to hide a
-	 * possible bg-copy in progress from Tcl_Flush and the
-	 * CheckForChannelErrors inside.
+	 * now. Restrict this to writable channels. A bg-copy in progress does
+	 * not stop the flush (StackChangeFlush).
 	 */
 
 	if (GotFlag(statePtr, TCL_WRITABLE)) {
-	    CopyState *csPtrR = statePtr->csPtrR;
-	    CopyState *csPtrW = statePtr->csPtrW;
-
-	    statePtr->csPtrR = NULL;
-	    statePtr->csPtrW = NULL;
-
-	    if (Tcl_Flush((Tcl_Channel) chanPtr) != TCL_OK) {
+	    if (StackChangeFlush(statePtr) != TCL_OK) {
 		StackChangeLeave(&change);
-		statePtr->csPtrR = csPtrR;
-		statePtr->csPtrW = csPtrW;
 
 		/*
 		 * TIP #219, Tcl Channel Reflection API.
@@ -2219,9 +2239,6 @@ Tcl_UnstackChannel(
 		}
 		return TCL_ERROR;
 	    }
-
-	    statePtr->csPtrR = csPtrR;
-	    statePtr->csPtrW = csPtrW;
 	}
 
 	/*

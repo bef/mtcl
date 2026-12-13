@@ -2569,5 +2569,61 @@ test iortrans-16.7 {the initialize handler pushes another transform} -setup {
     unset -nocomplain ::chan msg
 } -match glob -result {1 {chan handler "pusher initialize" closed or changed channel "rc*"} {} 0}
 
+# A write handler that runs while chan push or chan pop flushes the input
+# channel of a background copy closes the copy's output channel.
+
+foreach {n op} {8 push 9 pop} {
+    test iortrans-16.$n "chan $op: the flush closes the output of a copy" -setup {
+	set ::armed 0
+	proc inchan {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		read {return -code error EAGAIN}
+		write {
+		    if {$::armed} {
+			set ::armed 0
+			close $::W
+			unset ::W
+		    }
+		    return [string length [lindex $args 0]]
+		}
+	    }
+	}
+	proc outchan {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch write}}
+		write {return [string length [lindex $args 0]]}
+	    }
+	}
+	proc identity {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read write}}
+		read - write {return [lindex $args 0]}
+	    }
+	}
+	set ::R [chan create {read write} inchan]
+	set ::W [chan create write outchan]
+	if {$op eq "pop"} {
+	    chan push $::R identity
+	}
+	chan copy $::R $::W -command {lappend ::done}
+	puts -nonewline $::R hello
+    } -body {
+	set ::armed 1
+	if {$op eq "push"} {
+	    chan push $::R identity
+	} else {
+	    chan pop $::R
+	}
+	close $::R
+	list [info exists ::W] $::armed
+    } -cleanup {
+	rename inchan {}
+	rename outchan {}
+	rename identity {}
+	unset -nocomplain ::R ::W ::armed ::done
+    } -result {0 0}
+}
+
 cleanupTests
 return
