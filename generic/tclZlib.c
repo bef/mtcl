@@ -153,8 +153,13 @@ enum ZlibChannelDataFlags {
     OUT_HEADER = 0x04,		/* Set if the outputHeader field has been
 				 * registered with the output decompressor. */
     STREAM_DECOMPRESS = 0x08,	/* Set to signal decompress pending data. */
-    STREAM_DONE = 0x10		/* Set to signal stream end up to transform
+    STREAM_DONE = 0x10,		/* Set to signal stream end up to transform
 				 * input. */
+    STREAM_CLOSED = 0x20	/* Set when the transform is closed. A script
+				 * run by the parent channel can close it
+				 * (chan pop) while a driver function waits
+				 * for the parent: that function then stops,
+				 * and the data is freed once it returns. */
 };
 
 /*
@@ -182,6 +187,13 @@ static Tcl_DriverInputProc	ZlibTransformInput;
 static Tcl_DriverOutputProc	ZlibTransformOutput;
 static Tcl_DriverSetOptionProc	ZlibTransformSetOption;
 static Tcl_DriverWatchProc	ZlibTransformWatch;
+static Tcl_FreeProc		ZlibTransformFree;
+static int		TransformInput(ZlibChannelData *chanDataPtr,
+			    char *buf, int toRead, int *errorCodePtr);
+static int		TransformOutput(ZlibChannelData *chanDataPtr,
+			    const char *buf, int toWrite, int *errorCodePtr);
+static int		TransformFlush(Tcl_Interp *interp,
+			    ZlibChannelData *chanDataPtr, int flushType);
 static Tcl_ObjCmdProc2		ZlibAdler32Cmd;
 static Tcl_ObjCmdProc2		ZlibCompressCmd;
 static Tcl_ObjCmdProc2		ZlibCRC32Cmd;
@@ -3145,6 +3157,13 @@ ZlibTransformClose(
     }
 
     /*
+     * Driver functions of ours that wait for the parent channel stop when
+     * they see this.
+     */
+
+    chanDataPtr->flags |= STREAM_CLOSED;
+
+    /*
      * Delete the support timer.
      */
 
@@ -3216,16 +3235,35 @@ ZlibTransformClose(
 	chanDataPtr->compDictObj = NULL;
     }
 
+    Tcl_EventuallyFree(chanDataPtr, ZlibTransformFree);
+    return result;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ZlibTransformFree --
+ *
+ *	Frees a closed transform once none of its driver functions uses it.
+ *	The parent channel writes into inBuffer while ZlibTransformInput
+ *	waits for it.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+ZlibTransformFree(
+    void *blockPtr)
+{
+    ZlibChannelData *chanDataPtr = (ZlibChannelData *) blockPtr;
+
     if (chanDataPtr->inBuffer) {
 	Tcl_Free(chanDataPtr->inBuffer);
-	chanDataPtr->inBuffer = NULL;
     }
     if (chanDataPtr->outBuffer) {
 	Tcl_Free(chanDataPtr->outBuffer);
-	chanDataPtr->outBuffer = NULL;
     }
     Tcl_Free(chanDataPtr);
-    return result;
 }
 
 /*
@@ -3245,6 +3283,21 @@ ZlibTransformInput(
     int *errorCodePtr)
 {
     ZlibChannelData *chanDataPtr = (ZlibChannelData *) instanceData;
+    int result;
+
+    Tcl_Preserve(chanDataPtr);
+    result = TransformInput(chanDataPtr, buf, toRead, errorCodePtr);
+    Tcl_Release(chanDataPtr);
+    return result;
+}
+
+static int
+TransformInput(
+    ZlibChannelData *chanDataPtr,
+    char *buf,
+    int toRead,
+    int *errorCodePtr)
+{
     Tcl_DriverInputProc *inProc =
 	    Tcl_ChannelInputProc(Tcl_GetChannelType(chanDataPtr->parent));
     int readBytes, gotBytes;
@@ -3294,6 +3347,10 @@ ZlibTransformInput(
 	}
 	readBytes = Tcl_ReadRaw(chanDataPtr->parent,
 		(char *) chanDataPtr->inStream.next_in, n);
+	if (HaveFlag(chanDataPtr, STREAM_CLOSED)) {
+	    *errorCodePtr = EBADF;
+	    return -1;
+	}
 
 	/*
 	 * Three cases here:
@@ -3380,6 +3437,21 @@ ZlibTransformOutput(
     int *errorCodePtr)
 {
     ZlibChannelData *chanDataPtr = (ZlibChannelData *) instanceData;
+    int result;
+
+    Tcl_Preserve(chanDataPtr);
+    result = TransformOutput(chanDataPtr, buf, toWrite, errorCodePtr);
+    Tcl_Release(chanDataPtr);
+    return result;
+}
+
+static int
+TransformOutput(
+    ZlibChannelData *chanDataPtr,
+    const char *buf,
+    int toWrite,
+    int *errorCodePtr)
+{
     Tcl_DriverOutputProc *outProc =
 	    Tcl_ChannelOutputProc(Tcl_GetChannelType(chanDataPtr->parent));
     int e;
@@ -3411,6 +3483,10 @@ ZlibTransformOutput(
 	if (Tcl_WriteRaw(chanDataPtr->parent, chanDataPtr->outBuffer,
 		produced) == TCL_IO_FAILURE) {
 	    *errorCodePtr = Tcl_GetErrno();
+	    return -1;
+	}
+	if (HaveFlag(chanDataPtr, STREAM_CLOSED)) {
+	    *errorCodePtr = EBADF;
 	    return -1;
 	}
     }
@@ -3446,6 +3522,20 @@ ZlibTransformFlush(
     ZlibChannelData *chanDataPtr,
     int flushType)
 {
+    int result;
+
+    Tcl_Preserve(chanDataPtr);
+    result = TransformFlush(interp, chanDataPtr, flushType);
+    Tcl_Release(chanDataPtr);
+    return result;
+}
+
+static int
+TransformFlush(
+    Tcl_Interp *interp,
+    ZlibChannelData *chanDataPtr,
+    int flushType)
+{
     int e;
     size_t len;
 
@@ -3471,6 +3561,12 @@ ZlibTransformFlush(
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "problem flushing channel: %s",
 		    Tcl_PosixError(interp)));
+	    return TCL_ERROR;
+	}
+	if (HaveFlag(chanDataPtr, STREAM_CLOSED)) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "problem flushing channel: transform removed",
+		    TCL_AUTO_LENGTH));
 	    return TCL_ERROR;
 	}
 
@@ -3746,15 +3842,22 @@ ZlibTransformWatch(
      * This code is based on the code in tclIORTrans.c
      */
 
+    Tcl_Preserve(chanDataPtr);
     watchProc = Tcl_ChannelWatchProc(Tcl_GetChannelType(chanDataPtr->parent));
     watchProc(Tcl_GetChannelInstanceData(chanDataPtr->parent), mask);
 
-    if (!(mask & TCL_READABLE) || !HaveFlag(chanDataPtr, STREAM_DECOMPRESS)) {
+    if (HaveFlag(chanDataPtr, STREAM_CLOSED)) {
+	/*
+	 * The parent's watch script removed us; the close killed the timer.
+	 */
+    } else if (!(mask & TCL_READABLE)
+	    || !HaveFlag(chanDataPtr, STREAM_DECOMPRESS)) {
 	ZlibTransformEventTimerKill(chanDataPtr);
     } else if (chanDataPtr->timer == NULL) {
 	chanDataPtr->timer = Tcl_CreateTimerHandler(SYNTHETIC_EVENT_TIME,
 		ZlibTransformTimerRun, chanDataPtr);
     }
+    Tcl_Release(chanDataPtr);
 }
 
 static int

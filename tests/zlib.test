@@ -1179,6 +1179,83 @@ test zlib-16.1 {Bug 9563b8eeec - very large compression ratios} -setup {
 } -result {16291 16777216}
 
 
+test zlib-17.1 {chan pop of a zlib transform from the read handler below it} -constraints zlib -setup {
+    set ::zdata [zlib compress hello]
+    set ::zerr {}
+    proc zlibparent {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    read {
+		if {$::zdata eq ""} {return}
+		catch {chan pop $chan} ::zerr
+		set data $::zdata
+		set ::zdata {}
+		return $data
+	    }
+	}
+    }
+    set chan [chan create read zlibparent]
+    zlib push decompress $chan
+} -body {
+    list [catch {read $chan} msg] $msg $::zerr [read $chan]
+} -cleanup {
+    close $chan
+    rename zlibparent {}
+    unset -nocomplain ::zdata ::zerr chan msg
+} -match glob -result {1 {error reading "*": *} {} {}}
+test zlib-17.2 {chan pop of a zlib transform from the write handler below it} -constraints zlib -setup {
+    set ::zwritten {}
+    set ::zerr {}
+    proc zlibparent {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		if {$::zwritten eq ""} {
+		    catch {chan pop $chan} ::zerr
+		}
+		append ::zwritten [lindex $args 0]
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    set chan [chan create write zlibparent]
+    zlib push compress $chan
+    fconfigure $chan -buffering none
+} -body {
+    list [catch {puts -nonewline $chan [string repeat x 100000]} msg] \
+	$::zerr [expr {[string length $::zwritten] > 0}]
+} -cleanup {
+    close $chan
+    rename zlibparent {}
+    unset -nocomplain ::zwritten ::zerr chan msg
+} -result {1 {} 1}
+test zlib-17.3 {chan pop of a zlib transform from the write handler during -flush} -constraints zlib -setup {
+    set ::zerr {}
+    set ::popped 0
+    proc zlibparent {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		if {$::popped} {
+		    set ::popped 0
+		    catch {chan pop $chan} ::zerr
+		}
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    set chan [chan create write zlibparent]
+    zlib push compress $chan
+    puts -nonewline $chan [string repeat x 1000]
+} -body {
+    set ::popped 1
+    list [catch {chan configure $chan -flush sync} msg] $msg $::zerr
+} -cleanup {
+    close $chan
+    rename zlibparent {}
+    unset -nocomplain ::zerr ::popped chan msg
+} -result {1 {problem flushing channel: transform removed} {}}
+
 ::tcltest::cleanupTests
 return
 
