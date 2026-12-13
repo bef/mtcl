@@ -2619,6 +2619,7 @@ BinaryEncode64(
     unsigned char *data, *limit;
     Tcl_WideInt maxlen = 0;
     const char *wrapchar = "\n";
+    Tcl_Obj *wrapcharObj = NULL;
     Tcl_Size i, wrapcharlen = 1;
     int index, purewrap = 1;
     Tcl_Size offset, size, outindex = 0, count = 0;
@@ -2649,15 +2650,24 @@ BinaryEncode64(
 	    }
 	    break;
 	case OPT_WRAPCHAR:
-	    wrapchar = (const char *)Tcl_GetBytesFromObj(NULL,
-		    objv[i + 1], &wrapcharlen);
-	    if (wrapchar == NULL) {
-		purewrap = 0;
-		wrapchar = TclGetStringFromObj(objv[i + 1], &wrapcharlen);
-	    }
+	    wrapcharObj = objv[i + 1];
 	    break;
 	default:
 	    TCL_UNREACHABLE();
+	}
+    }
+
+    /*
+     * Take the wrap characters only now: parsing -maxlen may convert the
+     * same value and free the bytes taken from it before.
+     */
+
+    if (wrapcharObj != NULL) {
+	wrapchar = (const char *)Tcl_GetBytesFromObj(NULL, wrapcharObj,
+		&wrapcharlen);
+	if (wrapchar == NULL) {
+	    purewrap = 0;
+	    wrapchar = TclGetStringFromObj(wrapcharObj, &wrapcharlen);
 	}
     }
     if (wrapcharlen == 0) {

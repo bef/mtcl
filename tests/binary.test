@@ -3113,6 +3113,25 @@ test binary-81.7 {Binary format: size overflow, bug ce4483c2cb} -constraints poi
     binary format a4611686018427387904a4611686018427387904 x y
 } -returnCodes 1 -match glob -result {max size for a Tcl value (* bytes) exceeded}
 
+# One value used for two arguments, or changed by a trace: the byte pointer
+# taken from it must not be used after another conversion of the value.
+test binary-82.1 {binary encode base64: same value as -wrapchar and -maxlen} -body {
+    set x "5[string repeat { } 200]"
+    set e [binary encode base64 [string repeat a 30]]
+    expr {[binary encode base64 -wrapchar $x -maxlen $x [string repeat a 30]]
+	    eq [join [regexp -all -inline {.{1,5}} $e] "5[string repeat { } 200]"]}
+} -cleanup {
+    unset -nocomplain x e
+} -result 1
+test binary-82.2 {binary encode base64: same value as -maxlen and -wrapchar} -body {
+    set x "5[string repeat { } 200]"
+    set e [binary encode base64 [string repeat a 30]]
+    expr {[binary encode base64 -maxlen $x -wrapchar $x [string repeat a 30]]
+	    eq [join [regexp -all -inline {.{1,5}} $e] "5[string repeat { } 200]"]}
+} -cleanup {
+    unset -nocomplain x e
+} -result 1
+
 # ----------------------------------------------------------------------
 # cleanup
 
