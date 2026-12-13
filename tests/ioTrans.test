@@ -2625,5 +2625,50 @@ foreach {n op} {8 push 9 pop} {
     } -result {0 0}
 }
 
+# The channel's own write handler closes it while chan push or chan pop
+# flushes it.
+
+foreach {n op} {10 push 11 pop} {
+    test iortrans-16.$n "chan $op: the flush closes the channel" -setup {
+	set ::armed 0
+	proc base {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		read {return {}}
+		write {
+		    if {$::armed} {
+			set ::armed 0
+			close $::c
+		    }
+		    return [string length [lindex $args 0]]
+		}
+	    }
+	}
+	proc identity {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read write}}
+		read - write {return [lindex $args 0]}
+	    }
+	}
+	set ::c [chan create {read write} base]
+	if {$op eq "pop"} {
+	    chan push $::c identity
+	}
+	puts -nonewline $::c hello
+    } -body {
+	set ::armed 1
+	if {$op eq "push"} {
+	    set code [catch {chan push $::c identity} msg]
+	} else {
+	    set code [catch {chan pop $::c} msg]
+	}
+	list $code $msg [expr {$::c in [chan names]}]
+    } -cleanup {
+	rename base {}
+	rename identity {}
+	unset -nocomplain ::c ::armed code msg
+    } -result [list [expr {$op eq "push"}] {channel was closed while it was flushed} 0]
+}
+
 cleanupTests
 return

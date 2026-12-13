@@ -273,9 +273,15 @@ enum ChannelStateFlags {
 				 * structures are still live and usable, but
 				 * it may not be closed again from within the
 				 * close handler. */
-    CHANNEL_CLOSEDWRITE = 1<<21	/* Channel write side has been closed. No
+    CHANNEL_CLOSEDWRITE = 1<<21,	/* Channel write side has been closed. No
 				 * further Tcl-level write IO on the channel
 				 * is allowed. */
+    CHANNEL_CLOSE_DONE = 1<<22	/* CloseChannel has closed the last channel of
+				 * the stack: the state is about to be freed,
+				 * and is still there only for code that
+				 * holds it (Tcl_Preserve), such as a flush
+				 * whose driver ran the script that closed
+				 * the channel. */
 };
 
 /*

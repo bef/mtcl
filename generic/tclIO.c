@@ -230,7 +230,8 @@ static int		StackSetBlockMode(Channel *chanPtr, int mode);
 static int		SetBlockMode(Tcl_Interp *interp, Channel *chanPtr,
 			    int mode);
 static void		StopCopy(CopyState *csPtr);
-static int		StackChangeFlush(ChannelState *statePtr);
+static int		StackChangeFlush(ChannelState *statePtr,
+			    int *closedPtr);
 static void		CopyDecrRefCount(CopyState *csPtr);
 static void		TranslateInputEOL(ChannelState *statePtr, char *dst,
 			    const char *src, Tcl_Size *dstLenPtr,
@@ -1866,7 +1867,8 @@ Tcl_CreateChannel(
  *	from CheckChannelErrors only, which runs no scripts. It stays in place
  *	while the flush runs scripts: one that stops the copy (closing its
  *	other channel) then finds both of its sides, and one that starts
- *	another copy on the channel is refused.
+ *	another copy on the channel is refused. A script that closes the
+ *	channel itself is reported through *closedPtr.
  *
  * Results:
  *	TCL_OK or TCL_ERROR, as Tcl_Flush.
@@ -1879,12 +1881,17 @@ Tcl_CreateChannel(
 
 static int
 StackChangeFlush(
-    ChannelState *statePtr)	/* State of the channel to flush. */
+    ChannelState *statePtr,	/* State of the channel to flush. */
+    int *closedPtr)		/* Set to 1 if a script run by the flush
+				 * closed the channel: then its state and
+				 * name are gone. */
 {
     CopyState *csPtrR = statePtr->csPtrR;
     CopyState *csPtrW = statePtr->csPtrW;
+    Channel *topChanPtr = statePtr->topChanPtr;
     int code;
 
+    *closedPtr = 0;
     statePtr->csPtrR = NULL;
     statePtr->csPtrW = NULL;
     code = CheckChannelErrors(statePtr, TCL_WRITABLE);
@@ -1894,10 +1901,14 @@ StackChangeFlush(
 	return TCL_ERROR;
     }
 
-    if (FlushChannel(NULL, statePtr->topChanPtr, 0) != 0) {
-	return TCL_ERROR;
+    TclChannelPreserve((Tcl_Channel) topChanPtr);
+    code = FlushChannel(NULL, topChanPtr, 0);
+    if (topChanPtr->typePtr == NULL) {
+	*closedPtr = 1;
+	code = EINVAL;
     }
-    return TCL_OK;
+    TclChannelRelease((Tcl_Channel) topChanPtr);
+    return (code != 0) ? TCL_ERROR : TCL_OK;
 }
 
 /*
@@ -2013,10 +2024,15 @@ Tcl_StackChannel(
      */
 
     if ((mask & TCL_WRITABLE) != 0) {
+	int closed;
+
 	StackChangeEnter(&change, statePtr);
-	if (StackChangeFlush(statePtr) != TCL_OK) {
+	if (StackChangeFlush(statePtr, &closed) != TCL_OK) {
 	    StackChangeLeave(&change);
-	    if (interp) {
+	    if (interp && closed) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"channel was closed while it was flushed", -1));
+	    } else if (interp) {
 		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 			"could not flush channel \"%s\"",
 			Tcl_GetChannelName(prevChan)));
@@ -2221,8 +2237,17 @@ Tcl_UnstackChannel(
 	 */
 
 	if (GotFlag(statePtr, TCL_WRITABLE)) {
-	    if (StackChangeFlush(statePtr) != TCL_OK) {
+	    int closed;
+
+	    if (StackChangeFlush(statePtr, &closed) != TCL_OK) {
 		StackChangeLeave(&change);
+		if (closed) {
+		    if (interp) {
+			Tcl_SetObjResult(interp, Tcl_NewStringObj(
+				"channel was closed while it was flushed", -1));
+		    }
+		    return TCL_ERROR;
+		}
 
 		/*
 		 * TIP #219, Tcl Channel Reflection API.
@@ -2961,9 +2986,25 @@ FlushChannel(
      * of the queued output to the channel.
      */
 
+    /*
+     * The driver calls below can run scripts (reflected channels and
+     * transforms) that close the channel or pop chanPtr off its stack: hold
+     * both, so that we can tell (CHANNEL_CLOSE_DONE).
+     */
+
     TclChannelPreserve((Tcl_Channel)chanPtr);
+    Tcl_Preserve(statePtr);
     while (statePtr->outQueueHead) {
 	bufPtr = statePtr->outQueueHead;
+
+	/*
+	 * A script popped chanPtr while the channel stays open: what is left
+	 * in the queue belongs to the new top of the stack. [Bug 2921116]
+	 */
+
+	if (chanPtr->typePtr == NULL) {
+	    break;
+	}
 
 	/*
 	 * Produce the output on the channel.
@@ -2972,6 +3013,18 @@ FlushChannel(
 	PreserveChannelBuffer(bufPtr);
 	written = (int)ChanWrite(chanPtr, RemovePoint(bufPtr), BytesLeft(bufPtr),
 		&errorCode);
+
+	/*
+	 * A script run by the driver closed the channel. That close has
+	 * flushed it already: stop.
+	 */
+
+	if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+	    ReleaseChannelBuffer(bufPtr);
+	    Tcl_SetErrno(EINVAL);
+	    errorCode = EINVAL;
+	    goto done;
+	}
 
 	/*
 	 * If the write failed completely attempt to start the asynchronous
@@ -3109,6 +3162,20 @@ FlushChannel(
     }	/* Closes "while". */
 
     /*
+     * A script run by ChanWrite or UpdateInterest above closed the channel,
+     * or popped chanPtr off its stack.
+     */
+
+    if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+	Tcl_SetErrno(EINVAL);
+	errorCode = EINVAL;
+	goto done;
+    }
+    if (chanPtr->typePtr == NULL) {
+	goto done;
+    }
+
+    /*
      * If we wrote some data while flushing in the background, we are done.
      * We can't finish the background flush until we run out of data and the
      * channel becomes writable again. This ensures that all of the pending
@@ -3121,6 +3188,14 @@ FlushChannel(
 	} else if (statePtr->outQueueHead == NULL) {
 	    ResetFlag(statePtr, BG_FLUSH_SCHEDULED);
 	    ChanWatch(chanPtr, statePtr->interestMask);
+	    if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+		Tcl_SetErrno(EINVAL);
+		errorCode = EINVAL;
+		goto done;
+	    }
+	    if (chanPtr->typePtr == NULL) {
+		goto done;
+	    }
 	} else {
 	    /*
 	     * When we are calledFromAsyncFlush, that means a writable
@@ -3172,6 +3247,7 @@ FlushChannel(
     }
 
   done:
+    Tcl_Release(statePtr);
     TclChannelRelease((Tcl_Channel)chanPtr);
     return errorCode;
 }
@@ -3368,6 +3444,12 @@ CloseChannel(
 
     ChannelFree(chanPtr);
 
+    /*
+     * Code that holds the state (Tcl_Preserve) sees that the channel is
+     * gone.
+     */
+
+    SetFlag(statePtr, CHANNEL_CLOSE_DONE);
     Tcl_EventuallyFree(statePtr, FreeChannelState);
 
     return errorCode;

@@ -1405,6 +1405,28 @@ test iocmd-24.15 {chan write, EAGAIN means that writing is not allowed at this t
     rename foo {}
     unset res
 } -result {{write rc* ABC} {watch rc* write} {}}
+test iocmd-24.16 {chan write, the write handler closes the channel during flush} -setup {
+    set ::closed 0
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $chan
+		}
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    set c [chan create {w} foo]
+} -body {
+    puts -nonewline $c ABC
+    list [catch {flush $c} msg] $msg [expr {$c in [chan names]}]
+} -cleanup {
+    rename foo {}
+    unset -nocomplain c msg ::closed
+} -match glob -result {1 {error flushing "rc*": invalid argument} 0}
 
 # --- === *** ###########################
 # method cgetall
