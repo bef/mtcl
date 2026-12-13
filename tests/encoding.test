@@ -1218,6 +1218,45 @@ test encoding-31.5 {interp create does not reset the system encoding} -setup {
     unset system
 } -result iso8859-2
 
+# A high surrogate followed by another high surrogate must not make the
+# tcl8 profile re-read the second one forever.
+test encoding-32.1 {Utf16ToUtfProc, tcl8, two high surrogates, LE} -body {
+    encoding convertfrom -profile tcl8 utf-16le \x00\xD8\x00\xD8
+} -result \uD800\uD800
+test encoding-32.2 {Utf16ToUtfProc, tcl8, two high surrogates, BE} -body {
+    encoding convertfrom -profile tcl8 utf-16be \xD8\x00\xD8\x00
+} -result \uD800\uD800
+test encoding-32.3 {Utf16ToUtfProc, tcl8, two high surrogates, UCS-2} -body {
+    list [encoding convertfrom -profile tcl8 ucs-2le \x00\xD8\x00\xD8] \
+	[encoding convertfrom -profile tcl8 ucs-2be \xD8\x00\xD8\x00]
+} -result [list \uD800\uD800 \uD800\uD800]
+test encoding-32.4 {Utf16ToUtfProc, tcl8, two high surrogates, then more} -body {
+    list [encoding convertfrom -profile tcl8 utf-16le \x00\xD8\x00\xD8\x41\x00] \
+	[encoding convertfrom -profile tcl8 utf-16le \x00\xD8\x00\xD8\x00\xDC] \
+	[encoding convertfrom -profile tcl8 utf-16le \x00\xD8\x00\xD8\x00\xD8]
+} -result [list \uD800\uD800A \uD800\U10000 \uD800\uD800\uD800]
+test encoding-32.5 {Utf16ToUtfProc, two high surrogates, other profiles} -body {
+    list [encoding convertfrom -profile replace utf-16le \x00\xD8\x00\xD8] \
+	[catch {encoding convertfrom -profile strict utf-16le \x00\xD8\x00\xD8}]
+} -result [list �� 1]
+test encoding-32.6 {Utf16ToUtfProc, tcl8, two high surrogates, channel} -setup {
+    set path [file join [temporaryDirectory] utf16hh]
+    set f [open $path wb]
+    puts -nonewline $f [string repeat \x00\xD8 3000]
+    close $f
+    set f [open $path r]
+    fconfigure $f -encoding utf-16le -profile tcl8 -translation lf
+} -body {
+    set a [read $f 10]
+    set b [read $f]
+    list [expr {$a eq [string repeat \uD800 10]}] \
+	[expr {$b eq [string repeat \uD800 2990]}]
+} -cleanup {
+    close $f
+    file delete $path
+    unset -nocomplain path f a b
+} -result {1 1}
+
 test encoding-bug-6a3e2cb0f0-1 {Bug [6a3e2cb0f0] - invalid bytes in escape encodings} -body {
     encoding convertfrom -profile tcl8 iso2022-jp x\x1B\x7Aaby
 } -result x\uFFFDy

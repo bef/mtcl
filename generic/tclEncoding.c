@@ -3918,8 +3918,13 @@ Utf16ToUtfProc(
 		     */
 		    dst += Tcl_UniCharToUtf(-1, dst);
 		}
-		/* Loop around again so destination space and other checks are done */
-		prev = 0; /* Reset high surrogate tracker */
+		/*
+		 * Loop around again so destination space and other checks are
+		 * done. Reset the high surrogate tracker, which the next pass
+		 * reads from ch: otherwise a second high surrogate would be
+		 * taken as following itself, again and again.
+		 */
+		ch = 0;
 		src -= 2;
 	    }
 	} else {
