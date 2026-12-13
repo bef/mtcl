@@ -1525,6 +1525,35 @@ test iocmd-24.16 {chan write, the write handler closes the channel during flush}
     rename foo {}
     unset -nocomplain c msg ::closed
 } -match glob -result {1 {error flushing "rc*": invalid argument} 0}
+test iocmd-24.17 {chan write, the write handler flushes its own channel} -setup {
+    set ::calls {}
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		set data [lindex $args 0]
+		lappend ::calls $data
+		switch [llength $::calls] {
+		    1 {
+			catch {flush $chan}
+			return [string length $data]
+		    }
+		    2 {return 4}
+		    3 {error EAGAIN}
+		}
+		return [string length $data]
+	    }
+	}
+    }
+    set c [chan create {w} foo]
+} -body {
+    puts -nonewline $c 0123456789
+    list [catch {flush $c} msg] $msg $::calls
+} -cleanup {
+    catch {close $c}
+    rename foo {}
+    unset -nocomplain c msg ::calls
+} -result {0 {} {0123456789 0123456789 456789 456789}}
 
 # --- === *** ###########################
 # method cgetall

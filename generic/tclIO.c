@@ -2917,6 +2917,9 @@ FlushChannel(
 				 * driver. */
 
     int bufExists;
+    Tcl_Size removedBefore;	/* nextRemoved of the buffer before the
+				 * driver call. */
+
     /*
      * Prevent writing on a dead channel -- a channel that has been closed but
      * not yet deallocated. This can occur if the exit handler for the channel
@@ -3002,6 +3005,7 @@ FlushChannel(
 	 */
 
 	PreserveChannelBuffer(bufPtr);
+	removedBefore = bufPtr->nextRemoved;
 	written = (int)ChanWrite(chanPtr, RemovePoint(bufPtr), BytesLeft(bufPtr),
 		&errorCode);
 
@@ -3125,7 +3129,16 @@ FlushChannel(
 	    wroteSome = 1;
 	}
 
-	bufExists = bufPtr->refCount > 1;
+	/*
+	 * The driver can run a script (a reflected channel's write handler)
+	 * that flushed this channel itself, and so already wrote, consumed or
+	 * recycled this buffer. Credit the bytes only to a buffer that is
+	 * still at the head of the queue as we left it.
+	 */
+
+	bufExists = bufPtr->refCount > 1
+		&& bufPtr == statePtr->outQueueHead
+		&& bufPtr->nextRemoved == removedBefore;
 	ReleaseChannelBuffer(bufPtr);
 	if (bufExists) {
 	    /* There is still a reference to this buffer other than the one
