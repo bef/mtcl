@@ -3484,7 +3484,11 @@ Tcl_LsearchObjCmd(
 	if (result != TCL_OK) {
 	    goto done;
 	}
-	if (start == TCL_INDEX_NONE) {
+	if (start < 0) {
+	    /*
+	     * Below -1 when "end-n" is applied to an empty list.
+	     */
+
 	    start = TCL_INDEX_START;
 	}
 

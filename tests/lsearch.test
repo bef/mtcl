@@ -698,6 +698,30 @@ test lsearch-28.10 {lsearch -sorted with -stride} -body {
     lsearch -sorted -stride 4294967296 -index 1 -subindices -inline {3 5 8 7 2 9} 9
 } -returnCodes 1 -result {list size must be a multiple of the stride length}
 
+# On an empty list "end-N" is below -1; such a start index must not be used
+# as an element offset.
+test lsearch-29.1 {lsearch -start end-N on an empty list} -body {
+    set l {a}
+    lpop l
+    set res {}
+    foreach opts {
+	{} -all -inline {-all -inline} -exact -glob {-exact -inline}
+	-sorted {-sorted -inline} {-sorted -all} -bisect {-bisect -inline}
+	{-stride 2} {-stride 2 -inline} {-sorted -stride 2}
+    } {
+	lappend res [lsearch {*}$opts -start end-5 $l x] \
+	    [lsearch {*}$opts -start end-5 {} x]
+    }
+    set res
+} -cleanup {
+    unset -nocomplain l res opts
+} -result {-1 -1 {} {} {} {} {} {} -1 -1 -1 -1 {} {} -1 -1 {} {} {} {} -1 -1 {} {} -1 -1 {} {} -1 -1}
+test lsearch-29.2 {lsearch -start end-N on an empty list, compiled} -body {
+    apply {{l i} {
+	list [lsearch -start $i $l x] [lsearch -inline -start $i $l x] \
+	    [lsearch -sorted -start $i $l x]
+    }} [lrange {a} 1 end] end-5
+} -result {-1 {} -1}
 
 # cleanup
 catch {unset res}
