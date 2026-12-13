@@ -1302,9 +1302,10 @@ TclCompileDictReplaceCmd(
     /* TODO: Consider support for compiling expanded args. */
 
     /*
-     * Don't compile [dict replace $dict]; it's an edge case.
+     * Don't compile [dict replace $dict]; it's an edge case. A key without
+     * a value is left to the command, which reports it.
      */
-    if (numWords <= 3 || OutOfUintRange(numWords) || (numWords % 1)) {
+    if (numWords <= 3 || OutOfUintRange(numWords) || (numWords & 1)) {
 	return TCL_ERROR;
     }
 

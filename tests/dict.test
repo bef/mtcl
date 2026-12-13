@@ -215,6 +215,12 @@ test dict-4.18 {dict replace command: canonicality forcing doesn't leak} {
     set example { a b  c d }
     list $example [dict replace $example]
 } {{ a b  c d } {a b c d}}
+test dict-4.19 {dict replace command: missing value, compiled} -body {
+    apply {{} {dict replace {} k v k2}}
+} -returnCodes error -result {wrong # args: should be "dict replace dictionary ?key value ...?"}
+test dict-4.20 {dict replace command: missing value, compiled} -body {
+    apply {{} {dict replace d a b c d e f g}}
+} -returnCodes error -result {wrong # args: should be "dict replace dictionary ?key value ...?"}
 
 test dict-5.1 {dict remove command} {dict remove {a b c d} a} {c d}
 test dict-5.2 {dict remove command} {dict remove {a b c d} c} {a b}
