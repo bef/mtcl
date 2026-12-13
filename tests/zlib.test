@@ -1256,6 +1256,27 @@ test zlib-17.3 {chan pop of a zlib transform from the write handler during -flus
     unset -nocomplain ::zerr ::popped chan msg
 } -result {1 {problem flushing channel: transform removed} {}}
 
+test zlib-18.1 {zlib adler32 without data} -constraints zlib -body {
+    zlib adler32
+} -returnCodes error -result {wrong # args: should be "zlib adler32 data ?startValue?"}
+test zlib-18.2 {zlib crc32 without data} -constraints zlib -body {
+    zlib crc32
+} -returnCodes error -result {wrong # args: should be "zlib crc32 data ?startValue?"}
+# One value used for two arguments: the data bytes must not be taken before
+# the other argument converts the value.
+test zlib-18.3 {zlib adler32: same value as data and startValue} -constraints zlib -body {
+    set x "7[string repeat { } 63]"
+    expr {[zlib adler32 $x $x] == [zlib adler32 "7[string repeat { } 63]" 7]}
+} -cleanup {
+    unset -nocomplain x
+} -result 1
+test zlib-18.4 {zlib crc32: same value as data and startValue} -constraints zlib -body {
+    set x "7[string repeat { } 63]"
+    expr {[zlib crc32 $x $x] == [zlib crc32 "7[string repeat { } 63]" 7]}
+} -cleanup {
+    unset -nocomplain x
+} -result 1
+
 ::tcltest::cleanupTests
 return
 

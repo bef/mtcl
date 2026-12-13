@@ -2112,17 +2112,23 @@ ZlibAdler32Cmd(
     const unsigned char *data;
     unsigned int start;
 
-    if (objc < 1 || objc > 3) {
+    if (objc < 2 || objc > 3) {
 	Tcl_WrongNumArgs(interp, 1, objv, "data ?startValue?");
+	return TCL_ERROR;
+    }
+
+    /*
+     * Parse the start value before taking the data bytes: it may be the
+     * same value, and its conversion would free them.
+     */
+
+    if (objc < 3) {
+	start = Tcl_ZlibAdler32(0, NULL, 0);
+    } else if (Tcl_GetIntFromObj(interp, objv[2], (int *) &start) != TCL_OK) {
 	return TCL_ERROR;
     }
     data = Tcl_GetBytesFromObj(interp, objv[1], &dlen);
     if (data == NULL) {
-	return TCL_ERROR;
-    }
-    if (objc < 3) {
-	start = Tcl_ZlibAdler32(0, NULL, 0);
-    } else if (Tcl_GetIntFromObj(interp, objv[2], (int *) &start) != TCL_OK) {
 	return TCL_ERROR;
     }
     Tcl_SetObjResult(interp, Tcl_NewWideIntObj(
@@ -2150,17 +2156,23 @@ ZlibCRC32Cmd(
     const unsigned char *data;
     unsigned int start;
 
-    if (objc < 1 || objc > 3) {
+    if (objc < 2 || objc > 3) {
 	Tcl_WrongNumArgs(interp, 1, objv, "data ?startValue?");
+	return TCL_ERROR;
+    }
+
+    /*
+     * Parse the start value before taking the data bytes: it may be the
+     * same value, and its conversion would free them.
+     */
+
+    if (objc < 3) {
+	start = Tcl_ZlibCRC32(0, NULL, 0);
+    } else if (Tcl_GetIntFromObj(interp, objv[2], (int *) &start) != TCL_OK) {
 	return TCL_ERROR;
     }
     data = Tcl_GetBytesFromObj(interp, objv[1], &dlen);
     if (data == NULL) {
-	return TCL_ERROR;
-    }
-    if (objc < 3) {
-	start = Tcl_ZlibCRC32(0, NULL, 0);
-    } else if (Tcl_GetIntFromObj(interp, objv[2], (int *) &start) != TCL_OK) {
 	return TCL_ERROR;
     }
     Tcl_SetObjResult(interp, Tcl_NewWideIntObj(
