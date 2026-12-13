@@ -2356,11 +2356,14 @@ Tcl_PkgInitStubsCheck(
  *
  *	Registers the [package ifneeded] entries of the core modules that
  *	modular-tcl's tools/install.sh installed for this build: sources
- *	[info library]/core-<build ID>/pkgIndex.tcl, if it exists, with dir
- *	set to its directory. Its entries replace the ones that the [package
- *	unknown] handler registered for the same versions, such as those of a
- *	module built for another core found on the package path. Does nothing
- *	in a safe interpreter.
+ *	core-<build ID>/pkgIndex.tcl of [info library] or, if that has none,
+ *	of the configured install directory of the script library (the
+ *	modules belong to the binary, while TCL_LIBRARY may point at another
+ *	script library, such as the source tree's in TEA's make test), with
+ *	dir set to its directory. Its entries replace the ones that the
+ *	[package unknown] handler registered for the same versions, such as
+ *	those of a module built for another core found on the package path.
+ *	Does nothing in a safe interpreter.
  *
  * Results:
  *	None; errors are ignored.
@@ -2386,10 +2389,13 @@ TclRegisterCoreModules(
     if (id == NULL) {
 	return;
     }
-    scriptObj = Tcl_ObjPrintf("::apply {dir {"
+    scriptObj = Tcl_ObjPrintf("::apply {{lib install id} {"
+	    "foreach dir [::list [::file join $lib core-$id]"
+	    " [::file join $install core-$id]] {"
 	    "if {[::file isfile [::file join $dir pkgIndex.tcl]]} {"
-	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]"
-	    "}}} [::file join [::info library] core-%s]", id);
+	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]; return"
+	    "}}}} [::info library] [::tcl::pkgconfig get scriptdir,install] %s",
+	    id);
     Tcl_IncrRefCount(scriptObj);
     state = Tcl_SaveInterpState(interp, TCL_OK);
     (void) Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
