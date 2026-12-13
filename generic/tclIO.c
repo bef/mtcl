@@ -1784,6 +1784,7 @@ Tcl_CreateChannel(
     chanPtr->inQueueHead	= NULL;
     chanPtr->inQueueTail	= NULL;
     chanPtr->refCount		= 0;
+    chanPtr->holdsState		= 0;
 
     /*
      * TIP #219, Tcl Channel Reflection API
@@ -2070,6 +2071,7 @@ Tcl_StackChannel(
     chanPtr->inQueueHead	= NULL;
     chanPtr->inQueueTail	= NULL;
     chanPtr->refCount		= 0;
+    chanPtr->holdsState		= 0;
 
     /*
      * Place new block at the head of a possibly existing list of previously
@@ -2128,9 +2130,18 @@ TclChannelRelease(
     Tcl_MutexUnlock(&channelRefMutex);
     if (doFree) {
 	ChannelState *statePtr = chanPtr->state;
+	int holdsState = chanPtr->holdsState;
+
+	/*
+	 * A driver can clear typePtr in its close (reflected channels do), and
+	 * TclFinalizeIOSubsystem closes a channel that an interp still holds
+	 * without ChannelFree: only a hold that ChannelFree took is released.
+	 */
 
 	Tcl_Free(chanPtr);
-	Tcl_Release(statePtr);		/* Held by ChannelFree. */
+	if (holdsState) {
+	    Tcl_Release(statePtr);	/* Held by ChannelFree. */
+	}
     }
 }
 
@@ -2143,19 +2154,19 @@ ChannelFree(
     Tcl_MutexLock(&channelRefMutex);
     doFree = (chanPtr->refCount == 0);
     if (!doFree) {
-	chanPtr->typePtr = NULL;
-    }
-    Tcl_MutexUnlock(&channelRefMutex);
-    if (doFree) {
-	Tcl_Free(chanPtr);
-    } else {
 	/*
 	 * Code that holds the channel (TclChannelPreserve) can still look at
 	 * its state, also after the channel has been closed: keep the state
 	 * until the channel goes (TclChannelRelease).
 	 */
 
+	chanPtr->typePtr = NULL;
+	chanPtr->holdsState = 1;
 	Tcl_Preserve(chanPtr->state);
+    }
+    Tcl_MutexUnlock(&channelRefMutex);
+    if (doFree) {
+	Tcl_Free(chanPtr);
     }
 }
 

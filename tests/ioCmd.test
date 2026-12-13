@@ -1058,6 +1058,25 @@ foreach {n mode fail result} {
     } -result $result
 }
 
+# A handler without the optional methods gives the channel its own copy of
+# the channel type, which the close clears. At exit the channel is closed
+# while the interp still holds it, without ChannelFree.
+test iocmd-21.32 {exit with a reflected channel still open} -constraints {
+    stdio
+} -body {
+    list [catch {exec [interpreter] << {
+	proc foo {method chan args} {
+	    switch -- $method initialize {
+		return {initialize finalize watch read}
+	    }
+	}
+	set ch [chan create read foo]
+	puts ok
+    } 2>@1} msg] $msg
+} -cleanup {
+    unset -nocomplain msg
+} -result {0 ok}
+
 # --- --- --- --------- --------- ---------
 # Helper commands to record the arguments to handler methods.
 
