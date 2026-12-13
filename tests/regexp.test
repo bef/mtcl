@@ -1211,6 +1211,14 @@ test regexp-27.12 {regsub -command representation smash} {
     set s {list (.+)}
     regsub -command $s {list list} $s
 } {(.+) {list list} list}
+test regexp-27.13 {regsub -command error cases: prefix without an element array} -body {
+    # A series longer than the longest list has a length but can't give its
+    # elements. On 64 bits 2^61+1 is more than that, on 32 bits 0x7fffffff.
+    set n [expr {$::tcl_platform(pointerSize) == 8 ? 2305843009213693953 : 0x7fffffff}]
+    regsub -command . abc [lseq $n]
+} -cleanup {
+    unset -nocomplain n
+} -returnCodes error -result {max length of a Tcl list exceeded}
 
 test regexp-28.1 {bug cb03e57a7b} -returnCodes error -body {
 	regexp {} $nosuchvar

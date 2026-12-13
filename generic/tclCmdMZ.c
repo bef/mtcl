@@ -886,7 +886,11 @@ Tcl_RegsubObjCmd(
 	    Tcl_Obj **args = NULL, **parts;
 	    Tcl_Size numArgs;
 
-	    TclListObjGetElements(interp, subPtr, &numParts, &parts);
+	    if (TclListObjGetElements(interp, subPtr, &numParts, &parts)
+		    != TCL_OK) {
+		result = TCL_ERROR;
+		goto done;
+	    }
 	    numArgs = numParts + info.nsubs + 1;
 	    args = (Tcl_Obj **)Tcl_Alloc(sizeof(Tcl_Obj *) * numArgs);
 	    memcpy(args, parts, sizeof(Tcl_Obj *) * numParts);
