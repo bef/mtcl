@@ -2345,5 +2345,64 @@ test iortrans-15.3 {the parent's write handler pops the transform during puts} -
     unset -nocomplain ::err ::popped chan msg
 } -match glob -result {1 {error writing "*": invalid argument} {}}
 
+# A handler that calls another method of its own transform (here: read runs
+# write through puts and flush) must not change the words of its own call.
+# Bug [0ef291c1c2]
+
+proc iortransReenterSetup {readbody} {
+    set ::nested 0
+    proc rwchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return a}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc reenter {cmd handle args} [string map [list @READ@ $readbody] {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    write {return [lindex $args 0]}
+	    read {
+		if {!$::nested} {
+		    set ::nested 1
+		    puts -nonewline $::chan y
+		    flush $::chan
+		    @READ@
+		}
+		return [lindex $args 0]
+	    }
+	}
+    }]
+    set ::chan [chan create {read write} rwchan]
+    chan push $::chan reenter
+}
+proc iortransReenterCleanup {} {
+    catch {close $::chan}
+    rename rwchan {}
+    rename reenter {}
+    unset -nocomplain ::chan ::nested ::words
+}
+
+test iortrans-16.1 {a read handler re-enters its transform and returns a bad code} -setup {
+    iortransReenterSetup {return -code break}
+} -body {
+    list [catch {read $::chan 1} msg] $msg \
+	[string match {*"reenter read rt* a"*} $::errorInfo]
+} -cleanup {
+    iortransReenterCleanup
+} -match glob -result {1 {chan handler returned bad code: 3} 1}
+
+test iortrans-16.2 {a read handler re-enters its transform and reads its own words} -setup {
+    iortransReenterSetup {set ::words [info level 0]}
+} -body {
+    read $::chan 1
+    lreplace $::words 2 2 HANDLE
+} -cleanup {
+    iortransReenterCleanup
+} -result {reenter read HANDLE a}
+
+rename iortransReenterSetup {}
+rename iortransReenterCleanup {}
+
 cleanupTests
 return

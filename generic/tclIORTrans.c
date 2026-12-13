@@ -1941,6 +1941,8 @@ InvokeTclMethod(
     Tcl_InterpState sr;		/* State of handler interp */
     int result;			/* Result code of method invocation */
     Tcl_Obj *resObj = NULL;	/* Result of method invocation. */
+    Tcl_Obj **argv;		/* Words of this call of the handler. */
+    Tcl_Size i;
 
     if (rtPtr->dead) {
 	/*
@@ -1964,30 +1966,36 @@ InvokeTclMethod(
      */
 
     /*
-     * Insert method into the preallocated area, after the command prefix,
-     * before the channel id.
+     * Build the words of this call in an array of its own: the handler can
+     * call another method of this transform (by writing to or flushing its
+     * channel), and that call must not change the words of this one.
+     * [Bug 0ef291c1c2] Each word is held, as the words of the prefix in
+     * rtPtr->argv are released when the interpreter is deleted, possibly
+     * from the handler. The method goes after the command prefix, before
+     * the transform's handle.
      */
 
+    argv = (Tcl_Obj **)Tcl_Alloc(sizeof(Tcl_Obj *) * (rtPtr->argc + 2));
+    memcpy(argv, rtPtr->argv, sizeof(Tcl_Obj *) * rtPtr->argc);
     methObj = Tcl_NewStringObj(method, -1);
-    Tcl_IncrRefCount(methObj);
-    rtPtr->argv[rtPtr->argc - 2] = methObj;
+    argv[rtPtr->argc - 2] = methObj;
 
     /*
      * Append the additional argument containing method specific details
      * behind the channel id. If specified.
-     *
-     * Because of the contract there is no need to increment the refcounts.
-     * The objects will survive the Tcl_EvalObjv without change.
      */
 
     cmdc = rtPtr->argc;
     if (argOneObj) {
-	rtPtr->argv[cmdc] = argOneObj;
+	argv[cmdc] = argOneObj;
 	cmdc++;
 	if (argTwoObj) {
-	    rtPtr->argv[cmdc] = argTwoObj;
+	    argv[cmdc] = argTwoObj;
 	    cmdc++;
 	}
+    }
+    for (i = 0; i < cmdc; i++) {
+	Tcl_IncrRefCount(argv[i]);
     }
 
     /*
@@ -1998,7 +2006,7 @@ InvokeTclMethod(
     sr = Tcl_SaveInterpState(rtPtr->interp, 0 /* Dummy */);
     Tcl_Preserve(rtPtr);
     Tcl_Preserve(rtPtr->interp);
-    result = Tcl_EvalObjv(rtPtr->interp, cmdc, rtPtr->argv, TCL_EVAL_GLOBAL);
+    result = Tcl_EvalObjv(rtPtr->interp, cmdc, argv, TCL_EVAL_GLOBAL);
 
     /*
      * We do not try to extract the result information if the caller has no
@@ -2023,7 +2031,7 @@ InvokeTclMethod(
 	     * if we only added support for a TCL_FORBID_EXCEPTIONS flag.
 	     */
 	    if (result != TCL_ERROR) {
-		Tcl_Obj *cmd = Tcl_NewListObj(cmdc, rtPtr->argv);
+		Tcl_Obj *cmd = Tcl_NewListObj(cmdc, argv);
 		Tcl_Size cmdLen;
 		const char *cmdString = TclGetStringFromObj(cmd, &cmdLen);
 
@@ -2046,14 +2054,13 @@ InvokeTclMethod(
     Tcl_Release(rtPtr);
 
     /*
-     * Cleanup of the dynamic parts of the command.
-     *
-     * The detail objects survived the Tcl_EvalObjv without change because of
-     * the contract. Therefore there is no need to decrement the refcounts. Only
-     * the internal method object has to be disposed of.
+     * Release the words of this call, the method object with them.
      */
 
-    Tcl_DecrRefCount(methObj);
+    for (i = 0; i < cmdc; i++) {
+	Tcl_DecrRefCount(argv[i]);
+    }
+    Tcl_Free(argv);
 
     /*
      * The resObj has a ref count of 1 at this location. This means that the
