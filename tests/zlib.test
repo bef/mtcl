@@ -1293,6 +1293,30 @@ test zlib-18.6 {zlib gzip: same value as data, -level and -header} -constraints 
     unset -nocomplain x y h
 } -result {1 1 hello}
 
+test zlib-19.1 {decompress transform: pending input after failed reads, then pop} -constraints zlib -setup {
+    proc src {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    read {
+		set n [lindex $args 0]
+		return [binary format a2a[expr {$n - 2}] "" [string repeat x $n]]
+	    }
+	}
+    }
+    set c [chan create read src]
+    zlib push decompress $c
+} -body {
+    set r {}
+    lappend r [catch {read $c 10}] [catch {read $c 10}]
+    chan pop $c
+    set rest [read $c 8192]
+    lappend r [expr {[string length $rest] <= 8192}]
+} -cleanup {
+    close $c
+    rename src {}
+    unset -nocomplain c r rest
+} -result {1 1 1}
+
 ::tcltest::cleanupTests
 return
 
