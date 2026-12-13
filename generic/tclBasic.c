@@ -5478,9 +5478,17 @@ TclEvalEx(
 
 		    code = TclListObjLength(interp, objv[objectsUsed],
 			    &numElements);
+		    if ((code == TCL_OK)
+			    && (numElements > LIST_MAX - objectsNeeded)) {
+			/*
+			 * The words wouldn't fit into one argument array.
+			 */
+
+			code = TclListLimitExceededError(interp);
+		    }
 		    if (code == TCL_ERROR) {
 			/*
-			 * Attempt to expand a non-list.
+			 * Attempt to expand a non-list, or too many words.
 			 */
 
 			Tcl_AppendObjToErrorInfo(interp, Tcl_ObjPrintf(
@@ -5527,8 +5535,26 @@ TclEvalEx(
 			Tcl_Size numElements;
 			Tcl_Obj **elements, *temp = copy[wordIdx];
 
-			TclListObjGetElements(NULL, temp, &numElements,
-				&elements);
+			if (TclListObjGetElements(interp, temp, &numElements,
+				&elements) != TCL_OK) {
+			    /*
+			     * Release the words not moved yet; the error
+			     * cleanup releases the ones already moved.
+			     */
+
+			    do {
+				Tcl_DecrRefCount(copy[wordIdx]);
+			    } while (wordIdx--);
+			    objv += objIdx + 1;
+			    if (copy != stackObjArray) {
+				Tcl_Free(copy);
+			    }
+			    if (lcopy != linesStack) {
+				Tcl_Free(lcopy);
+			    }
+			    code = TCL_ERROR;
+			    goto error;
+			}
 			objectsUsed += numElements;
 			while (numElements--) {
 			    lines[objIdx] = -1;

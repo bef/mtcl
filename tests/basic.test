@@ -27,6 +27,7 @@ testConstraint testevalex [llength [info commands testevalex]]
 testConstraint testcmdtoken [llength [info commands testcmdtoken]]
 testConstraint testcreatecommand [llength [info commands testcreatecommand]]
 testConstraint exec [llength [info commands exec]]
+testConstraint has64BitLengths [expr {$tcl_platform(pointerSize) == 8}]
 
 catch {namespace delete test_ns_basic}
 catch {interp delete test_interp}
@@ -990,6 +991,24 @@ test basic-48.25.$noComp {Bug cc191552c: expansion: empty non-canonical list} -c
 
 
 } ;# End of noComp loop
+
+# The script of a variable trace goes through Tcl_EvalEx without being
+# compiled. The expanded words add up to more than the maximum list length,
+# so the argument array can't be allocated; the lists stay abstract.
+test basic-48.26 {Tcl_EvalEx: expansion beyond the maximum list length} -constraints {
+    has64BitLengths
+} -setup {
+    unset -nocomplain ::v ::a ::b ::e
+    set ::a [lrepeat [expr {2**59}] x]
+    set ::b [lrepeat [expr {2**59 - 8}] x]
+    set ::e [lrepeat 24 y]
+    trace add variable ::v write {list {*}$::a {*}$::a {*}$::a {*}$::a\
+	    {*}$::a {*}$::a {*}$::a {*}$::b {*}$::e}
+} -body {
+    set ::v 1
+} -cleanup {
+    unset -nocomplain ::v ::a ::b ::e
+} -returnCodes error -match glob -result {can't set "::v": max length (*) of a Tcl list exceeded}
 
 test basic-49.1 {Tcl_EvalEx: verify TCL_EVAL_GLOBAL operation} testevalex {
     set ::x global
