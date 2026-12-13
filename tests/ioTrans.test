@@ -2345,5 +2345,391 @@ test iortrans-15.3 {the parent's write handler pops the transform during puts} -
     unset -nocomplain ::err ::popped chan msg
 } -match glob -result {1 {error writing "*": invalid argument} {}}
 
+# A handler that calls another method of its own transform (here: read runs
+# write through puts and flush) must not change the words of its own call.
+# Bug [0ef291c1c2]
+
+proc iortransReenterSetup {readbody} {
+    set ::nested 0
+    proc rwchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return a}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc reenter {cmd handle args} [string map [list @READ@ $readbody] {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    write {return [lindex $args 0]}
+	    read {
+		if {!$::nested} {
+		    set ::nested 1
+		    puts -nonewline $::chan y
+		    flush $::chan
+		    @READ@
+		}
+		return [lindex $args 0]
+	    }
+	}
+    }]
+    set ::chan [chan create {read write} rwchan]
+    chan push $::chan reenter
+}
+proc iortransReenterCleanup {} {
+    catch {close $::chan}
+    rename rwchan {}
+    rename reenter {}
+    unset -nocomplain ::chan ::nested ::words
+}
+
+test iortrans-16.1 {a read handler re-enters its transform and returns a bad code} -setup {
+    iortransReenterSetup {return -code break}
+} -body {
+    list [catch {read $::chan 1} msg] $msg \
+	[string match {*"reenter read rt* a"*} $::errorInfo]
+} -cleanup {
+    iortransReenterCleanup
+} -match glob -result {1 {chan handler returned bad code: 3} 1}
+
+test iortrans-16.2 {a read handler re-enters its transform and reads its own words} -setup {
+    iortransReenterSetup {set ::words [info level 0]}
+} -body {
+    read $::chan 1
+    lreplace $::words 2 2 HANDLE
+} -cleanup {
+    iortransReenterCleanup
+} -result {reenter read HANDLE a}
+
+rename iortransReenterSetup {}
+rename iortransReenterCleanup {}
+
+test iortrans-16.3 {a flush handler pops its own transform and fails} -setup {
+    set ::popped 0
+    proc seekchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	    seek {return 0}
+	}
+    }
+    proc popself {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize write flush}}
+	    write {return [lindex $args 0]}
+	    flush {
+		if {!$::popped} {
+		    set ::popped 1
+		    chan pop $::chan
+		    error "flush fails"
+		}
+		return {}
+	    }
+	}
+    }
+    set ::chan [chan create {read write} seekchan]
+    chan push $::chan popself
+} -body {
+    list [catch {seek $::chan 0} msg] $msg $::popped
+} -cleanup {
+    catch {close $::chan}
+    rename seekchan {}
+    rename popself {}
+    unset -nocomplain ::chan ::popped msg
+} -match glob -result {1 {error during seek on "*": invalid argument} 1}
+
+test iortrans-16.4 {a flush handler pops its own transform during seek on a nonblocking channel} -setup {
+    set ::popped 0
+    proc seekchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek blocking}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	    seek {return 0}
+	}
+    }
+    proc popself {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize write flush}}
+	    write {return [lindex $args 0]}
+	    flush {
+		if {!$::popped} {
+		    set ::popped 1
+		    chan pop $::chan
+		}
+		return {}
+	    }
+	}
+    }
+    set ::chan [chan create {read write} seekchan]
+    chan push $::chan popself
+    fconfigure $::chan -blocking 0
+} -body {
+    list [catch {seek $::chan 0} msg] $msg $::popped [fconfigure $::chan -blocking]
+} -cleanup {
+    catch {close $::chan}
+    rename seekchan {}
+    rename popself {}
+    unset -nocomplain ::chan ::popped msg
+} -result {0 {} 1 0}
+
+test iortrans-16.5 {a clear handler closes the channel during seek} -setup {
+    set ::closed 0
+    proc seekchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	    seek {return 0}
+	}
+    }
+    proc closer {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write clear}}
+	    read - write {return [lindex $args 0]}
+	    clear {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $::chan
+		}
+	    }
+	}
+    }
+    set ::chan [chan create {read write} seekchan]
+    chan push $::chan closer
+} -body {
+    list [catch {seek $::chan 0} msg] $msg $::closed \
+	[expr {$::chan in [chan names]}]
+} -cleanup {
+    rename seekchan {}
+    rename closer {}
+    unset -nocomplain ::chan ::closed msg
+} -match glob -result {1 {error during seek on "*": invalid argument} 1 0}
+
+test iortrans-16.6 {the initialize handler closes the parent channel} -setup {
+    proc basechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc closer {cmd handle args} {
+	switch -- $cmd {
+	    initialize {
+		close $::chan
+		return {initialize finalize read write}
+	    }
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set ::chan [chan create {read write} basechan]
+} -body {
+    list [catch {chan push $::chan closer} msg] $msg \
+	[expr {$::chan in [chan names]}]
+} -cleanup {
+    rename basechan {}
+    rename closer {}
+    unset -nocomplain ::chan msg
+} -match glob -result {1 {chan handler "closer initialize" closed or changed channel "rc*"} 0}
+
+test iortrans-16.7 {the initialize handler pushes another transform} -setup {
+    proc basechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    proc pusher {cmd handle args} {
+	switch -- $cmd {
+	    initialize {
+		chan push $::chan identity
+		return {initialize finalize read write}
+	    }
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set ::chan [chan create {read write} basechan]
+} -body {
+    list [catch {chan push $::chan pusher} msg] $msg [chan pop $::chan] \
+	[catch {chan pop $::chan}]
+} -cleanup {
+    close $::chan
+    rename basechan {}
+    rename identity {}
+    rename pusher {}
+    unset -nocomplain ::chan msg
+} -match glob -result {1 {chan handler "pusher initialize" closed or changed channel "rc*"} {} 0}
+
+# A write handler that runs while chan push or chan pop flushes the input
+# channel of a background copy closes the copy's output channel.
+
+foreach {n op} {8 push 9 pop} {
+    test iortrans-16.$n "chan $op: the flush closes the output of a copy" -setup {
+	set ::armed 0
+	proc inchan {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		read {return -code error EAGAIN}
+		write {
+		    if {$::armed} {
+			set ::armed 0
+			close $::W
+			unset ::W
+		    }
+		    return [string length [lindex $args 0]]
+		}
+	    }
+	}
+	proc outchan {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch write}}
+		write {return [string length [lindex $args 0]]}
+	    }
+	}
+	proc identity {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read write}}
+		read - write {return [lindex $args 0]}
+	    }
+	}
+	set ::R [chan create {read write} inchan]
+	set ::W [chan create write outchan]
+	if {$op eq "pop"} {
+	    chan push $::R identity
+	}
+	chan copy $::R $::W -command {lappend ::done}
+	puts -nonewline $::R hello
+    } -body {
+	set ::armed 1
+	if {$op eq "push"} {
+	    chan push $::R identity
+	} else {
+	    chan pop $::R
+	}
+	close $::R
+	list [info exists ::W] $::armed
+    } -cleanup {
+	rename inchan {}
+	rename outchan {}
+	rename identity {}
+	unset -nocomplain ::R ::W ::armed ::done
+    } -result {0 0}
+}
+
+# The channel's own write handler closes it while chan push or chan pop
+# flushes it.
+
+foreach {n op} {10 push 11 pop} {
+    test iortrans-16.$n "chan $op: the flush closes the channel" -setup {
+	set ::armed 0
+	proc base {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		read {return {}}
+		write {
+		    if {$::armed} {
+			set ::armed 0
+			close $::c
+		    }
+		    return [string length [lindex $args 0]]
+		}
+	    }
+	}
+	proc identity {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read write}}
+		read - write {return [lindex $args 0]}
+	    }
+	}
+	set ::c [chan create {read write} base]
+	if {$op eq "pop"} {
+	    chan push $::c identity
+	}
+	puts -nonewline $::c hello
+    } -body {
+	set ::armed 1
+	if {$op eq "push"} {
+	    set code [catch {chan push $::c identity} msg]
+	} else {
+	    set code [catch {chan pop $::c} msg]
+	}
+	list $code $msg [expr {$::c in [chan names]}]
+    } -cleanup {
+	rename base {}
+	rename identity {}
+	unset -nocomplain ::c ::armed code msg
+    } -result [list [expr {$op eq "push"}] {channel was closed while it was flushed} 0]
+}
+
+test iortrans-16.12 {the limit? handler deletes the interp that owns the transform} -setup {
+    set ::g [interp create]
+    interp alias $::g kill {} interp delete $::g
+    set c [interp eval $::g {
+	proc base {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read}}
+		read {return abc}
+	    }
+	}
+	proc t {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read limit?}}
+		read {return [lindex $args 0]}
+		limit? {kill}
+	    }
+	}
+	set c [chan create read base]
+	chan push $c t
+	set c
+    }]
+    interp transfer $::g $c {}
+} -body {
+    list [catch {read $c 1} msg] $msg [interp exists $::g]
+} -cleanup {
+    catch {close $c}
+    unset -nocomplain ::g c msg
+} -match glob -result {1 {*Owner lost*} 0}
+
+test iortrans-16.13 {the base channel's watch handler closes the channel} -setup {
+    set ::armed 0
+    proc base {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {$::armed && "read" in [lindex $args 0]} {
+		    set ::armed 0
+		    close $::c
+		}
+	    }
+	    read {return {}}
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read}}
+	    read {return [lindex $args 0]}
+	}
+    }
+    set ::c [chan create read base]
+    chan push $::c identity
+} -body {
+    set ::armed 1
+    list [catch {chan event $::c readable {set ::x 1}} msg] \
+	[expr {$::c in [chan names]}]
+} -cleanup {
+    rename base {}
+    rename identity {}
+    unset -nocomplain ::c ::armed msg
+} -result {0 0}
+
 cleanupTests
 return

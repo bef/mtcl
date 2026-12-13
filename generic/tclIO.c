@@ -220,6 +220,8 @@ static Tcl_HashTable *	GetChannelTable(Tcl_Interp *interp);
 static int		GetInput(Channel *chanPtr);
 static void		PeekAhead(Channel *chanPtr, char **dstEndPtr,
 			    GetsState *gsPtr);
+static bool		BufferQueued(ChannelState *statePtr,
+			    ChannelBuffer *bufPtr);
 static Tcl_Size		ReadBytes(ChannelState *statePtr, Tcl_Obj *objPtr,
 			    Tcl_Size charsLeft);
 static Tcl_Size		ReadChars(ChannelState *statePtr, Tcl_Obj *objPtr,
@@ -230,6 +232,8 @@ static int		StackSetBlockMode(Channel *chanPtr, int mode);
 static int		SetBlockMode(Tcl_Interp *interp, Channel *chanPtr,
 			    int mode);
 static void		StopCopy(CopyState *csPtr);
+static int		StackChangeFlush(ChannelState *statePtr,
+			    int *closedPtr);
 static void		CopyDecrRefCount(CopyState *csPtr);
 static void		TranslateInputEOL(ChannelState *statePtr, char *dst,
 			    const char *src, Tcl_Size *dstLenPtr,
@@ -1080,10 +1084,6 @@ DeleteChannelTable(
     Tcl_HashEntry *hPtr;	/* Search variable. */
     Channel *chanPtr;		/* Channel being deleted. */
     ChannelState *statePtr;	/* State of Channel being deleted. */
-    EventScriptRecord *sPtr, *prevPtr, *nextPtr;
-				/* Variables to loop over all channel events
-				 * registered, to delete the ones that refer
-				 * to the interpreter being deleted. */
 
     /*
      * Delete all the registered channels - this will close channels whose
@@ -1100,25 +1100,7 @@ DeleteChannelTable(
 	 * Remove any file events registered in this interpreter.
 	 */
 
-	for (sPtr = statePtr->scriptRecordPtr, prevPtr = NULL;
-		sPtr != NULL; sPtr = nextPtr) {
-	    nextPtr = sPtr->nextPtr;
-	    if (sPtr->interp == interp) {
-		if (prevPtr == NULL) {
-		    statePtr->scriptRecordPtr = nextPtr;
-		} else {
-		    prevPtr->nextPtr = nextPtr;
-		}
-
-		Tcl_DeleteChannelHandler((Tcl_Channel) chanPtr,
-			TclChannelEventScriptInvoker, sPtr);
-
-		TclDecrRefCount(sPtr->scriptPtr);
-		Tcl_Free(sPtr);
-	    } else {
-		prevPtr = sPtr;
-	    }
-	}
+	CleanupChannelHandlers(interp, chanPtr);
 
 	/*
 	 * Cannot call Tcl_UnregisterChannel because that procedure calls
@@ -1858,6 +1840,60 @@ Tcl_CreateChannel(
 /*
  *----------------------------------------------------------------------
  *
+ * StackChangeFlush --
+ *
+ *	Tcl_Flush for Tcl_StackChannel and Tcl_UnstackChannel, which flush a
+ *	channel even while it is in a background copy. The copy is hidden
+ *	from CheckChannelErrors only, which runs no scripts. It stays in place
+ *	while the flush runs scripts: one that stops the copy (closing its
+ *	other channel) then finds both of its sides, and one that starts
+ *	another copy on the channel is refused. A script that closes the
+ *	channel itself is reported through *closedPtr.
+ *
+ * Results:
+ *	TCL_OK or TCL_ERROR, as Tcl_Flush.
+ *
+ * Side effects:
+ *	As Tcl_Flush.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+StackChangeFlush(
+    ChannelState *statePtr,	/* State of the channel to flush. */
+    int *closedPtr)		/* Set to 1 if a script run by the flush
+				 * closed the channel: then its state and
+				 * name are gone. */
+{
+    CopyState *csPtrR = statePtr->csPtrR;
+    CopyState *csPtrW = statePtr->csPtrW;
+    Channel *topChanPtr = statePtr->topChanPtr;
+    int code;
+
+    *closedPtr = 0;
+    statePtr->csPtrR = NULL;
+    statePtr->csPtrW = NULL;
+    code = CheckChannelErrors(statePtr, TCL_WRITABLE);
+    statePtr->csPtrR = csPtrR;
+    statePtr->csPtrW = csPtrW;
+    if (code != 0) {
+	return TCL_ERROR;
+    }
+
+    TclChannelPreserve((Tcl_Channel) topChanPtr);
+    code = FlushChannel(NULL, topChanPtr, 0);
+    if (topChanPtr->typePtr == NULL) {
+	*closedPtr = 1;
+	code = EINVAL;
+    }
+    TclChannelRelease((Tcl_Channel) topChanPtr);
+    return (code != 0) ? TCL_ERROR : TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Tcl_StackChannel --
  *
  *	Replaces an entry in the hash table for a Tcl_Channel record. The
@@ -1962,29 +1998,21 @@ Tcl_StackChannel(
     /*
      * Flush the buffers. This ensures that any data still in them at this
      * time is not handled by the new transformation. Restrict this to
-     * writable channels. Take care to hide a possible bg-copy in progress
-     * from Tcl_Flush and the CheckForChannelErrors inside.
+     * writable channels. A bg-copy in progress does not stop the flush
+     * (StackChangeFlush). Scripts that the flush runs cannot stack or
+     * unstack (InStackChange).
      */
 
     if ((mask & TCL_WRITABLE) != 0) {
-	CopyState *csPtrR = statePtr->csPtrR;
-	CopyState *csPtrW = statePtr->csPtrW;
-
-	statePtr->csPtrR = NULL;
-	statePtr->csPtrW = NULL;
-
-	/*
-	 * TODO: Examine what can go wrong if Tcl_Flush() call disturbs
-	 * the stacking state of this channel during its operations.
-	 * Scripts that it runs cannot stack or unstack (InStackChange).
-	 */
+	int closed;
 
 	StackChangeEnter(&change, statePtr);
-	if (Tcl_Flush((Tcl_Channel) prevChanPtr) != TCL_OK) {
+	if (StackChangeFlush(statePtr, &closed) != TCL_OK) {
 	    StackChangeLeave(&change);
-	    statePtr->csPtrR = csPtrR;
-	    statePtr->csPtrW = csPtrW;
-	    if (interp) {
+	    if (interp && closed) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"channel was closed while it was flushed", -1));
+	    } else if (interp) {
 		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 			"could not flush channel \"%s\"",
 			Tcl_GetChannelName(prevChan)));
@@ -1992,9 +2020,6 @@ Tcl_StackChannel(
 	    return NULL;
 	}
 	StackChangeLeave(&change);
-
-	statePtr->csPtrR = csPtrR;
-	statePtr->csPtrW = csPtrW;
     }
 
     /*
@@ -2102,7 +2127,10 @@ TclChannelRelease(
     doFree = (--chanPtr->refCount == 0) && (chanPtr->typePtr == NULL);
     Tcl_MutexUnlock(&channelRefMutex);
     if (doFree) {
+	ChannelState *statePtr = chanPtr->state;
+
 	Tcl_Free(chanPtr);
+	Tcl_Release(statePtr);		/* Held by ChannelFree. */
     }
 }
 
@@ -2120,6 +2148,14 @@ ChannelFree(
     Tcl_MutexUnlock(&channelRefMutex);
     if (doFree) {
 	Tcl_Free(chanPtr);
+    } else {
+	/*
+	 * Code that holds the channel (TclChannelPreserve) can still look at
+	 * its state, also after the channel has been closed: keep the state
+	 * until the channel goes (TclChannelRelease).
+	 */
+
+	Tcl_Preserve(chanPtr->state);
     }
 }
 
@@ -2187,22 +2223,22 @@ Tcl_UnstackChannel(
 	/*
 	 * Flush the buffers. This ensures that any data still in them at this
 	 * time _is_ handled by the transformation we are unstacking right
-	 * now. Restrict this to writable channels. Take care to hide a
-	 * possible bg-copy in progress from Tcl_Flush and the
-	 * CheckForChannelErrors inside.
+	 * now. Restrict this to writable channels. A bg-copy in progress does
+	 * not stop the flush (StackChangeFlush).
 	 */
 
 	if (GotFlag(statePtr, TCL_WRITABLE)) {
-	    CopyState *csPtrR = statePtr->csPtrR;
-	    CopyState *csPtrW = statePtr->csPtrW;
+	    int closed;
 
-	    statePtr->csPtrR = NULL;
-	    statePtr->csPtrW = NULL;
-
-	    if (Tcl_Flush((Tcl_Channel) chanPtr) != TCL_OK) {
+	    if (StackChangeFlush(statePtr, &closed) != TCL_OK) {
 		StackChangeLeave(&change);
-		statePtr->csPtrR = csPtrR;
-		statePtr->csPtrW = csPtrW;
+		if (closed) {
+		    if (interp) {
+			Tcl_SetObjResult(interp, Tcl_NewStringObj(
+				"channel was closed while it was flushed", -1));
+		    }
+		    return TCL_ERROR;
+		}
 
 		/*
 		 * TIP #219, Tcl Channel Reflection API.
@@ -2219,9 +2255,6 @@ Tcl_UnstackChannel(
 		}
 		return TCL_ERROR;
 	    }
-
-	    statePtr->csPtrR = csPtrR;
-	    statePtr->csPtrW = csPtrW;
 	}
 
 	/*
@@ -2884,6 +2917,9 @@ FlushChannel(
 				 * driver. */
 
     int bufExists;
+    Tcl_Size removedBefore;	/* nextRemoved of the buffer before the
+				 * driver call. */
+
     /*
      * Prevent writing on a dead channel -- a channel that has been closed but
      * not yet deallocated. This can occur if the exit handler for the channel
@@ -2944,17 +2980,46 @@ FlushChannel(
      * of the queued output to the channel.
      */
 
+    /*
+     * The driver calls below can run scripts (reflected channels and
+     * transforms) that close the channel or pop chanPtr off its stack. Hold
+     * chanPtr, and with it the state, so that we can tell
+     * (CHANNEL_CLOSE_DONE).
+     */
+
     TclChannelPreserve((Tcl_Channel)chanPtr);
     while (statePtr->outQueueHead) {
 	bufPtr = statePtr->outQueueHead;
+
+	/*
+	 * A script popped chanPtr while the channel stays open: what is left
+	 * in the queue belongs to the new top of the stack. [Bug 2921116]
+	 */
+
+	if (chanPtr->typePtr == NULL) {
+	    break;
+	}
 
 	/*
 	 * Produce the output on the channel.
 	 */
 
 	PreserveChannelBuffer(bufPtr);
+	removedBefore = bufPtr->nextRemoved;
 	written = (int)ChanWrite(chanPtr, RemovePoint(bufPtr), BytesLeft(bufPtr),
 		&errorCode);
+
+	/*
+	 * A script run by the driver closed the channel. That close has
+	 * flushed it already: stop.
+	 */
+
+	if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+	    ReleaseChannelBuffer(bufPtr);
+	    Tcl_SetErrno(EINVAL);
+	    errorCode = EINVAL;
+	    goto done;
+	}
 
 	/*
 	 * If the write failed completely attempt to start the asynchronous
@@ -3064,7 +3129,16 @@ FlushChannel(
 	    wroteSome = 1;
 	}
 
-	bufExists = bufPtr->refCount > 1;
+	/*
+	 * The driver can run a script (a reflected channel's write handler)
+	 * that flushed this channel itself, and so already wrote, consumed or
+	 * recycled this buffer. Credit the bytes only to a buffer that is
+	 * still at the head of the queue as we left it.
+	 */
+
+	bufExists = bufPtr->refCount > 1
+		&& bufPtr == statePtr->outQueueHead
+		&& bufPtr->nextRemoved == removedBefore;
 	ReleaseChannelBuffer(bufPtr);
 	if (bufExists) {
 	    /* There is still a reference to this buffer other than the one
@@ -3092,6 +3166,20 @@ FlushChannel(
     }	/* Closes "while". */
 
     /*
+     * A script run by ChanWrite or UpdateInterest above closed the channel,
+     * or popped chanPtr off its stack.
+     */
+
+    if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+	Tcl_SetErrno(EINVAL);
+	errorCode = EINVAL;
+	goto done;
+    }
+    if (chanPtr->typePtr == NULL) {
+	goto done;
+    }
+
+    /*
      * If we wrote some data while flushing in the background, we are done.
      * We can't finish the background flush until we run out of data and the
      * channel becomes writable again. This ensures that all of the pending
@@ -3104,6 +3192,14 @@ FlushChannel(
 	} else if (statePtr->outQueueHead == NULL) {
 	    ResetFlag(statePtr, BG_FLUSH_SCHEDULED);
 	    ChanWatch(chanPtr, statePtr->interestMask);
+	    if (GotFlag(statePtr, CHANNEL_CLOSE_DONE)) {
+		Tcl_SetErrno(EINVAL);
+		errorCode = EINVAL;
+		goto done;
+	    }
+	    if (chanPtr->typePtr == NULL) {
+		goto done;
+	    }
 	} else {
 	    /*
 	     * When we are calledFromAsyncFlush, that means a writable
@@ -3351,6 +3447,12 @@ CloseChannel(
 
     ChannelFree(chanPtr);
 
+    /*
+     * Code that holds the state (Tcl_Preserve) sees that the channel is
+     * gone.
+     */
+
+    SetFlag(statePtr, CHANNEL_CLOSE_DONE);
     Tcl_EventuallyFree(statePtr, FreeChannelState);
 
     return errorCode;
@@ -5025,6 +5127,16 @@ Tcl_GetsObj(
 			    offset = eol - objPtr->bytes;
 			    dst = dstEnd;
 			    PeekAhead(chanPtr, &dstEnd, &gs);
+
+			    /*
+			     * The peek can run a read handler that discarded
+			     * the input queue or closed the channel, leaving
+			     * gs.bufPtr NULL or freed.
+			     */
+
+			    if (!BufferQueued(statePtr, gs.bufPtr)) {
+				goto restore;
+			    }
 			    eol = objPtr->bytes + offset;
 			}
 
@@ -5817,7 +5929,12 @@ PeekAhead(
     if (FilterInputBytes(chanPtr, gsPtr) == 0) {
 	*dstEndPtr = *gsPtr->dstPtr + gsPtr->bytesWrote;
     }
-    if (blockModeProc != NULL) {
+
+    /*
+     * The driver read can run a script that closed the channel.
+     */
+
+    if ((blockModeProc != NULL) && !GotFlag(statePtr, CHANNEL_CLOSED)) {
 	StackSetBlockMode(chanPtr, TCL_MODE_BLOCKING);
     }
     return;
@@ -5830,6 +5947,37 @@ PeekAhead(
     gsPtr->charsWrote = 0;
 }
 
+/*
+ *---------------------------------------------------------------------------
+ *
+ * BufferQueued --
+ *
+ *	Tells whether a buffer is in the input queue of a channel.
+ *
+ * Results:
+ *	True if bufPtr is in the queue; false if it is not, or NULL.
+ *
+ * Side effects:
+ *	None.
+ *
+ *---------------------------------------------------------------------------
+ */
+
+static bool
+BufferQueued(
+    ChannelState *statePtr,
+    ChannelBuffer *bufPtr)
+{
+    ChannelBuffer *qPtr;
+
+    for (qPtr = statePtr->inQueueHead; qPtr != NULL; qPtr = qPtr->nextPtr) {
+	if (qPtr == bufPtr) {
+	    return true;
+	}
+    }
+    return false;
+}
+
 /*
  *---------------------------------------------------------------------------
  *
@@ -7244,6 +7392,16 @@ GetInput(
     }
 
     /*
+     * A read handler that reads its own channel would fill, and credit, the
+     * buffer that the outer call is filling.
+     */
+
+    if (GotFlag(statePtr, CHANNEL_INPUT_BUSY)) {
+	Tcl_SetErrno(EBUSY);
+	return EBUSY;
+    }
+
+    /*
      * WARNING: There was once a comment here claiming that it was a bad idea
      * to make another call to the inputproc of a channel driver when EOF has
      * already been detected on the channel.  Through much of Tcl's history,
@@ -7326,17 +7484,26 @@ GetInput(
     }
 
     PreserveChannelBuffer(bufPtr);
+    SetFlag(statePtr, CHANNEL_INPUT_BUSY);
     nread = ChanRead(chanPtr, InsertPoint(bufPtr), toRead);
-    ReleaseChannelBuffer(bufPtr);
+    ResetFlag(statePtr, CHANNEL_INPUT_BUSY);
 
     if (nread < 0) {
 	result = Tcl_GetErrno();
     } else {
 	result = 0;
-	if (statePtr->inQueueTail != NULL) {
-	    statePtr->inQueueTail->nextAdded += nread;
+
+	/*
+	 * Credit the bytes to the buffer they were read into, and only while
+	 * it is still the tail of the queue: the driver can run a script that
+	 * consumed and recycled it.
+	 */
+
+	if (statePtr->inQueueTail == bufPtr) {
+	    bufPtr->nextAdded += nread;
 	}
     }
+    ReleaseChannelBuffer(bufPtr);
 
     return result;
 }
@@ -7477,7 +7644,19 @@ Tcl_Seek(
      * succeeds we do the seek also.
      */
 
+    /*
+     * The flush and the seek can run scripts (reflected channels and
+     * transforms) that pop chanPtr off the stack or close the channel: hold
+     * chanPtr, and with it the state, and fail if the channel is gone. A
+     * seek that popped chanPtr but left the channel open has moved the
+     * channel below and succeeds. [Bug 2921116]
+     */
+
+    TclChannelPreserve((Tcl_Channel) chanPtr);
     if (FlushChannel(NULL, chanPtr, 0) != 0) {
+	curPos = -1;
+    } else if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
 	curPos = -1;
     } else {
 	/*
@@ -7488,23 +7667,28 @@ Tcl_Seek(
 	curPos = ChanSeek(chanPtr, offset, mode, &result);
 	if (curPos == -1) {
 	    Tcl_SetErrno(result);
+	} else if (GotFlag(statePtr, CHANNEL_CLOSED)) {
+	    Tcl_SetErrno(EINVAL);
+	    curPos = -1;
 	}
     }
 
     /*
-     * Restore to nonblocking mode if that was the previous behavior.
+     * Restore to nonblocking mode if that was the previous behavior, on the
+     * stack as it is now, unless a script closed the channel.
      *
      * NOTE: Even if there was an async flush active we do not restore it now
      * because we already flushed all the queued output, above.
      */
 
-    if (wasAsync) {
+    if (wasAsync && !GotFlag(statePtr, CHANNEL_CLOSED)) {
 	SetFlag(statePtr, CHANNEL_NONBLOCKING);
-	result = StackSetBlockMode(chanPtr, TCL_MODE_NONBLOCKING);
+	result = StackSetBlockMode(statePtr->topChanPtr, TCL_MODE_NONBLOCKING);
 	if (result != 0) {
-	    return -1;
+	    curPos = -1;
 	}
     }
+    TclChannelRelease((Tcl_Channel) chanPtr);
 
     return curPos;
 }
@@ -7622,10 +7806,19 @@ Tcl_TruncateChannel(
     long long length)		/* Length to truncate it to. */
 {
     Channel *chanPtr = (Channel *) chan;
-    Tcl_DriverTruncateProc *truncateProc =
-	    Tcl_ChannelTruncateProc(chanPtr->typePtr);
+    Tcl_DriverTruncateProc *truncateProc;
     int result;
 
+    /*
+     * A script run by a driver call (e.g. Tcl_Tell) can have closed the
+     * channel.
+     */
+
+    if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
+	return TCL_ERROR;
+    }
+    truncateProc = Tcl_ChannelTruncateProc(chanPtr->typePtr);
     if (truncateProc == NULL) {
 	/*
 	 * Feature not supported and it's not emulatable. Pretend it's
@@ -7654,6 +7847,21 @@ Tcl_TruncateChannel(
     WillWrite(chanPtr);
 
     if (WillRead(chanPtr) == -1) {
+	return TCL_ERROR;
+    }
+
+    /*
+     * WillRead fails on a channel closed by WillWrite's seek, but it can
+     * run scripts (a flush) as well.
+     */
+
+    if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
+	return TCL_ERROR;
+    }
+    truncateProc = Tcl_ChannelTruncateProc(chanPtr->typePtr);
+    if (truncateProc == NULL) {
+	Tcl_SetErrno(EINVAL);
 	return TCL_ERROR;
     }
 
@@ -8698,21 +8906,24 @@ CleanupChannelHandlers(
 {
     ChannelState *statePtr = chanPtr->state;
 				/* State info for channel */
-    EventScriptRecord *sPtr, *prevPtr, *nextPtr;
+    EventScriptRecord *sPtr, *prevPtr;
 
     /*
      * Remove fileevent records on this channel that refer to the given
-     * interpreter.
+     * interpreter. Deleting the channel handler updates the interest, which
+     * can run a script (the watch handler of a reflected channel) that
+     * removes other records of the list. So unlink one record at a time,
+     * and look for the next one from the head of the list again.
      */
 
+  again:
     for (sPtr = statePtr->scriptRecordPtr, prevPtr = NULL;
-	    sPtr != NULL; sPtr = nextPtr) {
-	nextPtr = sPtr->nextPtr;
+	    sPtr != NULL; prevPtr = sPtr, sPtr = sPtr->nextPtr) {
 	if (sPtr->interp == interp) {
 	    if (prevPtr == NULL) {
-		statePtr->scriptRecordPtr = nextPtr;
+		statePtr->scriptRecordPtr = sPtr->nextPtr;
 	    } else {
-		prevPtr->nextPtr = nextPtr;
+		prevPtr->nextPtr = sPtr->nextPtr;
 	    }
 
 	    Tcl_DeleteChannelHandler((Tcl_Channel) chanPtr,
@@ -8720,8 +8931,7 @@ CleanupChannelHandlers(
 
 	    TclDecrRefCount(sPtr->scriptPtr);
 	    Tcl_Free(sPtr);
-	} else {
-	    prevPtr = sPtr;
+	    goto again;
 	}
     }
 }
@@ -9684,6 +9894,19 @@ TclCopyChannel(
  *----------------------------------------------------------------------
  */
 
+/*
+ * True once StopCopy has detached the copy from its channels. A script run by
+ * a driver call can stop the copy, for example by closing one of the
+ * channels, and can then start another copy on them.
+ */
+
+static inline bool
+CopyStopped(
+    CopyState *csPtr)
+{
+    return csPtr->readPtr->state->csPtrR != csPtr;
+}
+
 static void
 MBCallback(
     CopyState *csPtr,
@@ -9748,9 +9971,19 @@ MBEvent(
     Tcl_Channel outChan = (Tcl_Channel) csPtr->writePtr;
     ChannelState *inStatePtr = csPtr->readPtr->state;
 
+    /*
+     * Every driver call below, including the watch calls of the channel
+     * handler functions, may run a script that stops the copy (StopCopy),
+     * which may free csPtr: hold a reference, and stop once it is stopped.
+     */
+
+    csPtr->refCount++;
     if (mask & TCL_WRITABLE) {
 	Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
 	Tcl_DeleteChannelHandler(outChan, MBEvent, csPtr);
+	if (CopyStopped(csPtr)) {
+	    goto done;
+	}
 	switch (MBWrite(csPtr)) {
 	case TCL_OK:
 	    MBCallback(csPtr, NULL);
@@ -9765,12 +9998,17 @@ MBEvent(
 	    if (IsBufferFull(inStatePtr->inQueueHead)
 		    || !Tcl_InputBlocked(inChan)) {
 		Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
+		if (CopyStopped(csPtr)) {
+		    goto done;
+		}
 	    }
 
 	    /* Successful read -- set up to write the bytes we read */
 	    Tcl_CreateChannelHandler(outChan, TCL_WRITABLE, MBEvent, csPtr);
 	}
     }
+  done:
+    CopyDecrRefCount(csPtr);
 }
 
 static int
@@ -9786,6 +10024,9 @@ MBRead(
     }
 
     code = GetInput(inStatePtr->topChanPtr);
+    if (CopyStopped(csPtr)) {
+	return TCL_BREAK;
+    }
     if (code == 0 || GotFlag(inStatePtr, CHANNEL_BLOCKED)) {
 	return TCL_OK;
     } else {
@@ -9859,6 +10100,9 @@ MBWrite(
     }
 
     code = FlushChannel(csPtr->interp, outStatePtr->topChanPtr, 0);
+    if (CopyStopped(csPtr)) {
+	return TCL_BREAK;
+    }
     if (code) {
 	MBError(csPtr, TCL_WRITABLE, code);
 	return TCL_ERROR;
@@ -9875,43 +10119,67 @@ MoveBytes(
 {
     ChannelState *outStatePtr = csPtr->writePtr->state;
     ChannelBuffer *bufPtr = outStatePtr->curOutPtr;
-    int errorCode;
+    Tcl_Interp *interp = csPtr->interp;
+    bool background = (csPtr->cmdPtr != NULL);
+    int code = TCL_OK;
 
+    /*
+     * The driver calls may run a script that stops the copy (StopCopy),
+     * which may free csPtr: hold a reference while csPtr is used.
+     */
+
+    csPtr->refCount++;
     if (bufPtr && BytesLeft(bufPtr)) {
 	/* If we start with unflushed bytes in the destination
 	 * channel, flush them out of the way first. */
 
-	errorCode = FlushChannel(csPtr->interp, outStatePtr->topChanPtr, 0);
-	if (errorCode != 0) {
+	int errorCode = FlushChannel(interp, outStatePtr->topChanPtr, 0);
+
+	if (CopyStopped(csPtr)) {
+	    code = TCL_BREAK;
+	} else if (errorCode != 0) {
 	    MBError(csPtr, TCL_WRITABLE, errorCode);
-	    return TCL_ERROR;
+	    code = TCL_ERROR;
 	}
     }
 
-    if (csPtr->cmdPtr) {
+    if (code != TCL_OK) {
+	/* Stopped or failed. */
+    } else if (background) {
 	Tcl_Channel inChan = (Tcl_Channel) csPtr->readPtr;
 	Tcl_CreateChannelHandler(inChan, TCL_READABLE, MBEvent, csPtr);
-	return TCL_OK;
+    } else {
+	while (1) {
+	    code = MBRead(csPtr);
+	    if (code != TCL_OK) {
+		break;
+	    }
+	    code = MBWrite(csPtr);
+	    if (code == TCL_OK) {
+		Tcl_SetObjResult(interp, Tcl_NewWideIntObj(csPtr->total));
+		StopCopy(csPtr);
+		break;
+	    }
+	    if (code != TCL_CONTINUE) {
+		break;
+	    }
+	}
     }
 
-    while (1) {
-	int code;
+    /*
+     * A synchronous copy stopped by a script: report it, as CopyData does.
+     */
 
-	if (TCL_ERROR == MBRead(csPtr)) {
-	    return TCL_ERROR;
+    if (code == TCL_BREAK) {
+	code = TCL_OK;
+	if (interp && !background) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed during the copy", TCL_AUTO_LENGTH));
+	    code = TCL_ERROR;
 	}
-	code = MBWrite(csPtr);
-	if (code == TCL_OK) {
-	    Tcl_SetObjResult(csPtr->interp, Tcl_NewWideIntObj(csPtr->total));
-	    StopCopy(csPtr);
-	    return TCL_OK;
-	}
-	if (code == TCL_ERROR) {
-	    return TCL_ERROR;
-	}
-	/* code == TCL_CONTINUE --> continue the loop */
     }
-    return TCL_OK;	/* Silence compiler warnings */
+    CopyDecrRefCount(csPtr);
+    return code;
 }
 
 static int
@@ -9957,6 +10225,10 @@ CopyData(
     }
 
     while (csPtr->toRead != 0) {
+	if (CopyStopped(csPtr)) {
+	    break;
+	}
+
 	/*
 	 * Check for unreported background errors.
 	 */
@@ -10030,6 +10302,10 @@ CopyData(
 	    underflow = (size >= 0) && (size < sizeb);	/* Input underflow */
 	}
 
+	if (CopyStopped(csPtr)) {
+	    break;
+	}
+
 	if (size < 0) {
 	readError:
 	    if (interp) {
@@ -10092,6 +10368,10 @@ CopyData(
 	} else {
 	    buffer = TclGetStringFromObj(bufObj, &sizeb);
 	    sizeb = WriteChars(outStatePtr->topChanPtr, buffer, sizeb);
+	}
+
+	if (CopyStopped(csPtr)) {
+	    break;
 	}
 
 	/*
@@ -10193,6 +10473,23 @@ CopyData(
     if (bufObj != NULL) {
 	TclDecrRefCount(bufObj);
 	bufObj = NULL;
+    }
+
+    /*
+     * A copy stopped during a driver call was cancelled: StopCopy has run,
+     * and the channels may carry another copy by now.
+     */
+
+    if (CopyStopped(csPtr)) {
+	if (errObj) {
+	    Tcl_BounceRefCount(errObj);
+	}
+	if (!cmdPtr && interp) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed during the copy", TCL_AUTO_LENGTH));
+	    result = TCL_ERROR;
+	}
+	goto done;
     }
 
     /*
@@ -10586,6 +10883,15 @@ StopCopy(
     outStatePtr = csPtr->writePtr->state;
 
     /*
+     * A copy is detached from both channels at once. Once it is, it was
+     * stopped before, and the channels may carry another copy.
+     */
+
+    if (inStatePtr->csPtrR != csPtr && outStatePtr->csPtrW != csPtr) {
+	return;
+    }
+
+    /*
      * Restore the old blocking mode and output buffering mode.
      */
 
@@ -10616,13 +10922,11 @@ StopCopy(
 	csPtr->cmdPtr = NULL;
     }
 
-    if (inStatePtr->csPtrR) {
-	assert(inStatePtr->csPtrR == csPtr);
+    if (inStatePtr->csPtrR == csPtr) {
 	inStatePtr->csPtrR = NULL;
 	CopyDecrRefCount(csPtr);
     }
-    if (outStatePtr->csPtrW) {
-	assert(outStatePtr->csPtrW == csPtr);
+    if (outStatePtr->csPtrW == csPtr) {
 	outStatePtr->csPtrW = NULL;
 	CopyDecrRefCount(csPtr);
     }

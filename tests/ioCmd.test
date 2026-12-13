@@ -959,6 +959,104 @@ test iocmd-21.24 {[close] in binary [gets] segfaults} -setup {
     catch {close $ch}
     rename foo {}
 } -result {}
+# The handler closes the channel and turns the value that names it into a
+# list: no object keeps the channel's state then.
+test iocmd-21.25 {[close] in [read], and the channel's name shimmered} -setup {
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    close $::ch
+	    llength $::ch
+	    return a
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    read $::ch 1
+} -returnCodes error -cleanup {
+    rename foo {}
+    unset -nocomplain ::ch
+} -match glob -result {*invalid argument*}
+test iocmd-21.26 {[close] in [gets], and the channel's name shimmered} -setup {
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    close $::ch
+	    llength $::ch
+	    return \n
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    gets $::ch
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::ch
+} -result {}
+test iocmd-21.27 {a read handler reads its own channel} -setup {
+    set ::calls 0
+    set ::nested {}
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    if {[incr ::calls] == 1} {
+		set ::nested [list [catch {read $chan 10} m] $m]
+	    }
+	    return [string repeat a [lindex $args 0]]
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    set a [read $::ch 4096]
+    set b [read $::ch 4096]
+    list [string length $a] [string length $b] \
+	[string equal $a$b [string repeat a 8192]] $::nested
+} -cleanup {
+    close $::ch
+    rename foo {}
+    unset -nocomplain ::ch ::calls ::nested a b
+} -match glob -result {4096 4096 1 {1 {error reading "rc*": *}}}
+
+# gets peeks past a CR that ends a full buffer; the read handler called
+# for the peek closes the read side, which discards the input queue, or the
+# whole channel.
+
+foreach {n mode fail result} {
+    28 read 0 {0 {}}
+    29 read 1 {1 boom}
+    30 {read write} 0 {0 {}}
+    31 {read write} 1 {1 boom}
+} {
+    test iocmd-21.$n "the read handler closes the read side during the peek after a CR ($mode, fail $fail)" -setup {
+	set ::calls 0
+	proc foo {method chan args} {
+	    switch -- $method initialize {
+		return {initialize finalize watch read write blocking}
+	    } finalize {} watch {} blocking {} write {
+		return [string length [lindex $args 0]]
+	    } read {
+		if {[incr ::calls] == 1} {
+		    return [string repeat a [expr {[lindex $args 0] - 1}]]\r
+		}
+		catch {chan close $chan read}
+		if {$::fail} {
+		    error boom
+		}
+		return {}
+	    }
+	}
+	set ::ch [chan create $mode foo]
+    } -body {
+	list [catch {gets $::ch} msg] $msg
+    } -cleanup {
+	catch {close $::ch}
+	rename foo {}
+	unset -nocomplain ::ch ::calls msg
+    } -result $result
+}
 
 # --- --- --- --------- --------- ---------
 # Helper commands to record the arguments to handler methods.
@@ -1405,6 +1503,57 @@ test iocmd-24.15 {chan write, EAGAIN means that writing is not allowed at this t
     rename foo {}
     unset res
 } -result {{write rc* ABC} {watch rc* write} {}}
+test iocmd-24.16 {chan write, the write handler closes the channel during flush} -setup {
+    set ::closed 0
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $chan
+		}
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    set c [chan create {w} foo]
+} -body {
+    puts -nonewline $c ABC
+    list [catch {flush $c} msg] $msg [expr {$c in [chan names]}]
+} -cleanup {
+    rename foo {}
+    unset -nocomplain c msg ::closed
+} -match glob -result {1 {error flushing "rc*": invalid argument} 0}
+test iocmd-24.17 {chan write, the write handler flushes its own channel} -setup {
+    set ::calls {}
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		set data [lindex $args 0]
+		lappend ::calls $data
+		switch [llength $::calls] {
+		    1 {
+			catch {flush $chan}
+			return [string length $data]
+		    }
+		    2 {return 4}
+		    3 {error EAGAIN}
+		}
+		return [string length $data]
+	    }
+	}
+    }
+    set c [chan create {w} foo]
+} -body {
+    puts -nonewline $c 0123456789
+    list [catch {flush $c} msg] $msg $::calls
+} -cleanup {
+    catch {close $c}
+    rename foo {}
+    unset -nocomplain c msg ::calls
+} -result {0 {} {0123456789 0123456789 456789 456789}}
 
 # --- === *** ###########################
 # method cgetall
@@ -1861,6 +2010,47 @@ foreach {testname code} {
 	set res
     } -result [list [list seek rc* 0 $code] {}]
 }
+test iocmd-28.20 {chan seek, the seek handler closes the nonblocking channel} -setup {
+    set ::closed 0
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek blocking}}
+	    seek {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $chan
+		}
+		return 0
+	    }
+	}
+    }
+    set c [chan create {r w} foo]
+    fconfigure $c -blocking 0
+} -body {
+    list [catch {seek $c 0} msg] $msg $::closed [expr {$c in [chan names]}]
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::closed c msg
+} -match glob -result {1 {error during seek on "rc*": invalid argument} 1 0}
+test iocmd-28.21 {chan truncate, the seek handler closes the channel} -setup {
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek truncate}}
+	    seek {
+		close $::c
+		llength $::c
+		return 0
+	    }
+	    truncate {return}
+	}
+    }
+    set ::c [chan create {r w} foo]
+} -body {
+    list [catch {chan truncate $::c} msg] $msg
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::c msg
+} -match glob -result {1 {*invalid argument}}
 
 # --- === *** ###########################
 # method blocking
@@ -2269,6 +2459,200 @@ test iocmd-32.3.$::writeErr {prevent copy-state against segfault by finalize, bu
     unset -nocomplain ::done ::ret ch in1 in2 in3 out1 out2 out3 toev clchlst
 } -result {initialize read write finalize done}
 }; unset ::writeErr
+
+test iocmd-32.4 {the seek handler deletes the interp that owns the channel} -setup {
+    set ::g [interp create]
+    interp alias $::g kill {} interp delete $::g
+    set c [interp eval $::g {
+	proc h {cmd args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read seek}}
+		seek {kill}
+	    }
+	}
+	chan create read h
+    }]
+    interp transfer $::g $c {}
+} -body {
+    list [catch {seek $c 0} msg] $msg [interp exists $::g]
+} -cleanup {
+    catch {close $c}
+    unset -nocomplain ::g c msg
+} -match glob -result {1 {*Owner lost*} 0}
+
+# Removing one interp's fileevent records changes the interest; the watch
+# handler then removes the next record of the list.
+
+foreach {n how} {5 close 6 delete} {
+    test iocmd-32.$n "a watch handler removes the next fileevent record ($how)" -setup {
+	set ::armed 0
+	proc h {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		watch {
+		    if {$::armed && "write" in [lindex $args 0]} {
+			set ::armed 0
+			chan event $chan writable {}
+		    }
+		}
+		read {return {}}
+		write {return [string length [lindex $args 0]]}
+	    }
+	}
+	set c [chan create {read write} h]
+	chan event $c writable {set ::x 1}
+	set g [interp create]
+	interp share {} $c $g
+	interp eval $g [list chan event $c readable {set ::y 1}]
+    } -body {
+	set ::armed 1
+	if {$how eq "close"} {
+	    interp eval $g [list close $c]
+	} else {
+	    interp delete $g
+	}
+	list [chan event $c writable] [chan event $c readable] $::armed
+    } -cleanup {
+	catch {interp delete $g}
+	close $c
+	rename h {}
+	unset -nocomplain ::armed c g
+    } -result {{} {} 0}
+}
+test iocmd-32.7 {a read handler closes the copy's output and starts a second copy} -setup {
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {"read" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan read]
+		}
+	    }
+	    read {
+		if {[incr ::n] == 1} {
+		    close $::out1
+		    fcopy $::in $::out2 -command [list cb cb2]
+		}
+		return ""
+	    }
+	}
+    }
+    proc cb {name args} {
+	lappend ::r $name {*}$args
+	if {$name eq "cb2"} {set ::done 1}
+    }
+    set n 0
+    set r {}
+    set in [chan create read h]
+    lassign [chan pipe] rd1 out1
+    lassign [chan pipe] rd2 out2
+    # Held here, so that the callback outlives the first copy.
+    set cmd [list cb cb1]
+    set timer [after 2000 {set ::done timeout}]
+} -body {
+    fcopy $in $out1 -command $cmd
+    vwait ::done
+    list $r $done
+} -cleanup {
+    after cancel $timer
+    foreach ch [list $in $rd1 $rd2 $out2] {
+	catch {close $ch}
+    }
+    rename h {}
+    rename cb {}
+    unset -nocomplain n r in rd1 out1 rd2 out2 cmd timer done
+} -result {{cb2 0} 1}
+test iocmd-32.8 {the same with binary channels (copy without translation)} -setup {
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {"read" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan read]
+		}
+	    }
+	    read {
+		if {[incr ::n] == 1} {
+		    close $::out1
+		    fcopy $::in $::out2 -command [list cb cb2]
+		}
+		return ""
+	    }
+	}
+    }
+    proc w {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    watch {
+		if {"write" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan write]
+		}
+	    }
+	    write {string length [lindex $args 0]}
+	}
+    }
+    proc cb {name args} {
+	lappend ::r $name {*}$args
+	if {$name eq "cb2"} {set ::done 1}
+    }
+    set n 0
+    set r {}
+    set in [chan create read h]
+    set out1 [chan create write w]
+    set out2 [chan create write w]
+    foreach ch [list $in $out1 $out2] {
+	fconfigure $ch -translation binary
+    }
+    set cmd [list cb cb1]
+    set timer [after 2000 {set ::done timeout}]
+} -body {
+    fcopy $in $out1 -command $cmd
+    vwait ::done
+    list $r $done
+} -cleanup {
+    after cancel $timer
+    foreach ch [list $in $out2] {
+	catch {close $ch}
+    }
+    rename h {}
+    rename w {}
+    rename cb {}
+    unset -nocomplain n r in out1 out2 cmd timer done ch
+} -result {{cb2 0} 1}
+foreach {n translation} {9 auto 10 binary} {
+    test iocmd-32.$n "a read handler closes the output of a synchronous copy ($translation)" -setup {
+	proc h {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read}}
+		read {
+		    if {[incr ::n] == 1} {
+			close $::out
+		    }
+		    return ""
+		}
+	    }
+	}
+	proc w {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch write}}
+		write {string length [lindex $args 0]}
+	    }
+	}
+	set n 0
+	set in [chan create read h]
+	set out [chan create write w]
+	foreach ch [list $in $out] {
+	    fconfigure $ch -translation $translation
+	}
+    } -body {
+	list [catch {fcopy $in $out} msg] $msg
+    } -cleanup {
+	catch {close $in}
+	rename h {}
+	rename w {}
+	unset -nocomplain n in out ch msg
+    } -result {1 {channel was closed during the copy}}
+}
 
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and

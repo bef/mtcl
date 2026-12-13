@@ -420,6 +420,9 @@ static ReflectedTransform * NewReflectedTransform(Tcl_Interp *interp,
 static Tcl_Obj *	NextHandle(void);
 static Tcl_FreeProc	FreeReflectedTransform;
 static void		FreeReflectedTransformArgs(ReflectedTransform *rtPtr);
+static void		ReleaseClosedTransform(ReflectedTransform *rtPtr);
+static void		TransformSetError(ReflectedTransform *rtPtr,
+			    Tcl_Obj *msg);
 static int		InvokeTclMethod(ReflectedTransform *rtPtr,
 			    const char *method, Tcl_Obj *argOneObj,
 			    Tcl_Obj *argTwoObj, Tcl_Obj **resultObjPtr);
@@ -439,8 +442,8 @@ static const char *msg_read_unsup = "{read not supported by Tcl driver}";
 static const char *msg_write_unsup = "{write not supported by Tcl driver}";
 #if TCL_THREADS
 static const char *msg_send_originlost = "{Channel thread lost}";
-static const char *msg_send_dstlost = "{Owner lost}";
 #endif /* TCL_THREADS */
+static const char *msg_send_dstlost = "{Owner lost}";
 static const char *msg_dstlost =
     "-code 1 -level 0 -errorcode NONE -errorinfo {} -errorline 1 {Owner lost}";
 
@@ -562,6 +565,14 @@ TclChanPushObjCmd(
     parentChan = Tcl_GetTopChannel(parentChan);
 
     /*
+     * The handler's "initialize" method runs before the transform is
+     * stacked and can close the channel or change its stack: hold the
+     * parent until then.
+     */
+
+    TclChannelPreserve(parentChan);
+
+    /*
      * Second argument is command prefix, i.e. list of words, first word is
      * name of handler command, other words are fixed arguments. Run the
      * 'initialize' method to get the list of supported methods. Validate
@@ -678,6 +689,18 @@ TclChanPushObjCmd(
 	goto error;
     }
 
+    /*
+     * The parent must still be open and on top of its stack.
+     */
+
+    if ((((Channel *) parentChan)->typePtr == NULL)
+	    || (Tcl_GetTopChannel(parentChan) != parentChan)) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"chan handler \"%s initialize\" closed or changed channel \"%s\"",
+		TclGetString(cmdObj), TclGetString(chanObj)));
+	goto error;
+    }
+
     Tcl_ResetResult(interp);
 
     /*
@@ -720,6 +743,7 @@ TclChanPushObjCmd(
 
     Tcl_SetObjResult(interp, Tcl_NewStringObj(
 	    Tcl_GetChannelName(rtPtr->chan), -1));
+    TclChannelRelease(parentChan);
     return TCL_OK;
 
   error:
@@ -729,6 +753,7 @@ TclChanPushObjCmd(
      */
 
     Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+    TclChannelRelease(parentChan);
     return TCL_ERROR;
 }
 
@@ -934,7 +959,7 @@ ReflectClose(
 	}
 #endif /* TCL_THREADS */
 
-	Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+	ReleaseClosedTransform(rtPtr);
 	return EOK;
     }
 
@@ -950,8 +975,7 @@ ReflectClose(
 	if (!TransformDrain(rtPtr, &errorCode)) {
 #if TCL_THREADS
 	    if (rtPtr->thread != Tcl_GetCurrentThread()) {
-		Tcl_EventuallyFree(rtPtr,
-			FreeReflectedTransform);
+		ReleaseClosedTransform(rtPtr);
 		return errorCode;
 	    }
 #endif /* TCL_THREADS */
@@ -964,8 +988,7 @@ ReflectClose(
 	if (!TransformFlush(rtPtr, &errorCode, FLUSH_WRITE)) {
 #if TCL_THREADS
 	    if (rtPtr->thread != Tcl_GetCurrentThread()) {
-		Tcl_EventuallyFree(rtPtr,
-			FreeReflectedTransform);
+		ReleaseClosedTransform(rtPtr);
 		return errorCode;
 	    }
 #endif /* TCL_THREADS */
@@ -985,7 +1008,7 @@ ReflectClose(
 	ForwardOpToOwnerThread(rtPtr, ForwardedClose, &p);
 	result = p.base.code;
 
-	Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+	ReleaseClosedTransform(rtPtr);
 
 	if (result != TCL_OK) {
 	    PassReceivedErrorInterp(interp, &p);
@@ -1044,7 +1067,7 @@ ReflectClose(
 #endif /* TCL_THREADS */
     }
 
-    Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+    ReleaseClosedTransform(rtPtr);
     return errorCodeSet ? errorCode : ((result == TCL_OK) ? EOK : EINVAL);
 }
 
@@ -1362,7 +1385,13 @@ ReflectSeekWide(
 	return -1;
     }
 
+    /*
+     * The handlers below can pop the transform or close the channel, and
+     * with it the parent: hold both.
+     */
+
     Tcl_Preserve(rtPtr);
+    TclChannelPreserve((Tcl_Channel) parent);
 
     if (((seekMode != SEEK_CUR) || (offset != 0))
 	    && (HAS(rtPtr->methods, METH_CLEAR)
@@ -1386,9 +1415,23 @@ ReflectSeekWide(
 
 	if (HAS(rtPtr->methods, METH_FLUSH)) {
 	    if (!TransformFlush(rtPtr, errorCodePtr, FLUSH_DISCARD)) {
+		TclChannelRelease((Tcl_Channel) parent);
 		Tcl_Release(rtPtr);
 		return -1;
 	    }
+	}
+
+	/*
+	 * A handler that closed the channel closed the parent too. One that
+	 * only popped the transform (and maybe pushed a new one) leaves the
+	 * parent open, and the seek goes on there. [Bug 2921116]
+	 */
+
+	if (parent->typePtr == NULL) {
+	    TclChannelRelease((Tcl_Channel) parent);
+	    Tcl_Release(rtPtr);
+	    *errorCodePtr = EINVAL;
+	    return -1;
 	}
     }
 
@@ -1405,6 +1448,7 @@ ReflectSeekWide(
     }
 
     *errorCodePtr = EOK;
+    TclChannelRelease((Tcl_Channel) parent);
     Tcl_Release(rtPtr);
     return curPos;
 }
@@ -1434,8 +1478,19 @@ ReflectWatch(
     ReflectedTransform *rtPtr = (ReflectedTransform *)clientData;
     Tcl_DriverWatchProc *watchProc;
 
+    /*
+     * The parent's watch procedure can run a script (a reflected channel)
+     * that closes the channel: hold the transform, and stop once it was
+     * closed.
+     */
+
+    Tcl_Preserve(rtPtr);
     watchProc = Tcl_ChannelWatchProc(Tcl_GetChannelType(rtPtr->parent));
     watchProc(Tcl_GetChannelInstanceData(rtPtr->parent), mask);
+    if (rtPtr->chan == NULL) {
+	Tcl_Release(rtPtr);
+	return;
+    }
 
     /*
      * Management of the internal timer.
@@ -1458,6 +1513,7 @@ ReflectWatch(
 
 	TimerSetup(rtPtr);
     }
+    Tcl_Release(rtPtr);
 }
 
 /*
@@ -1900,6 +1956,46 @@ FreeReflectedTransform(
     Tcl_Free(rtPtr->argv);
     Tcl_Free(rtPtr);
 }
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ReleaseClosedTransform --
+ *
+ *	Called by ReflectClose when it is done: the channel of the transform
+ *	is freed after it returns. A handler that popped its own transform
+ *	runs inside ReflectClose and returns to code that still holds rtPtr
+ *	(Tcl_Preserve), so rtPtr forgets the channel and stops its timer.
+ *
+ *	TransformSetError --
+ *
+ *	Records an error message on the channel of the transform unless
+ *	the transform has been closed, e.g. popped by the handler that
+ *	failed.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+ReleaseClosedTransform(
+    ReflectedTransform *rtPtr)
+{
+    TimerKill(rtPtr);
+    rtPtr->chan = NULL;
+    Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+}
+
+static void
+TransformSetError(
+    ReflectedTransform *rtPtr,
+    Tcl_Obj *msg)
+{
+    if (rtPtr->chan != NULL) {
+	Tcl_SetChannelError(rtPtr->chan, msg);
+    } else {
+	Tcl_BounceRefCount(msg);
+    }
+}
 
 /*
  *----------------------------------------------------------------------
@@ -1941,6 +2037,8 @@ InvokeTclMethod(
     Tcl_InterpState sr;		/* State of handler interp */
     int result;			/* Result code of method invocation */
     Tcl_Obj *resObj = NULL;	/* Result of method invocation. */
+    Tcl_Obj **argv;		/* Words of this call of the handler. */
+    Tcl_Size i;
 
     if (rtPtr->dead) {
 	/*
@@ -1964,30 +2062,36 @@ InvokeTclMethod(
      */
 
     /*
-     * Insert method into the preallocated area, after the command prefix,
-     * before the channel id.
+     * Build the words of this call in an array of its own: the handler can
+     * call another method of this transform (by writing to or flushing its
+     * channel), and that call must not change the words of this one.
+     * [Bug 0ef291c1c2] Each word is held, as the words of the prefix in
+     * rtPtr->argv are released when the interpreter is deleted, possibly
+     * from the handler. The method goes after the command prefix, before
+     * the transform's handle.
      */
 
+    argv = (Tcl_Obj **)Tcl_Alloc(sizeof(Tcl_Obj *) * (rtPtr->argc + 2));
+    memcpy(argv, rtPtr->argv, sizeof(Tcl_Obj *) * rtPtr->argc);
     methObj = Tcl_NewStringObj(method, -1);
-    Tcl_IncrRefCount(methObj);
-    rtPtr->argv[rtPtr->argc - 2] = methObj;
+    argv[rtPtr->argc - 2] = methObj;
 
     /*
      * Append the additional argument containing method specific details
      * behind the channel id. If specified.
-     *
-     * Because of the contract there is no need to increment the refcounts.
-     * The objects will survive the Tcl_EvalObjv without change.
      */
 
     cmdc = rtPtr->argc;
     if (argOneObj) {
-	rtPtr->argv[cmdc] = argOneObj;
+	argv[cmdc] = argOneObj;
 	cmdc++;
 	if (argTwoObj) {
-	    rtPtr->argv[cmdc] = argTwoObj;
+	    argv[cmdc] = argTwoObj;
 	    cmdc++;
 	}
+    }
+    for (i = 0; i < cmdc; i++) {
+	Tcl_IncrRefCount(argv[i]);
     }
 
     /*
@@ -1998,7 +2102,7 @@ InvokeTclMethod(
     sr = Tcl_SaveInterpState(rtPtr->interp, 0 /* Dummy */);
     Tcl_Preserve(rtPtr);
     Tcl_Preserve(rtPtr->interp);
-    result = Tcl_EvalObjv(rtPtr->interp, cmdc, rtPtr->argv, TCL_EVAL_GLOBAL);
+    result = Tcl_EvalObjv(rtPtr->interp, cmdc, argv, TCL_EVAL_GLOBAL);
 
     /*
      * We do not try to extract the result information if the caller has no
@@ -2023,7 +2127,7 @@ InvokeTclMethod(
 	     * if we only added support for a TCL_FORBID_EXCEPTIONS flag.
 	     */
 	    if (result != TCL_ERROR) {
-		Tcl_Obj *cmd = Tcl_NewListObj(cmdc, rtPtr->argv);
+		Tcl_Obj *cmd = Tcl_NewListObj(cmdc, argv);
 		Tcl_Size cmdLen;
 		const char *cmdString = TclGetStringFromObj(cmd, &cmdLen);
 
@@ -2046,14 +2150,13 @@ InvokeTclMethod(
     Tcl_Release(rtPtr);
 
     /*
-     * Cleanup of the dynamic parts of the command.
-     *
-     * The detail objects survived the Tcl_EvalObjv without change because of
-     * the contract. Therefore there is no need to decrement the refcounts. Only
-     * the internal method object has to be disposed of.
+     * Release the words of this call, the method object with them.
      */
 
-    Tcl_DecrRefCount(methObj);
+    for (i = 0; i < cmdc; i++) {
+	Tcl_DecrRefCount(argv[i]);
+    }
+    Tcl_Free(argv);
 
     /*
      * The resObj has a ref count of 1 at this location. This means that the
@@ -3100,7 +3203,7 @@ TransformRead(
     /* ASSERT: rtPtr->mode & TCL_READABLE */
 
     if (InvokeTclMethod(rtPtr, "read", bufObj, NULL, &resObj) != TCL_OK) {
-	Tcl_SetChannelError(rtPtr->chan, resObj);
+	TransformSetError(rtPtr, resObj);
 	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
 	*errorCodePtr = EINVAL;
 	return 0;
@@ -3159,7 +3262,7 @@ TransformWrite(
 	Tcl_IncrRefCount(bufObj);
 	if (InvokeTclMethod(rtPtr, "write", bufObj, NULL, &resObj) != TCL_OK) {
 	    *errorCodePtr = EINVAL;
-	    Tcl_SetChannelError(rtPtr->chan, resObj);
+	    TransformSetError(rtPtr, resObj);
 
 	    Tcl_DecrRefCount(bufObj);
 	    Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
@@ -3215,7 +3318,7 @@ TransformDrain(
 #endif /* TCL_THREADS */
     {
 	if (InvokeTclMethod(rtPtr, "drain", NULL, NULL, &resObj)!=TCL_OK) {
-	    Tcl_SetChannelError(rtPtr->chan, resObj);
+	    TransformSetError(rtPtr, resObj);
 	    Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
 	    *errorCodePtr = EINVAL;
 	    return 0;
@@ -3270,7 +3373,7 @@ TransformFlush(
 #endif /* TCL_THREADS */
     {
 	if (InvokeTclMethod(rtPtr, "flush", NULL, NULL, &resObj)!=TCL_OK) {
-	    Tcl_SetChannelError(rtPtr->chan, resObj);
+	    TransformSetError(rtPtr, resObj);
 	    Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
 	    *errorCodePtr = EINVAL;
 	    return 0;
@@ -3327,6 +3430,7 @@ TransformLimit(
     int *maxPtr)
 {
     Tcl_Obj *resObj;
+    Tcl_Interp *interp;		/* Handler interp, held across the call */
     Tcl_InterpState sr;		/* State of handler interp */
 
     /*
@@ -3354,26 +3458,45 @@ TransformLimit(
     /* ASSERT: rtPtr->method & FLAG(METH_WRITE) */
     /* ASSERT: rtPtr->mode & TCL_WRITABLE */
 
+    /*
+     * The handler may delete its interpreter: hold it until it is no longer
+     * used here.
+     */
+
+    interp = rtPtr->interp;
+    Tcl_Preserve(interp);
+
     if (InvokeTclMethod(rtPtr, "limit?", NULL, NULL, &resObj) != TCL_OK) {
-	Tcl_SetChannelError(rtPtr->chan, resObj);
+	TransformSetError(rtPtr, resObj);
 	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
 	*errorCodePtr = EINVAL;
+	Tcl_Release(interp);
 	return 0;
     }
 
-    sr = Tcl_SaveInterpState(rtPtr->interp, 0 /* Dummy */);
-
-    if (Tcl_GetIntFromObj(rtPtr->interp, resObj, maxPtr) != TCL_OK) {
+    if (Tcl_InterpDeleted(interp)) {
 	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
-	Tcl_SetChannelError(rtPtr->chan, MarshallError(rtPtr->interp));
+	TransformSetError(rtPtr, Tcl_NewStringObj(msg_send_dstlost, -1));
+	*errorCodePtr = EINVAL;
+	Tcl_Release(interp);
+	return 0;
+    }
+
+    sr = Tcl_SaveInterpState(interp, 0 /* Dummy */);
+
+    if (Tcl_GetIntFromObj(interp, resObj, maxPtr) != TCL_OK) {
+	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
+	TransformSetError(rtPtr, MarshallError(interp));
 	*errorCodePtr = EINVAL;
 
-	Tcl_RestoreInterpState(rtPtr->interp, sr);
+	Tcl_RestoreInterpState(interp, sr);
+	Tcl_Release(interp);
 	return 0;
     }
 
     Tcl_DecrRefCount(resObj);		/* Remove reference held from invoke */
-    Tcl_RestoreInterpState(rtPtr->interp, sr);
+    Tcl_RestoreInterpState(interp, sr);
+    Tcl_Release(interp);
     return 1;
 }
 

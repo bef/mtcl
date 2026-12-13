@@ -3327,9 +3327,17 @@ TransformInput(
 	unsigned int n;
 	int decBytes;
 
-	/* if starting from scratch or continuation after full decompression */
-	if (!chanDataPtr->inStream.avail_in) {
-	    /* buffer to start, we can read to whole available buffer */
+	/*
+	 * Move any input still pending to the start of the buffer, so that
+	 * new input goes after it and next_in + avail_in stays within the
+	 * buffer.
+	 */
+
+	if (chanDataPtr->inStream.next_in != (Bytef *) chanDataPtr->inBuffer) {
+	    if (chanDataPtr->inStream.avail_in) {
+		memmove(chanDataPtr->inBuffer, chanDataPtr->inStream.next_in,
+			chanDataPtr->inStream.avail_in);
+	    }
 	    chanDataPtr->inStream.next_in = (Bytef *) chanDataPtr->inBuffer;
 	}
 	/*
@@ -3347,20 +3355,20 @@ TransformInput(
 	 */
 
 	/* Check free buffer size and adjust size of next chunk to read. */
-	n = chanDataPtr->inAllocated - ((char *)
-		chanDataPtr->inStream.next_in - chanDataPtr->inBuffer);
-	if (n <= 0) {
+	if ((size_t) chanDataPtr->inStream.avail_in >= chanDataPtr->inAllocated) {
 	    /* Normally unreachable: not enough input buffer to uncompress.
 	     * Todo: firstly try to realloc inBuffer upto MAX_BUFFER_SIZE.
 	     */
 	    *errorCodePtr = ENOBUFS;
 	    return -1;
 	}
+	n = chanDataPtr->inAllocated - chanDataPtr->inStream.avail_in;
 	if (n > chanDataPtr->readAheadLimit) {
 	    n = chanDataPtr->readAheadLimit;
 	}
 	readBytes = Tcl_ReadRaw(chanDataPtr->parent,
-		(char *) chanDataPtr->inStream.next_in, n);
+		(char *) chanDataPtr->inStream.next_in
+		+ chanDataPtr->inStream.avail_in, n);
 	if (HaveFlag(chanDataPtr, STREAM_CLOSED)) {
 	    *errorCodePtr = EBADF;
 	    return -1;
