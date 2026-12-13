@@ -3550,6 +3550,71 @@ test interp-34.15 {time limit callback entering the event loop: Bug 3027822, 304
     rename cb1 {}
 } -result {0 1}
 
+# Index arithmetic with bignum operands ("1+99999999999999999999") must not
+# evaluate anything: no limit check may fail inside it, and no limit handler
+# may run while a list command holds a value without a reference.
+test interp-34.16 {index arithmetic with bignums, limit already reached} -setup {
+    set i [interp create]
+    interp alias $i arm {} apply {{i} {
+	$i limit command -value [$i eval {info cmdcount}] -granularity 1
+    }} $i
+    # A new index value each time, so that no parsed index is reused.
+    $i eval {proc index {} {string cat 99999999999999999999 - 99999999999999999999}}
+    set result {}
+} -body {
+    foreach index {1+99999999999999999999 99999999999999999999-99999999999999999999 0--9223372036854775808} {
+	$i limit command -value [$i eval {info cmdcount}] -granularity 1
+	lappend result [catch {$i eval [list lindex {a b} $index]} msg] $msg
+	$i limit command -value {}
+    }
+    foreach script {
+	{set x [list [list a b] c]; set I [index]; arm; lset x 0 $I Z}
+	{set x [list [list a b] c]; set I [index]; arm; lindex $x 0 $I}
+	{set I [index]; arm; string index abc $I}
+    } {
+	lappend result [catch {$i eval $script} msg] $msg
+	$i limit command -value {}
+    }
+    set result
+} -cleanup {
+    interp delete $i
+    unset -nocomplain i result index script msg
+} -result [list {*}[lrepeat 3 1 {command count limit exceeded}] 0 {{Z b} c} 0 a 0 a]
+test interp-34.17 {index arithmetic with bignums runs no limit handler} -setup {
+    set i [interp create]
+    proc cb1 {i} {
+	$i limit command -value {} -command {}
+	# Note what the handler sees (without keeping a reference to it), then
+	# drop or shimmer the values the list commands work on.
+	lappend ::result [$i eval {format %s|%s $x $y}]
+	$i eval {set x 0; dict size $y}
+    }
+    interp alias $i arm {} apply {{i} {
+	$i limit command -value [$i eval {info cmdcount}] -granularity 1 \
+	    -command [list cb1 $i]
+    }} $i
+    # A new index value each time, so that no parsed index is reused.
+    $i eval {proc index {} {string cat 99999999999999999999 - 99999999999999999999}}
+    set result {}
+} -body {
+    # The command at the end is not compiled: the limit is checked after it.
+    foreach script {
+	{set x [list [list a b] c]; set I [index]; arm; lset x 0 $I Z}
+	{set x [list [list a b] c]; set I [index]; arm; lpop x $I}
+	{set x [list [list a b] c]; set I [index]; set c ledit; arm; $c x $I 0 Z}
+	{set y [list a b c d]; set I [index]; arm; lsearch -start $I $y c}
+    } {
+	$i eval {set x {}; set y {}}
+	lappend result [catch {$i eval "$script; set c list; \$c"} msg]
+	$i limit command -value {} -command {}
+    }
+    set result
+} -cleanup {
+    interp delete $i
+    rename cb1 {}
+    unset -nocomplain i result script msg
+} -result {{{Z b} c|} 0 c| 0 {Z c|} 0 {|a b c d} 0}
+
 test interp-35.1 {interp limit syntax} -body {
     interp limit
 } -returnCodes error -result {wrong # args: should be "interp limit path limitType ?-option value ...?"}

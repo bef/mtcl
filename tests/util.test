@@ -746,6 +746,31 @@ test util-9.58 {Tcl_GetIntForIndex} -body {
 test util-9.59 {Tcl_GetIntForIndex} {
     string index abcd 0-0x10000000000000000
 } {}
+# Index arithmetic on operands outside the wide integer range
+test util-9.60 {Tcl_GetIntForIndex: bignum arithmetic} {
+    list [string index abcd 99999999999999999999-99999999999999999998] \
+	[string index abcd -99999999999999999999+100000000000000000001] \
+	[string index abcd 0x10000000000000002-0x10000000000000000] \
+	[string index abcd 3--9223372036854775808] \
+	[string index abcd -9223372036854775806--9223372036854775808] \
+	[string index abcd 99999999999999999999+-99999999999999999998]
+} {b c c {} c b}
+test util-9.61 {Tcl_GetIntForIndex: bignum arithmetic out of range} {
+    list [string index abcd 1+99999999999999999999] \
+	[string index abcd 1-99999999999999999999] \
+	[lindex {a b} 1+99999999999999999999] \
+	[lrange {a b c} -99999999999999999999+99999999999999999999 1-0x10000000000000000]
+} {{} {} {} {}}
+test util-9.62 {Tcl_GetIntForIndex: bignum arithmetic, lset} {
+    # One index (parsed with no interpreter) and two indices
+    set l {{a b} c}
+    list [lset l 99999999999999999999-99999999999999999998 Z] \
+	[lset l 0 99999999999999999999-99999999999999999999 Y] \
+	[lset l 0 99999999999999999999-99999999999999999998 X]
+} {{{a b} Z} {{Y b} Z} {{Y X} Z}}
+test util-9.63 {Tcl_GetIntForIndex: bignum arithmetic, bad operand} -body {
+    string index abcd 99999999999999999999+1x
+} -returnCodes error -result {bad index "99999999999999999999+1x": must be integer?[+-]integer? or end?[+-]integer?}
 
 test util-10.1 {Tcl_PrintDouble - rounding} {ieeeFloatingPoint} {
     convertDouble 0x0000000000000000

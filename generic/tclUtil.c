@@ -3464,9 +3464,7 @@ TclFormatInt(
  *	index value held in *objPtr. The parsing supports all values
  *	recognized as any size of integer, and the syntaxes end[-+]$integer
  *	and $integer[-+]$integer. The argument endValue is used to give
- *	the meaning of the literal index value "end". Index arithmetic
- *	on arguments outside the wide integer range are only accepted
- *	when interp is a working interpreter, not NULL.
+ *	the meaning of the literal index value "end".
  *
  * Results:
  *	When parsing of *objPtr successfully recognizes an index value,
@@ -3719,21 +3717,48 @@ GetEndOffsetFromObj(
 			}
 		    } else {
 			/*
-			 * At least one is big, do bignum math. Little reason to
-			 * value performance here. Re-use code.  Parse has verified
-			 * objPtr is an expression. Compute it.
+			 * At least one is big, do bignum math: parse both
+			 * integers again as bignums and add them. Don't evaluate
+			 * the index as an expression: that would run limit
+			 * checks and handlers in the middle of index parsing,
+			 * where callers hold values without a reference.
 			 */
 
 			Tcl_Obj *sum;
+			mp_int big1, big2;
+			mp_err err;
 
 		    extreme:
-			if (interp) {
-			    Tcl_ExprObj(interp, objPtr, &sum);
-			} else {
-			    Tcl_Interp *compute = Tcl_CreateInterp();
-			    Tcl_ExprObj(compute, objPtr, &sum);
-			    Tcl_DeleteInterp(compute);
+			if ((TclParseNumber(NULL, objPtr, NULL, bytes,
+				opPtr - bytes, NULL, TCL_PARSE_INTEGER_ONLY)
+				!= TCL_OK)
+				|| (Tcl_GetBignumFromObj(NULL, objPtr, &big1)
+				!= TCL_OK)) {
+			    TclFreeInternalRep(objPtr);
+			    goto parseError;
 			}
+			if ((TclParseNumber(NULL, objPtr, NULL, opPtr + 1,
+				TCL_INDEX_NONE, NULL, TCL_PARSE_INTEGER_ONLY)
+				!= TCL_OK)
+				|| (Tcl_GetBignumFromObj(NULL, objPtr, &big2)
+				!= TCL_OK)) {
+			    mp_clear(&big1);
+			    TclFreeInternalRep(objPtr);
+			    goto parseError;
+			}
+			TclFreeInternalRep(objPtr);
+			if (*opPtr == '-') {
+			    err = mp_sub(&big1, &big2, &big1);
+			} else {
+			    err = mp_add(&big1, &big2, &big1);
+			}
+			mp_clear(&big2);
+			if (err != MP_OKAY) {
+			    mp_clear(&big1);
+			    goto parseError;
+			}
+			sum = Tcl_NewBignumObj(&big1);
+			Tcl_IncrRefCount(sum);
 			Tcl_GetNumberFromObj(NULL, sum, &cd, &numType);
 
 			if (numType == TCL_NUMBER_INT) {
