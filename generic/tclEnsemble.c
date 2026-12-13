@@ -1764,6 +1764,10 @@ NsEnsembleImplementationCmdNR(
     int reparseCount = 0;	/* Number of reparses. */
     Tcl_Obj *errorObj;		/* Used for building error messages. */
     Tcl_Obj *subObj;
+    Tcl_Size numParameters;	/* The number of parameters objc was checked
+				 * against. An unknown handler may change the
+				 * ensemble's, but its result is dispatched
+				 * with this one. */
     Tcl_Size subIdx;
 
     /*
@@ -1772,7 +1776,8 @@ NsEnsembleImplementationCmdNR(
      */
 
   restartEnsembleParse:
-    subIdx = 1 + ensemblePtr->numParameters;
+    numParameters = ensemblePtr->numParameters;
+    subIdx = 1 + numParameters;
     if (objc < subIdx + 1) {
 	/*
 	 * No subcommand argument. Make error message.
@@ -1954,10 +1959,9 @@ NsEnsembleImplementationCmdNR(
 	    copyPtr = Tcl_NewListObj(objc - 2 + prefixObjc, NULL);
 	    Tcl_ListObjAppendList(NULL, copyPtr, prefixObj);
 	    Tcl_ListObjReplace(NULL, copyPtr, LIST_MAX, 0,
-		    ensemblePtr->numParameters, objv + 1);
+		    numParameters, objv + 1);
 	    Tcl_ListObjReplace(NULL, copyPtr, LIST_MAX, 0,
-		    objc - 2 - ensemblePtr->numParameters,
-		    objv + 2 + ensemblePtr->numParameters);
+		    objc - 2 - numParameters, objv + 2 + numParameters);
 	}
 	Tcl_IncrRefCount(copyPtr);
 	TclNRAddCallback(interp, TclNRReleaseValues, copyPtr, NULL, NULL, NULL);
@@ -1969,8 +1973,8 @@ NsEnsembleImplementationCmdNR(
 	 * count both as inserted and removed arguments.
 	 */
 
-	if (TclInitRewriteEnsemble(interp, 2 + ensemblePtr->numParameters,
-		prefixObjc + ensemblePtr->numParameters, objv)) {
+	if (TclInitRewriteEnsemble(interp, 2 + numParameters,
+		prefixObjc + numParameters, objv)) {
 	    TclNRAddCallback(interp, TclClearRootEnsemble,
 		    NULL, NULL, NULL, NULL);
 	}

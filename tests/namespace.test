@@ -3436,6 +3436,55 @@ test namespace-53.11 {ensembles: nested rewrite} -setup {
     namespace delete ns
     unset -nocomplain msg
 } -result {1 {wrong # args: should be "ns x 1 z2 a2"}}
+test namespace-53.12 {ensemble: unknown handler adding -parameters,\
+  then returning a command} -setup {
+    namespace eval ns {
+	proc Magic {ensemble subcmd args} {
+	    namespace ensemble configure $ensemble\
+	      -parameters {p1 p2 p3 p4 p5 p6 p7 p8}
+	    list ::list
+	}
+	namespace ensemble create -map {a ::list} -unknown ::ns::Magic
+    }
+} -body {
+    list [ns zz y] [namespace ensemble configure ns -parameters]
+} -cleanup {
+    namespace delete ns
+} -result {y {p1 p2 p3 p4 p5 p6 p7 p8}}
+test namespace-53.13 {ensemble: unknown handler adding -parameters,\
+  then returning a command, compiled caller} -setup {
+    namespace eval ns {
+	proc Magic {ensemble subcmd args} {
+	    namespace ensemble configure $ensemble\
+	      -parameters {p1 p2 p3 p4 p5 p6 p7 p8}
+	    list ::list
+	}
+	namespace ensemble create -map {a ::list} -unknown ::ns::Magic
+    }
+} -body {
+    apply {{} {
+	list [list a b c d e f g h i j k l] [ns zz y]
+    }}
+} -cleanup {
+    namespace delete ns
+} -result {{a b c d e f g h i j k l} y}
+test namespace-53.14 {ensemble: unknown handler adding -parameters,\
+  then wrong # args for the command it returns} -setup {
+    namespace eval ns {
+	proc Magic {ensemble subcmd args} {
+	    namespace ensemble configure $ensemble\
+	      -parameters {p1 p2 p3 p4 p5 p6 p7 p8}
+	    list ::set
+	}
+	namespace ensemble create -map {a ::list} -unknown ::ns::Magic
+    }
+} -body {
+    apply {{} {
+	list [list a b c d e f g h i j k l] [ns zz]
+    }}
+} -cleanup {
+    namespace delete ns
+} -returnCodes error -result {wrong # args: should be "ns zz varName ?newValue?"}
 
 test namespace-54.1 {leak on namespace deletion} -constraints {memory} \
 -setup {
