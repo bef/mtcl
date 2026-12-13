@@ -125,6 +125,16 @@
   #define CFG_RUNTIME_INCDIR CFG_INSTALL_INCDIR
 #endif
 
+/*
+ * The build ID (modular-tcl's tools/build.sh): a hash of what the core is
+ * built from. Modules that use the core's internal structures compare it
+ * with their own (AssocData TCL_BUILD_ID_KEY) and refuse another core.
+ */
+
+#ifdef TCL_HAVE_BUILD_ID
+#   include "tclBuildId.h"
+#endif
+
 static Tcl_Config const cfg[] = {
     {"debug",			CFG_DEBUG},
     {"threaded",		CFG_THREADED},
@@ -154,6 +164,10 @@ static Tcl_Config const cfg[] = {
     {"includedir,install",	CFG_INSTALL_INCDIR},
     {"docdir,install",		CFG_INSTALL_DOCDIR},
 
+#ifdef TCL_HAVE_BUILD_ID
+    {"buildid",			TCL_BUILD_ID},
+#endif
+
     /* Last entry, closes the array */
     {NULL, NULL}
 };
@@ -164,6 +178,9 @@ TclInitEmbeddedConfigurationInformation(
 				 * registered in. */
 {
     Tcl_RegisterConfig(interp, "tcl", cfg, TCL_CFGVAL_ENCODING);
+#ifdef TCL_HAVE_BUILD_ID
+    Tcl_SetAssocData(interp, TCL_BUILD_ID_KEY, NULL, (void *) TCL_BUILD_ID);
+#endif
 }
 
 /*

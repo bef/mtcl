@@ -16,6 +16,9 @@
  */
 
 #include "tclInt.h"
+#if defined(TCL_MOD_OO) && !defined(TCL_MOD_OO_OFF)
+#   include "tclOOCore.h"
+#endif
 
 MODULE_SCOPE char *tclEmptyStringRep;
 
@@ -946,6 +949,53 @@ SelectPackageFinal(
 /*
  *----------------------------------------------------------------------
  *
+ * PresentOo --
+ *
+ *	TclOO is set up on first use (tclOOCore.c); with TclOO built in, its
+ *	packages TclOO and tcl::oo are present from the start. So asking
+ *	whether one of them is present is a first use: this sets up TclOO if
+ *	the package is not provided yet. If that fails, the package is not
+ *	present.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	May load tcl::oo. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+PresentOo(
+    Tcl_Interp *interp,
+    const char *name)
+{
+#if defined(TCL_MOD_OO) && !defined(TCL_MOD_OO_OFF)
+    Interp *iPtr = (Interp *) interp;
+    Tcl_HashEntry *hPtr;
+    Tcl_InterpState state;
+
+    if (strcmp(name, "TclOO") != 0 && strcmp(name, "tcl::oo") != 0) {
+	return;
+    }
+    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
+    if (hPtr != NULL
+	    && ((Package *)Tcl_GetHashValue(hPtr))->version != NULL) {
+	return;
+    }
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    (void) TclModuleRequire(interp, &tclOOModule);
+    (void) Tcl_RestoreInterpState(interp, state);
+#else
+    (void) interp;
+    (void) name;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Tcl_PkgPresent / Tcl_PkgPresentEx --
  *
  *	Checks to see whether the specified package is present. If it is not
@@ -998,6 +1048,7 @@ Tcl_PkgPresentEx(
     Tcl_HashEntry *hPtr;
     Package *pkgPtr;
 
+    PresentOo(interp, name);
     hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
     if (hPtr) {
 	pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
@@ -1268,6 +1319,7 @@ TclNRPackageObjCmd(
 	    name = argv2;
 	}
 
+	PresentOo(interp, name);
 	hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
 	if (hPtr != NULL) {
 	    pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
@@ -2296,6 +2348,64 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
+#ifdef TCL_REGISTER_CORE_MODULES
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclRegisterCoreModules --
+ *
+ *	Registers the [package ifneeded] entries of the core modules that
+ *	modular-tcl's tools/install.sh installed for this build: sources
+ *	core-<build ID>/pkgIndex.tcl of [info library] or, if that has none,
+ *	of the configured install directory of the script library (the
+ *	modules belong to the binary, while TCL_LIBRARY may point at another
+ *	script library, such as the source tree's in TEA's make test), with
+ *	dir set to its directory. Its entries replace the ones that the
+ *	[package unknown] handler registered for the same versions, such as
+ *	those of a module built for another core found on the package path.
+ *	Does nothing in a safe interpreter.
+ *
+ * Results:
+ *	None; errors are ignored.
+ *
+ * Side effects:
+ *	May define [package ifneeded] entries. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclRegisterCoreModules(
+    Tcl_Interp *interp)
+{
+    const char *id;
+    Tcl_InterpState state;
+    Tcl_Obj *scriptObj;
+
+    if (Tcl_IsSafe(interp)) {
+	return;
+    }
+    id = (const char *) Tcl_GetAssocData(interp, TCL_BUILD_ID_KEY, NULL);
+    if (id == NULL) {
+	return;
+    }
+    scriptObj = Tcl_ObjPrintf("::apply {{install id} {"
+	    "set dirs {}; "
+	    "if {![::catch {::info library} lib]} {"
+	    "::lappend dirs [::file join $lib core-$id]}; "
+	    "::lappend dirs [::file join $install core-$id]; "
+	    "foreach dir $dirs {"
+	    "if {[::file isfile [::file join $dir pkgIndex.tcl]]} {"
+	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]; return"
+	    "}}}} [::tcl::pkgconfig get scriptdir,install] %s", id);
+    Tcl_IncrRefCount(scriptObj);
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    (void) Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
+    (void) Tcl_RestoreInterpState(interp, state);
+    Tcl_DecrRefCount(scriptObj);
+}
+#endif /* TCL_REGISTER_CORE_MODULES */
+
 #ifdef TCL_MOD_HELPERS
 /*
  * Helpers for core parts that are packages ("modules") in this build, such
@@ -2381,6 +2491,11 @@ ModuleLoadInterp(
     while (loader != NULL && Tcl_IsSafe(loader)) {
 	loader = Tcl_GetParent(loader);
     }
+#ifdef TCL_REGISTER_CORE_MODULES
+    if (loader != NULL) {
+	TclRegisterCoreModules(loader);
+    }
+#endif
     if (loader == interp) {
 	return (Tcl_PkgRequireEx(interp, modPtr->package, NULL, 0, NULL)
 		== NULL) ? TCL_ERROR : TCL_OK;

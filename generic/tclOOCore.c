@@ -344,9 +344,10 @@ TclOOGetHooks(
  *	[package ifneeded] entries: loads the package. TclOO requires
  *	tcl::oo, which provides both. A safe interpreter loads tcl::oo
  *	through its nearest ancestor that is not safe (TclModuleRequire). Any
- *	other interpreter looks for the package's own [package ifneeded] entry
- *	with the [package unknown] handler, as [package require] does, and
- *	runs it.
+ *	other interpreter takes the package's own [package ifneeded] entry
+ *	from the core modules installed for this build (TclRegisterCoreModules,
+ *	with a build ID), or else looks for it with the [package unknown]
+ *	handler, as [package require] does, and runs it.
  *
  * Results:
  *	A standard Tcl result.
@@ -369,7 +370,7 @@ OoLoadObjCmd(
     Interp *iPtr = (Interp *) interp;
     Tcl_Obj *cmdObj, *scriptObj;
     const char *script;
-    int index, code;
+    int index, code, scan = 1;
 
     if (objc != 2) {
 	Tcl_WrongNumArgs(interp, 1, objv, "package");
@@ -395,12 +396,32 @@ OoLoadObjCmd(
     }
 
     /*
+     * The core modules installed for this build come first: their entry
+     * for tcl::oo replaces this one, and then no scan is needed.
+     */
+
+#ifdef TCL_REGISTER_CORE_MODULES
+    TclRegisterCoreModules(interp);
+    cmdObj = Tcl_NewStringObj(
+	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);
+    Tcl_IncrRefCount(cmdObj);
+    code = Tcl_EvalObjEx(interp, cmdObj, TCL_EVAL_GLOBAL);
+    Tcl_DecrRefCount(cmdObj);
+    if (code != TCL_OK) {
+	return code;
+    }
+    script = TclGetString(Tcl_GetObjResult(interp));
+    scan = (script[0] == '\0' || strcmp(script, OO_IFNEEDED_LOAD) == 0);
+    Tcl_ResetResult(interp);
+#endif
+
+    /*
      * Run the [package unknown] handler as PkgRequireCoreStep1 does. It
      * replaces this entry with the package's own, if it finds one; changing
      * the entry that [package require] is running is safe, it runs a copy.
      */
 
-    if (iPtr->packageUnknown != NULL) {
+    if (scan && iPtr->packageUnknown != NULL) {
 	cmdObj = Tcl_ObjPrintf("%s tcl::oo %s", iPtr->packageUnknown,
 		TCLOO_PATCHLEVEL);
 	Tcl_IncrRefCount(cmdObj);

@@ -841,6 +841,11 @@ Tcl_Init(
     result = RunPreInitScript(interp);
     TclpSetInitialEncodings(); /* Even if above failed */
 
+#ifdef TCL_REGISTER_CORE_MODULES
+    if (result == TCL_OK) {
+	TclRegisterCoreModules(interp);
+    }
+#endif
     if (result == TCL_OK) {
 	/* Callbacks registered via Tcl_RegisterPostInitProc */
 	result = TclCallPostInitProcs(interp);
