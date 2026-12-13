@@ -3905,11 +3905,11 @@ Utf16ToUtfProc(
 		if (PROFILE_REPLACE(flags)) {
 		    /*
 		     * Previous loop wrote a single byte to mark the high surrogate.
-		     * Replace it with the replacement character.
+		     * Replace it with the replacement character. The loop
+		     * counts it, as this pass consumes no input.
 		     */
 		    ch = UNICODE_REPLACE_CHAR;
 		    dst--;
-		    numChars++;
 		    dst += Tcl_UniCharToUtf(ch, dst);
 		} else {
 		    /*

@@ -1256,6 +1256,20 @@ test encoding-32.6 {Utf16ToUtfProc, tcl8, two high surrogates, channel} -setup {
     file delete $path
     unset -nocomplain path f a b
 } -result {1 1}
+test encoding-32.7 {Utf16ToUtfProc, replace, lone high surrogate, channel char count} -setup {
+    set path [file join [temporaryDirectory] utf16hr]
+    set f [open $path wb]
+    puts -nonewline $f [string repeat \x00\xD8\x41\x00 4]
+    close $f
+    set f [open $path r]
+    fconfigure $f -encoding utf-16le -profile replace -translation lf
+} -body {
+    list [read $f 2] [read $f]
+} -cleanup {
+    close $f
+    file delete $path
+    unset -nocomplain path f
+} -result [list �A �A�A�A]
 
 test encoding-bug-6a3e2cb0f0-1 {Bug [6a3e2cb0f0] - invalid bytes in escape encodings} -body {
     encoding convertfrom -profile tcl8 iso2022-jp x\x1B\x7Aaby
