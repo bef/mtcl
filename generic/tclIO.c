@@ -9971,9 +9971,19 @@ MBEvent(
     Tcl_Channel outChan = (Tcl_Channel) csPtr->writePtr;
     ChannelState *inStatePtr = csPtr->readPtr->state;
 
+    /*
+     * Every driver call below, including the watch calls of the channel
+     * handler functions, may run a script that stops the copy (StopCopy),
+     * which may free csPtr: hold a reference, and stop once it is stopped.
+     */
+
+    csPtr->refCount++;
     if (mask & TCL_WRITABLE) {
 	Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
 	Tcl_DeleteChannelHandler(outChan, MBEvent, csPtr);
+	if (CopyStopped(csPtr)) {
+	    goto done;
+	}
 	switch (MBWrite(csPtr)) {
 	case TCL_OK:
 	    MBCallback(csPtr, NULL);
@@ -9988,12 +9998,17 @@ MBEvent(
 	    if (IsBufferFull(inStatePtr->inQueueHead)
 		    || !Tcl_InputBlocked(inChan)) {
 		Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
+		if (CopyStopped(csPtr)) {
+		    goto done;
+		}
 	    }
 
 	    /* Successful read -- set up to write the bytes we read */
 	    Tcl_CreateChannelHandler(outChan, TCL_WRITABLE, MBEvent, csPtr);
 	}
     }
+  done:
+    CopyDecrRefCount(csPtr);
 }
 
 static int
@@ -10009,6 +10024,9 @@ MBRead(
     }
 
     code = GetInput(inStatePtr->topChanPtr);
+    if (CopyStopped(csPtr)) {
+	return TCL_BREAK;
+    }
     if (code == 0 || GotFlag(inStatePtr, CHANNEL_BLOCKED)) {
 	return TCL_OK;
     } else {
@@ -10082,6 +10100,9 @@ MBWrite(
     }
 
     code = FlushChannel(csPtr->interp, outStatePtr->topChanPtr, 0);
+    if (CopyStopped(csPtr)) {
+	return TCL_BREAK;
+    }
     if (code) {
 	MBError(csPtr, TCL_WRITABLE, code);
 	return TCL_ERROR;
@@ -10098,43 +10119,67 @@ MoveBytes(
 {
     ChannelState *outStatePtr = csPtr->writePtr->state;
     ChannelBuffer *bufPtr = outStatePtr->curOutPtr;
-    int errorCode;
+    Tcl_Interp *interp = csPtr->interp;
+    bool background = (csPtr->cmdPtr != NULL);
+    int code = TCL_OK;
 
+    /*
+     * The driver calls may run a script that stops the copy (StopCopy),
+     * which may free csPtr: hold a reference while csPtr is used.
+     */
+
+    csPtr->refCount++;
     if (bufPtr && BytesLeft(bufPtr)) {
 	/* If we start with unflushed bytes in the destination
 	 * channel, flush them out of the way first. */
 
-	errorCode = FlushChannel(csPtr->interp, outStatePtr->topChanPtr, 0);
-	if (errorCode != 0) {
+	int errorCode = FlushChannel(interp, outStatePtr->topChanPtr, 0);
+
+	if (CopyStopped(csPtr)) {
+	    code = TCL_BREAK;
+	} else if (errorCode != 0) {
 	    MBError(csPtr, TCL_WRITABLE, errorCode);
-	    return TCL_ERROR;
+	    code = TCL_ERROR;
 	}
     }
 
-    if (csPtr->cmdPtr) {
+    if (code != TCL_OK) {
+	/* Stopped or failed. */
+    } else if (background) {
 	Tcl_Channel inChan = (Tcl_Channel) csPtr->readPtr;
 	Tcl_CreateChannelHandler(inChan, TCL_READABLE, MBEvent, csPtr);
-	return TCL_OK;
+    } else {
+	while (1) {
+	    code = MBRead(csPtr);
+	    if (code != TCL_OK) {
+		break;
+	    }
+	    code = MBWrite(csPtr);
+	    if (code == TCL_OK) {
+		Tcl_SetObjResult(interp, Tcl_NewWideIntObj(csPtr->total));
+		StopCopy(csPtr);
+		break;
+	    }
+	    if (code != TCL_CONTINUE) {
+		break;
+	    }
+	}
     }
 
-    while (1) {
-	int code;
+    /*
+     * A synchronous copy stopped by a script: report it, as CopyData does.
+     */
 
-	if (TCL_ERROR == MBRead(csPtr)) {
-	    return TCL_ERROR;
+    if (code == TCL_BREAK) {
+	code = TCL_OK;
+	if (interp && !background) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed during the copy", TCL_AUTO_LENGTH));
+	    code = TCL_ERROR;
 	}
-	code = MBWrite(csPtr);
-	if (code == TCL_OK) {
-	    Tcl_SetObjResult(csPtr->interp, Tcl_NewWideIntObj(csPtr->total));
-	    StopCopy(csPtr);
-	    return TCL_OK;
-	}
-	if (code == TCL_ERROR) {
-	    return TCL_ERROR;
-	}
-	/* code == TCL_CONTINUE --> continue the loop */
     }
-    return TCL_OK;	/* Silence compiler warnings */
+    CopyDecrRefCount(csPtr);
+    return code;
 }
 
 static int
@@ -10438,6 +10483,11 @@ CopyData(
     if (CopyStopped(csPtr)) {
 	if (errObj) {
 	    Tcl_BounceRefCount(errObj);
+	}
+	if (!cmdPtr && interp) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed during the copy", TCL_AUTO_LENGTH));
+	    result = TCL_ERROR;
 	}
 	goto done;
     }

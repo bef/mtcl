@@ -2562,6 +2562,97 @@ test iocmd-32.7 {a read handler closes the copy's output and starts a second cop
     rename cb {}
     unset -nocomplain n r in rd1 out1 rd2 out2 cmd timer done
 } -result {{cb2 0} 1}
+test iocmd-32.8 {the same with binary channels (copy without translation)} -setup {
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {"read" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan read]
+		}
+	    }
+	    read {
+		if {[incr ::n] == 1} {
+		    close $::out1
+		    fcopy $::in $::out2 -command [list cb cb2]
+		}
+		return ""
+	    }
+	}
+    }
+    proc w {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    watch {
+		if {"write" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan write]
+		}
+	    }
+	    write {string length [lindex $args 0]}
+	}
+    }
+    proc cb {name args} {
+	lappend ::r $name {*}$args
+	if {$name eq "cb2"} {set ::done 1}
+    }
+    set n 0
+    set r {}
+    set in [chan create read h]
+    set out1 [chan create write w]
+    set out2 [chan create write w]
+    foreach ch [list $in $out1 $out2] {
+	fconfigure $ch -translation binary
+    }
+    set cmd [list cb cb1]
+    set timer [after 2000 {set ::done timeout}]
+} -body {
+    fcopy $in $out1 -command $cmd
+    vwait ::done
+    list $r $done
+} -cleanup {
+    after cancel $timer
+    foreach ch [list $in $out2] {
+	catch {close $ch}
+    }
+    rename h {}
+    rename w {}
+    rename cb {}
+    unset -nocomplain n r in out1 out2 cmd timer done ch
+} -result {{cb2 0} 1}
+foreach {n translation} {9 auto 10 binary} {
+    test iocmd-32.$n "a read handler closes the output of a synchronous copy ($translation)" -setup {
+	proc h {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read}}
+		read {
+		    if {[incr ::n] == 1} {
+			close $::out
+		    }
+		    return ""
+		}
+	    }
+	}
+	proc w {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch write}}
+		write {string length [lindex $args 0]}
+	    }
+	}
+	set n 0
+	set in [chan create read h]
+	set out [chan create write w]
+	foreach ch [list $in $out] {
+	    fconfigure $ch -translation $translation
+	}
+    } -body {
+	list [catch {fcopy $in $out} msg] $msg
+    } -cleanup {
+	catch {close $in}
+	rename h {}
+	rename w {}
+	unset -nocomplain n in out ch msg
+    } -result {1 {channel was closed during the copy}}
+}
 
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and
