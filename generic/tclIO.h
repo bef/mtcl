@@ -276,12 +276,16 @@ enum ChannelStateFlags {
     CHANNEL_CLOSEDWRITE = 1<<21,	/* Channel write side has been closed. No
 				 * further Tcl-level write IO on the channel
 				 * is allowed. */
-    CHANNEL_CLOSE_DONE = 1<<22	/* CloseChannel has closed the last channel of
+    CHANNEL_CLOSE_DONE = 1<<22,	/* CloseChannel has closed the last channel of
 				 * the stack: the state is about to be freed,
 				 * and is still there only for code that
 				 * holds it (Tcl_Preserve), such as a flush
 				 * whose driver ran the script that closed
 				 * the channel. */
+    CHANNEL_INPUT_BUSY = 1<<23	/* GetInput is in a driver read on this
+				 * channel. A nested GetInput (a read handler
+				 * that reads its own channel) would fill the
+				 * same buffer again, so it is refused. */
 };
 
 /*

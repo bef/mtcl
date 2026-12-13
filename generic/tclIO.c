@@ -7331,6 +7331,16 @@ GetInput(
     }
 
     /*
+     * A read handler that reads its own channel would fill, and credit, the
+     * buffer that the outer call is filling.
+     */
+
+    if (GotFlag(statePtr, CHANNEL_INPUT_BUSY)) {
+	Tcl_SetErrno(EBUSY);
+	return EBUSY;
+    }
+
+    /*
      * WARNING: There was once a comment here claiming that it was a bad idea
      * to make another call to the inputproc of a channel driver when EOF has
      * already been detected on the channel.  Through much of Tcl's history,
@@ -7413,17 +7423,26 @@ GetInput(
     }
 
     PreserveChannelBuffer(bufPtr);
+    SetFlag(statePtr, CHANNEL_INPUT_BUSY);
     nread = ChanRead(chanPtr, InsertPoint(bufPtr), toRead);
-    ReleaseChannelBuffer(bufPtr);
+    ResetFlag(statePtr, CHANNEL_INPUT_BUSY);
 
     if (nread < 0) {
 	result = Tcl_GetErrno();
     } else {
 	result = 0;
-	if (statePtr->inQueueTail != NULL) {
-	    statePtr->inQueueTail->nextAdded += nread;
+
+	/*
+	 * Credit the bytes to the buffer they were read into, and only while
+	 * it is still the tail of the queue: the driver can run a script that
+	 * consumed and recycled it.
+	 */
+
+	if (statePtr->inQueueTail == bufPtr) {
+	    bufPtr->nextAdded += nread;
 	}
     }
+    ReleaseChannelBuffer(bufPtr);
 
     return result;
 }

@@ -995,6 +995,30 @@ test iocmd-21.26 {[close] in [gets], and the channel's name shimmered} -setup {
     rename foo {}
     unset -nocomplain ::ch
 } -result {}
+test iocmd-21.27 {a read handler reads its own channel} -setup {
+    set ::calls 0
+    set ::nested {}
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    if {[incr ::calls] == 1} {
+		set ::nested [list [catch {read $chan 10} m] $m]
+	    }
+	    return [string repeat a [lindex $args 0]]
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    set a [read $::ch 4096]
+    set b [read $::ch 4096]
+    list [string length $a] [string length $b] \
+	[string equal $a$b [string repeat a 8192]] $::nested
+} -cleanup {
+    close $::ch
+    rename foo {}
+    unset -nocomplain ::ch ::calls ::nested a b
+} -match glob -result {4096 4096 1 {1 {error reading "rc*": *}}}
 
 # --- --- --- --------- --------- ---------
 # Helper commands to record the arguments to handler methods.
