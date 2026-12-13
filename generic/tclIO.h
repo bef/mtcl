@@ -114,6 +114,9 @@ typedef struct Channel {
     ChannelBuffer *inQueueTail;	/* Points at last buffer in input queue. */
 
     Tcl_Size refCount;
+    int holdsState;		/* ChannelFree preserved the state for the
+				 * holders of this closed channel; the last
+				 * TclChannelRelease releases it. */
 } Channel;
 
 /*
