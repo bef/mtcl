@@ -13,6 +13,8 @@
 #include "tclInt.h"
 #include <math.h>
 
+#if !defined(TCL_MOD_LSEQ) || defined(BUILD_lseq)
+
 /*
  * The structure below defines the arithmetic series Tcl object type by
  * means of procedures that can be invoked by generic object code.
@@ -1366,6 +1368,9 @@ ArithSeriesInOperation(
     }
     return TCL_OK;
 }
+#else /* TCL_MOD_LSEQ && !BUILD_lseq */
+#include "tclArithSeriesCore.c"
+#endif /* !TCL_MOD_LSEQ || BUILD_lseq */
 
 /*
  * Local Variables:

@@ -3882,7 +3882,7 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 #if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
-	|| defined(TCL_MOD_OO)
+	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -4081,6 +4081,21 @@ typedef struct {
 				/* NULL when the package is linked into the
 				 * core's program. */
 } TclRegexpHooks;
+#endif
+
+#ifdef TCL_MOD_LSEQ
+/*
+ * [lseq] and arithmetic series values as the package tcl::lseq
+ * (tclArithSeriesCore.c): the command and TclNewArithSeriesObj, which the
+ * bytecode engine's arithSeries instruction calls, forward to the
+ * package's functions. The series object type lives in the package.
+ */
+typedef struct {
+    Tcl_ObjCmdProc2 *lseqCmd;		/* [lseq] */
+    Tcl_Obj *(*newArithSeriesObj)(Tcl_Interp *interp, bool useDoubles,
+	    Tcl_Obj *startObj, Tcl_Obj *endObj, Tcl_Obj *stepObj,
+	    Tcl_Obj *lenObj);		/* TclNewArithSeriesObj */
+} TclLseqHooks;
 #endif
 MODULE_SCOPE Tcl_ObjCmdProc2 TclClockOldscanObjCmd;
 MODULE_SCOPE Tcl_ObjCmdProc2 Tcl_CloseObjCmd;

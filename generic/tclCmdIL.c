@@ -97,6 +97,7 @@ enum SortModes {
     SORTMODE_ASCII_NC = 8
 };
 
+#if !defined(TCL_MOD_LSEQ) || defined(BUILD_lseq)
 /*
  * Definitions for [lseq] command
  */
@@ -109,7 +110,9 @@ typedef enum {
 typedef enum {
     NoneArg, NumericArg, RangeKeywordArg, ErrArg, LastArg = 8
 } SequenceDecoded;
+#endif /* !TCL_MOD_LSEQ || BUILD_lseq */
 
+#ifndef BUILD_lseq
 /*
  * Forward declarations for procedures defined in this file:
  */
@@ -3876,7 +3879,9 @@ Tcl_LsearchObjCmd(
     }
     return result;
 }
+#endif /* !BUILD_lseq */
 
+#if !defined(TCL_MOD_LSEQ) || defined(BUILD_lseq)
 /*
  *----------------------------------------------------------------------
  *
@@ -4244,7 +4249,9 @@ Tcl_LseqObjCmd(
 
     return status;
 }
+#endif /* !TCL_MOD_LSEQ || BUILD_lseq */
 
+#ifndef BUILD_lseq
 /*
  *----------------------------------------------------------------------
  *
@@ -5389,6 +5396,7 @@ SelectObjFromSublist(
     }
     return objPtr;
 }
+#endif /* !BUILD_lseq */
 
 /*
  * Local Variables:
