@@ -2877,29 +2877,27 @@ Tcl_LremoveObjCmd(
 	    first = idx;
 	} else {
 	    /*
-	     * Note that this operation can't fail now; we know we have a list
-	     * and we're only ever contracting that list.
+	     * This can fail even though the list only gets shorter: an
+	     * abstract list may have to be converted to a real one first.
 	     */
 
 	    status = Tcl_ListObjReplace(interp, listObj, first, num, 0, NULL);
 	    if (status != TCL_OK) {
-		goto done;
+		break;
 	    }
 	    listLen -= num;
 	    num = 1;
 	    first = idx;
 	}
     }
-    if (num != 0) {
+    if ((status == TCL_OK) && (num != 0)) {
 	status = Tcl_ListObjReplace(interp, listObj, first, num, 0, NULL);
-	if (status != TCL_OK) {
-	    if (copied) {
-		Tcl_DecrRefCount(listObj);
-	    }
-	    goto done;
-	}
     }
-    Tcl_SetObjResult(interp, listObj);
+    if (status == TCL_OK) {
+	Tcl_SetObjResult(interp, listObj);
+    } else if (copied) {
+	Tcl_DecrRefCount(listObj);
+    }
 done:
     Tcl_Free(idxv);
     return status;
