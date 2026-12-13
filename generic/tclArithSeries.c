@@ -1068,8 +1068,13 @@ TclArithSeriesGetElements(
 		/* If this exists, it has already been populated */
 		objv = arithSeriesRepPtr->elements;
 	    } else {
-		/* Construct the elements array */
-		objv = (Tcl_Obj **) Tcl_Alloc(sizeof(Tcl_Obj *) * objc);
+		/*
+		 * Construct the elements array. A series can be longer than
+		 * any list (its length is only limited by TCL_SIZE_MAX), so
+		 * check the count before the size in bytes can wrap.
+		 */
+		objv = (objc > LIST_MAX) ? NULL : (Tcl_Obj **)
+			Tcl_AttemptAlloc(sizeof(Tcl_Obj *) * objc);
 		if (objv == NULL) {
 		    if (interp) {
 			Tcl_SetObjResult(interp, Tcl_NewStringObj(

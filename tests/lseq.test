@@ -1218,6 +1218,41 @@ test lseq-bug-999b6966b2-0 {Bug 999b6966b2 - lseq has incorrect results in edge 
     lmap i [lseq -9 9] { lseq 10 10 $i }
 } -result {10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10}
 
+# The element array of a series longer than a list can be: its size in bytes
+# must not wrap around.
+test lseq-4.22 {element array of a series longer than the longest list} -constraints has64BitLengths -body {
+    join [lseq 2305843009213693953]
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-4.22.32 {element array of a series longer than the longest list} -constraints has32BitLengths -body {
+    join [lseq 0x40000001]
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-4.23 {compiled {*} of a series longer than the longest list} -constraints has64BitLengths -setup {
+    proc lseqCount {args} {
+	llength $args
+    }
+    proc lseqExpand {} {
+	lseqCount {*}[lseq 2305843009213693953]
+    }
+} -body {
+    lseqExpand
+} -cleanup {
+    rename lseqExpand {}
+    rename lseqCount {}
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-4.23.32 {compiled {*} of a series longer than the longest list} -constraints has32BitLengths -setup {
+    proc lseqCount {args} {
+	llength $args
+    }
+    proc lseqExpand {} {
+	lseqCount {*}[lseq 0x40000001]
+    }
+} -body {
+    lseqExpand
+} -cleanup {
+    rename lseqExpand {}
+    rename lseqCount {}
+} -returnCodes error -result {max length of a Tcl list exceeded}
+
 # cleanup
 ::tcltest::cleanupTests
 
