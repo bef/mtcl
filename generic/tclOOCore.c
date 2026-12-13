@@ -400,7 +400,7 @@ OoLoadObjCmd(
      * for tcl::oo replaces this one, and then no scan is needed.
      */
 
-#ifdef TCL_HAVE_BUILD_ID
+#ifdef TCL_REGISTER_CORE_MODULES
     TclRegisterCoreModules(interp);
     cmdObj = Tcl_NewStringObj(
 	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);

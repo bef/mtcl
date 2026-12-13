@@ -3917,7 +3917,17 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
  */
 
 #define TCL_BUILD_ID_KEY "tcl::buildid"
+
+/*
+ * Only a script library on a file system (TCL_CORE_MODULE_DIR, which
+ * tools/build.sh sets for profiles with --disable-zipfs) can have a
+ * core-<build ID>/ directory.
+ */
+
+#   ifdef TCL_CORE_MODULE_DIR
+#	define TCL_REGISTER_CORE_MODULES 1
 MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
+#   endif
 #endif
 
 #ifdef TCL_MOD_UNICODE

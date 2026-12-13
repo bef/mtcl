@@ -841,7 +841,7 @@ Tcl_Init(
     result = RunPreInitScript(interp);
     TclpSetInitialEncodings(); /* Even if above failed */
 
-#ifdef TCL_HAVE_BUILD_ID
+#ifdef TCL_REGISTER_CORE_MODULES
     if (result == TCL_OK) {
 	TclRegisterCoreModules(interp);
     }

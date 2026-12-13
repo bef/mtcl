@@ -2348,7 +2348,7 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
-#ifdef TCL_HAVE_BUILD_ID
+#ifdef TCL_REGISTER_CORE_MODULES
 /*
  *----------------------------------------------------------------------
  *
@@ -2389,20 +2389,22 @@ TclRegisterCoreModules(
     if (id == NULL) {
 	return;
     }
-    scriptObj = Tcl_ObjPrintf("::apply {{lib install id} {"
-	    "foreach dir [::list [::file join $lib core-$id]"
-	    " [::file join $install core-$id]] {"
+    scriptObj = Tcl_ObjPrintf("::apply {{install id} {"
+	    "set dirs {}; "
+	    "if {![::catch {::info library} lib]} {"
+	    "::lappend dirs [::file join $lib core-$id]}; "
+	    "::lappend dirs [::file join $install core-$id]; "
+	    "foreach dir $dirs {"
 	    "if {[::file isfile [::file join $dir pkgIndex.tcl]]} {"
 	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]; return"
-	    "}}}} [::info library] [::tcl::pkgconfig get scriptdir,install] %s",
-	    id);
+	    "}}}} [::tcl::pkgconfig get scriptdir,install] %s", id);
     Tcl_IncrRefCount(scriptObj);
     state = Tcl_SaveInterpState(interp, TCL_OK);
     (void) Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
     (void) Tcl_RestoreInterpState(interp, state);
     Tcl_DecrRefCount(scriptObj);
 }
-#endif /* TCL_HAVE_BUILD_ID */
+#endif /* TCL_REGISTER_CORE_MODULES */
 
 #ifdef TCL_MOD_HELPERS
 /*
@@ -2489,7 +2491,7 @@ ModuleLoadInterp(
     while (loader != NULL && Tcl_IsSafe(loader)) {
 	loader = Tcl_GetParent(loader);
     }
-#ifdef TCL_HAVE_BUILD_ID
+#ifdef TCL_REGISTER_CORE_MODULES
     if (loader != NULL) {
 	TclRegisterCoreModules(loader);
     }
