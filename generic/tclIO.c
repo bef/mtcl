@@ -220,6 +220,8 @@ static Tcl_HashTable *	GetChannelTable(Tcl_Interp *interp);
 static int		GetInput(Channel *chanPtr);
 static void		PeekAhead(Channel *chanPtr, char **dstEndPtr,
 			    GetsState *gsPtr);
+static bool		BufferQueued(ChannelState *statePtr,
+			    ChannelBuffer *bufPtr);
 static Tcl_Size		ReadBytes(ChannelState *statePtr, Tcl_Obj *objPtr,
 			    Tcl_Size charsLeft);
 static Tcl_Size		ReadChars(ChannelState *statePtr, Tcl_Obj *objPtr,
@@ -5112,6 +5114,16 @@ Tcl_GetsObj(
 			    offset = eol - objPtr->bytes;
 			    dst = dstEnd;
 			    PeekAhead(chanPtr, &dstEnd, &gs);
+
+			    /*
+			     * The peek can run a read handler that discarded
+			     * the input queue or closed the channel, leaving
+			     * gs.bufPtr NULL or freed.
+			     */
+
+			    if (!BufferQueued(statePtr, gs.bufPtr)) {
+				goto restore;
+			    }
 			    eol = objPtr->bytes + offset;
 			}
 
@@ -5904,7 +5916,12 @@ PeekAhead(
     if (FilterInputBytes(chanPtr, gsPtr) == 0) {
 	*dstEndPtr = *gsPtr->dstPtr + gsPtr->bytesWrote;
     }
-    if (blockModeProc != NULL) {
+
+    /*
+     * The driver read can run a script that closed the channel.
+     */
+
+    if ((blockModeProc != NULL) && !GotFlag(statePtr, CHANNEL_CLOSED)) {
 	StackSetBlockMode(chanPtr, TCL_MODE_BLOCKING);
     }
     return;
@@ -5917,6 +5934,37 @@ PeekAhead(
     gsPtr->charsWrote = 0;
 }
 
+/*
+ *---------------------------------------------------------------------------
+ *
+ * BufferQueued --
+ *
+ *	Tells whether a buffer is in the input queue of a channel.
+ *
+ * Results:
+ *	True if bufPtr is in the queue; false if it is not, or NULL.
+ *
+ * Side effects:
+ *	None.
+ *
+ *---------------------------------------------------------------------------
+ */
+
+static bool
+BufferQueued(
+    ChannelState *statePtr,
+    ChannelBuffer *bufPtr)
+{
+    ChannelBuffer *qPtr;
+
+    for (qPtr = statePtr->inQueueHead; qPtr != NULL; qPtr = qPtr->nextPtr) {
+	if (qPtr == bufPtr) {
+	    return true;
+	}
+    }
+    return false;
+}
+
 /*
  *---------------------------------------------------------------------------
  *
