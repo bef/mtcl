@@ -3908,6 +3908,18 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 			    const TclLazyCommand *commands);
 #endif
 
+#ifdef TCL_HAVE_BUILD_ID
+/*
+ * The build ID (modular-tcl's tools/build.sh, tclBuildId.h), kept as
+ * interpreter AssocData under this key (tclPkgConfig.c), and the loading of
+ * the core modules that tools/install.sh put into core-<build ID>/ of the
+ * script library (tclPkg.c).
+ */
+
+#define TCL_BUILD_ID_KEY "tcl::buildid"
+MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
+#endif
+
 #ifdef TCL_MOD_UNICODE
 /*
  * Functions of utf8proc that the core's Unicode normalization (tclEncoding.c)

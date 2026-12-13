@@ -133,7 +133,6 @@
 
 #ifdef TCL_HAVE_BUILD_ID
 #   include "tclBuildId.h"
-#   define TCL_BUILD_ID_KEY "tcl::buildid"
 #endif
 
 static Tcl_Config const cfg[] = {

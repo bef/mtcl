@@ -2296,6 +2296,56 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
+#ifdef TCL_HAVE_BUILD_ID
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclRegisterCoreModules --
+ *
+ *	Registers the [package ifneeded] entries of the core modules that
+ *	modular-tcl's tools/install.sh installed for this build: sources
+ *	[info library]/core-<build ID>/pkgIndex.tcl, if it exists, with dir
+ *	set to its directory. Its entries replace the ones that the [package
+ *	unknown] handler registered for the same versions, such as those of a
+ *	module built for another core found on the package path. Does nothing
+ *	in a safe interpreter.
+ *
+ * Results:
+ *	None; errors are ignored.
+ *
+ * Side effects:
+ *	May define [package ifneeded] entries. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclRegisterCoreModules(
+    Tcl_Interp *interp)
+{
+    const char *id;
+    Tcl_InterpState state;
+    Tcl_Obj *scriptObj;
+
+    if (Tcl_IsSafe(interp)) {
+	return;
+    }
+    id = (const char *) Tcl_GetAssocData(interp, TCL_BUILD_ID_KEY, NULL);
+    if (id == NULL) {
+	return;
+    }
+    scriptObj = Tcl_ObjPrintf("::apply {dir {"
+	    "if {[::file isfile [::file join $dir pkgIndex.tcl]]} {"
+	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]"
+	    "}}} [::file join [::info library] core-%s]", id);
+    Tcl_IncrRefCount(scriptObj);
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    (void) Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
+    (void) Tcl_RestoreInterpState(interp, state);
+    Tcl_DecrRefCount(scriptObj);
+}
+#endif /* TCL_HAVE_BUILD_ID */
+
 #ifdef TCL_MOD_HELPERS
 /*
  * Helpers for core parts that are packages ("modules") in this build, such
@@ -2381,6 +2431,11 @@ ModuleLoadInterp(
     while (loader != NULL && Tcl_IsSafe(loader)) {
 	loader = Tcl_GetParent(loader);
     }
+#ifdef TCL_HAVE_BUILD_ID
+    if (loader != NULL) {
+	TclRegisterCoreModules(loader);
+    }
+#endif
     if (loader == interp) {
 	return (Tcl_PkgRequireEx(interp, modPtr->package, NULL, 0, NULL)
 		== NULL) ? TCL_ERROR : TCL_OK;
