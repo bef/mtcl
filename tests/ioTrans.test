@@ -2670,5 +2670,34 @@ foreach {n op} {10 push 11 pop} {
     } -result [list [expr {$op eq "push"}] {channel was closed while it was flushed} 0]
 }
 
+test iortrans-16.12 {the limit? handler deletes the interp that owns the transform} -setup {
+    set ::g [interp create]
+    interp alias $::g kill {} interp delete $::g
+    set c [interp eval $::g {
+	proc base {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read}}
+		read {return abc}
+	    }
+	}
+	proc t {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize read limit?}}
+		read {return [lindex $args 0]}
+		limit? {kill}
+	    }
+	}
+	set c [chan create read base]
+	chan push $c t
+	set c
+    }]
+    interp transfer $::g $c {}
+} -body {
+    list [catch {read $c 1} msg] $msg [interp exists $::g]
+} -cleanup {
+    catch {close $c}
+    unset -nocomplain ::g c msg
+} -match glob -result {1 {*Owner lost*} 0}
+
 cleanupTests
 return

@@ -1574,6 +1574,7 @@ ReflectSeekWide(
     /* ASSERT: rcPtr->method & FLAG(METH_SEEK) */
 
     Tcl_Preserve(rcPtr);
+    Tcl_Preserve(rcPtr->interp);
 
     TclNewIntObj(offObj, offset);
     baseObj = Tcl_NewStringObj(
@@ -1587,6 +1588,14 @@ ReflectSeekWide(
 	goto invalid;
     }
 
+    if (Tcl_InterpDeleted(rcPtr->interp)) {
+	/*
+	 * The interp was destroyed during InvokeTclMethod().
+	 */
+
+	SetChannelErrorStr(rcPtr->chan, msg_send_dstlost);
+	goto invalid;
+    }
     if (TclGetWideIntFromObj(rcPtr->interp, resObj, &newLoc) != TCL_OK) {
 	Tcl_SetChannelError(rcPtr->chan, MarshallError(rcPtr->interp));
 	goto invalid;
@@ -1602,6 +1611,7 @@ ReflectSeekWide(
     Tcl_DecrRefCount(offObj);
     Tcl_DecrRefCount(baseObj);
     Tcl_DecrRefCount(resObj);		/* Remove reference held from invoke */
+    Tcl_Release(rcPtr->interp);
     Tcl_Release(rcPtr);
     return newLoc;
   invalid:

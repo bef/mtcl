@@ -442,8 +442,8 @@ static const char *msg_read_unsup = "{read not supported by Tcl driver}";
 static const char *msg_write_unsup = "{write not supported by Tcl driver}";
 #if TCL_THREADS
 static const char *msg_send_originlost = "{Channel thread lost}";
-static const char *msg_send_dstlost = "{Owner lost}";
 #endif /* TCL_THREADS */
+static const char *msg_send_dstlost = "{Owner lost}";
 static const char *msg_dstlost =
     "-code 1 -level 0 -errorcode NONE -errorinfo {} -errorline 1 {Owner lost}";
 
@@ -3418,6 +3418,7 @@ TransformLimit(
     int *maxPtr)
 {
     Tcl_Obj *resObj;
+    Tcl_Interp *interp;		/* Handler interp, held across the call */
     Tcl_InterpState sr;		/* State of handler interp */
 
     /*
@@ -3445,26 +3446,45 @@ TransformLimit(
     /* ASSERT: rtPtr->method & FLAG(METH_WRITE) */
     /* ASSERT: rtPtr->mode & TCL_WRITABLE */
 
+    /*
+     * The handler may delete its interpreter: hold it until it is no longer
+     * used here.
+     */
+
+    interp = rtPtr->interp;
+    Tcl_Preserve(interp);
+
     if (InvokeTclMethod(rtPtr, "limit?", NULL, NULL, &resObj) != TCL_OK) {
 	TransformSetError(rtPtr, resObj);
 	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
 	*errorCodePtr = EINVAL;
+	Tcl_Release(interp);
 	return 0;
     }
 
-    sr = Tcl_SaveInterpState(rtPtr->interp, 0 /* Dummy */);
-
-    if (Tcl_GetIntFromObj(rtPtr->interp, resObj, maxPtr) != TCL_OK) {
+    if (Tcl_InterpDeleted(interp)) {
 	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
-	TransformSetError(rtPtr, MarshallError(rtPtr->interp));
+	TransformSetError(rtPtr, Tcl_NewStringObj(msg_send_dstlost, -1));
+	*errorCodePtr = EINVAL;
+	Tcl_Release(interp);
+	return 0;
+    }
+
+    sr = Tcl_SaveInterpState(interp, 0 /* Dummy */);
+
+    if (Tcl_GetIntFromObj(interp, resObj, maxPtr) != TCL_OK) {
+	Tcl_DecrRefCount(resObj);	/* Remove reference held from invoke */
+	TransformSetError(rtPtr, MarshallError(interp));
 	*errorCodePtr = EINVAL;
 
-	Tcl_RestoreInterpState(rtPtr->interp, sr);
+	Tcl_RestoreInterpState(interp, sr);
+	Tcl_Release(interp);
 	return 0;
     }
 
     Tcl_DecrRefCount(resObj);		/* Remove reference held from invoke */
-    Tcl_RestoreInterpState(rtPtr->interp, sr);
+    Tcl_RestoreInterpState(interp, sr);
+    Tcl_Release(interp);
     return 1;
 }
 

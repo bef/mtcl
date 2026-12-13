@@ -2369,6 +2369,26 @@ test iocmd-32.3.$::writeErr {prevent copy-state against segfault by finalize, bu
 } -result {initialize read write finalize done}
 }; unset ::writeErr
 
+test iocmd-32.4 {the seek handler deletes the interp that owns the channel} -setup {
+    set ::g [interp create]
+    interp alias $::g kill {} interp delete $::g
+    set c [interp eval $::g {
+	proc h {cmd args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read seek}}
+		seek {kill}
+	    }
+	}
+	chan create read h
+    }]
+    interp transfer $::g $c {}
+} -body {
+    list [catch {seek $c 0} msg] $msg [interp exists $::g]
+} -cleanup {
+    catch {close $c}
+    unset -nocomplain ::g c msg
+} -match glob -result {1 {*Owner lost*} 0}
+
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and
 ## receiving driver operations to the originator thread.
