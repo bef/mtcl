@@ -2699,5 +2699,37 @@ test iortrans-16.12 {the limit? handler deletes the interp that owns the transfo
     unset -nocomplain ::g c msg
 } -match glob -result {1 {*Owner lost*} 0}
 
+test iortrans-16.13 {the base channel's watch handler closes the channel} -setup {
+    set ::armed 0
+    proc base {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    watch {
+		if {$::armed && "read" in [lindex $args 0]} {
+		    set ::armed 0
+		    close $::c
+		}
+	    }
+	    read {return {}}
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read}}
+	    read {return [lindex $args 0]}
+	}
+    }
+    set ::c [chan create read base]
+    chan push $::c identity
+} -body {
+    set ::armed 1
+    list [catch {chan event $::c readable {set ::x 1}} msg] \
+	[expr {$::c in [chan names]}]
+} -cleanup {
+    rename base {}
+    rename identity {}
+    unset -nocomplain ::c ::armed msg
+} -result {0 0}
+
 cleanupTests
 return

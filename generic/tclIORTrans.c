@@ -1478,8 +1478,19 @@ ReflectWatch(
     ReflectedTransform *rtPtr = (ReflectedTransform *)clientData;
     Tcl_DriverWatchProc *watchProc;
 
+    /*
+     * The parent's watch procedure can run a script (a reflected channel)
+     * that closes the channel: hold the transform, and stop once it was
+     * closed.
+     */
+
+    Tcl_Preserve(rtPtr);
     watchProc = Tcl_ChannelWatchProc(Tcl_GetChannelType(rtPtr->parent));
     watchProc(Tcl_GetChannelInstanceData(rtPtr->parent), mask);
+    if (rtPtr->chan == NULL) {
+	Tcl_Release(rtPtr);
+	return;
+    }
 
     /*
      * Management of the internal timer.
@@ -1502,6 +1513,7 @@ ReflectWatch(
 
 	TimerSetup(rtPtr);
     }
+    Tcl_Release(rtPtr);
 }
 
 /*
