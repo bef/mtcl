@@ -5525,8 +5525,35 @@ TclEvalEx(
 		Tcl_Size objIdx = objectsNeeded - 1;
 
 		if ((numWords > minObjs) || (objectsNeeded > minObjs)) {
-		    objv = objvSpace = (Tcl_Obj **)Tcl_Alloc(objectsNeeded * sizeof(Tcl_Obj *));
-		    lines = lineSpace = (int *)Tcl_Alloc(objectsNeeded * sizeof(int));
+		    /*
+		     * The words can be far more than memory holds, as the
+		     * expanded lists may be abstract or the same list several
+		     * times. If the arrays can't be allocated, objv still holds
+		     * the words for the error cleanup.
+		     */
+
+		    size_t objvSize = objectsNeeded * sizeof(Tcl_Obj *);
+		    Tcl_Obj **newObjv = (Tcl_Obj **)Tcl_AttemptAlloc(objvSize);
+		    int *newLines = NULL;
+
+		    if (newObjv != NULL) {
+			newLines = (int *)Tcl_AttemptAlloc(
+				objectsNeeded * sizeof(int));
+			if (newLines == NULL) {
+			    Tcl_Free(newObjv);
+			    newObjv = NULL;
+			}
+		    }
+		    if (newObjv == NULL) {
+			Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+				"unable to alloc %" TCL_Z_MODIFIER "u bytes",
+				objvSize));
+			Tcl_SetErrorCode(interp, "TCL", "MEMORY", (char *)NULL);
+			code = TCL_ERROR;
+			goto error;
+		    }
+		    objv = objvSpace = newObjv;
+		    lines = lineSpace = newLines;
 		}
 
 		objectsUsed = 0;

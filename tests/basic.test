@@ -1010,6 +1010,20 @@ test basic-48.26 {Tcl_EvalEx: expansion beyond the maximum list length} -constra
     unset -nocomplain ::v ::a ::b ::e
 } -returnCodes error -match glob -result {can't set "::v": max length (*) of a Tcl list exceeded}
 
+# The expanded words stay below the maximum list length, but their argument
+# array is too large to allocate.
+test basic-48.27 {Tcl_EvalEx: expansion too large to allocate} -constraints {
+    has64BitLengths
+} -setup {
+    unset -nocomplain ::v ::a
+    set ::a [lrepeat [expr {2**40}] x]
+    trace add variable ::v write {list {*}$::a}
+} -body {
+    set ::v 1
+} -cleanup {
+    unset -nocomplain ::v ::a
+} -returnCodes error -match glob -result {can't set "::v": unable to alloc * bytes}
+
 test basic-49.1 {Tcl_EvalEx: verify TCL_EVAL_GLOBAL operation} testevalex {
     set ::x global
     namespace eval ns {
