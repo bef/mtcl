@@ -959,6 +959,42 @@ test iocmd-21.24 {[close] in binary [gets] segfaults} -setup {
     catch {close $ch}
     rename foo {}
 } -result {}
+# The handler closes the channel and turns the value that names it into a
+# list: no object keeps the channel's state then.
+test iocmd-21.25 {[close] in [read], and the channel's name shimmered} -setup {
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    close $::ch
+	    llength $::ch
+	    return a
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    read $::ch 1
+} -returnCodes error -cleanup {
+    rename foo {}
+    unset -nocomplain ::ch
+} -match glob -result {*invalid argument*}
+test iocmd-21.26 {[close] in [gets], and the channel's name shimmered} -setup {
+    proc foo {method chan args} {
+	switch -- $method initialize {
+	    return {initialize finalize watch read}
+	} finalize {} watch {} read {
+	    close $::ch
+	    llength $::ch
+	    return \n
+	}
+    }
+    set ::ch [chan create read foo]
+} -body {
+    gets $::ch
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::ch
+} -result {}
 
 # --- --- --- --------- --------- ---------
 # Helper commands to record the arguments to handler methods.

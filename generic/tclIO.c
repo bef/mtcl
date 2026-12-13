@@ -2147,7 +2147,10 @@ TclChannelRelease(
     doFree = (--chanPtr->refCount == 0) && (chanPtr->typePtr == NULL);
     Tcl_MutexUnlock(&channelRefMutex);
     if (doFree) {
+	ChannelState *statePtr = chanPtr->state;
+
 	Tcl_Free(chanPtr);
+	Tcl_Release(statePtr);		/* Held by ChannelFree. */
     }
 }
 
@@ -2165,6 +2168,14 @@ ChannelFree(
     Tcl_MutexUnlock(&channelRefMutex);
     if (doFree) {
 	Tcl_Free(chanPtr);
+    } else {
+	/*
+	 * Code that holds the channel (TclChannelPreserve) can still look at
+	 * its state, also after the channel has been closed: keep the state
+	 * until the channel goes (TclChannelRelease).
+	 */
+
+	Tcl_Preserve(chanPtr->state);
     }
 }
 
@@ -2988,12 +2999,12 @@ FlushChannel(
 
     /*
      * The driver calls below can run scripts (reflected channels and
-     * transforms) that close the channel or pop chanPtr off its stack: hold
-     * both, so that we can tell (CHANNEL_CLOSE_DONE).
+     * transforms) that close the channel or pop chanPtr off its stack. Hold
+     * chanPtr, and with it the state, so that we can tell
+     * (CHANNEL_CLOSE_DONE).
      */
 
     TclChannelPreserve((Tcl_Channel)chanPtr);
-    Tcl_Preserve(statePtr);
     while (statePtr->outQueueHead) {
 	bufPtr = statePtr->outQueueHead;
 
@@ -3247,7 +3258,6 @@ FlushChannel(
     }
 
   done:
-    Tcl_Release(statePtr);
     TclChannelRelease((Tcl_Channel)chanPtr);
     return errorCode;
 }
@@ -7579,13 +7589,12 @@ Tcl_Seek(
     /*
      * The flush and the seek can run scripts (reflected channels and
      * transforms) that pop chanPtr off the stack or close the channel: hold
-     * both, and fail if the channel is gone. A seek that popped chanPtr but
-     * left the channel open has moved the channel below and succeeds.
-     * [Bug 2921116]
+     * chanPtr, and with it the state, and fail if the channel is gone. A
+     * seek that popped chanPtr but left the channel open has moved the
+     * channel below and succeeds. [Bug 2921116]
      */
 
     TclChannelPreserve((Tcl_Channel) chanPtr);
-    Tcl_Preserve(statePtr);
     if (FlushChannel(NULL, chanPtr, 0) != 0) {
 	curPos = -1;
     } else if (chanPtr->typePtr == NULL) {
@@ -7605,7 +7614,6 @@ Tcl_Seek(
 	    curPos = -1;
 	}
     }
-    TclChannelRelease((Tcl_Channel) chanPtr);
 
     /*
      * Restore to nonblocking mode if that was the previous behavior, on the
@@ -7622,7 +7630,7 @@ Tcl_Seek(
 	    curPos = -1;
 	}
     }
-    Tcl_Release(statePtr);
+    TclChannelRelease((Tcl_Channel) chanPtr);
 
     return curPos;
 }
