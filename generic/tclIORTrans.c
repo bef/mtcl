@@ -565,6 +565,14 @@ TclChanPushObjCmd(
     parentChan = Tcl_GetTopChannel(parentChan);
 
     /*
+     * The handler's "initialize" method runs before the transform is
+     * stacked and can close the channel or change its stack: hold the
+     * parent until then.
+     */
+
+    TclChannelPreserve(parentChan);
+
+    /*
      * Second argument is command prefix, i.e. list of words, first word is
      * name of handler command, other words are fixed arguments. Run the
      * 'initialize' method to get the list of supported methods. Validate
@@ -681,6 +689,18 @@ TclChanPushObjCmd(
 	goto error;
     }
 
+    /*
+     * The parent must still be open and on top of its stack.
+     */
+
+    if ((((Channel *) parentChan)->typePtr == NULL)
+	    || (Tcl_GetTopChannel(parentChan) != parentChan)) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"chan handler \"%s initialize\" closed or changed channel \"%s\"",
+		TclGetString(cmdObj), TclGetString(chanObj)));
+	goto error;
+    }
+
     Tcl_ResetResult(interp);
 
     /*
@@ -723,6 +743,7 @@ TclChanPushObjCmd(
 
     Tcl_SetObjResult(interp, Tcl_NewStringObj(
 	    Tcl_GetChannelName(rtPtr->chan), -1));
+    TclChannelRelease(parentChan);
     return TCL_OK;
 
   error:
@@ -732,6 +753,7 @@ TclChanPushObjCmd(
      */
 
     Tcl_EventuallyFree(rtPtr, FreeReflectedTransform);
+    TclChannelRelease(parentChan);
     return TCL_ERROR;
 }
 

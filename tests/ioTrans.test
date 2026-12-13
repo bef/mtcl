@@ -2507,5 +2507,67 @@ test iortrans-16.5 {a clear handler closes the channel during seek} -setup {
     unset -nocomplain ::chan ::closed msg
 } -match glob -result {1 {error during seek on "*": invalid argument} 1 0}
 
+test iortrans-16.6 {the initialize handler closes the parent channel} -setup {
+    proc basechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc closer {cmd handle args} {
+	switch -- $cmd {
+	    initialize {
+		close $::chan
+		return {initialize finalize read write}
+	    }
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set ::chan [chan create {read write} basechan]
+} -body {
+    list [catch {chan push $::chan closer} msg] $msg \
+	[expr {$::chan in [chan names]}]
+} -cleanup {
+    rename basechan {}
+    rename closer {}
+    unset -nocomplain ::chan msg
+} -match glob -result {1 {chan handler "closer initialize" closed or changed channel "rc*"} 0}
+
+test iortrans-16.7 {the initialize handler pushes another transform} -setup {
+    proc basechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    proc pusher {cmd handle args} {
+	switch -- $cmd {
+	    initialize {
+		chan push $::chan identity
+		return {initialize finalize read write}
+	    }
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set ::chan [chan create {read write} basechan]
+} -body {
+    list [catch {chan push $::chan pusher} msg] $msg [chan pop $::chan] \
+	[catch {chan pop $::chan}]
+} -cleanup {
+    close $::chan
+    rename basechan {}
+    rename identity {}
+    rename pusher {}
+    unset -nocomplain ::chan msg
+} -match glob -result {1 {chan handler "pusher initialize" closed or changed channel "rc*"} {} 0}
+
 cleanupTests
 return
