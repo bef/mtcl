@@ -1082,10 +1082,6 @@ DeleteChannelTable(
     Tcl_HashEntry *hPtr;	/* Search variable. */
     Channel *chanPtr;		/* Channel being deleted. */
     ChannelState *statePtr;	/* State of Channel being deleted. */
-    EventScriptRecord *sPtr, *prevPtr, *nextPtr;
-				/* Variables to loop over all channel events
-				 * registered, to delete the ones that refer
-				 * to the interpreter being deleted. */
 
     /*
      * Delete all the registered channels - this will close channels whose
@@ -1102,25 +1098,7 @@ DeleteChannelTable(
 	 * Remove any file events registered in this interpreter.
 	 */
 
-	for (sPtr = statePtr->scriptRecordPtr, prevPtr = NULL;
-		sPtr != NULL; sPtr = nextPtr) {
-	    nextPtr = sPtr->nextPtr;
-	    if (sPtr->interp == interp) {
-		if (prevPtr == NULL) {
-		    statePtr->scriptRecordPtr = nextPtr;
-		} else {
-		    prevPtr->nextPtr = nextPtr;
-		}
-
-		Tcl_DeleteChannelHandler((Tcl_Channel) chanPtr,
-			TclChannelEventScriptInvoker, sPtr);
-
-		TclDecrRefCount(sPtr->scriptPtr);
-		Tcl_Free(sPtr);
-	    } else {
-		prevPtr = sPtr;
-	    }
-	}
+	CleanupChannelHandlers(interp, chanPtr);
 
 	/*
 	 * Cannot call Tcl_UnregisterChannel because that procedure calls
@@ -8848,21 +8826,24 @@ CleanupChannelHandlers(
 {
     ChannelState *statePtr = chanPtr->state;
 				/* State info for channel */
-    EventScriptRecord *sPtr, *prevPtr, *nextPtr;
+    EventScriptRecord *sPtr, *prevPtr;
 
     /*
      * Remove fileevent records on this channel that refer to the given
-     * interpreter.
+     * interpreter. Deleting the channel handler updates the interest, which
+     * can run a script (the watch handler of a reflected channel) that
+     * removes other records of the list. So unlink one record at a time,
+     * and look for the next one from the head of the list again.
      */
 
+  again:
     for (sPtr = statePtr->scriptRecordPtr, prevPtr = NULL;
-	    sPtr != NULL; sPtr = nextPtr) {
-	nextPtr = sPtr->nextPtr;
+	    sPtr != NULL; prevPtr = sPtr, sPtr = sPtr->nextPtr) {
 	if (sPtr->interp == interp) {
 	    if (prevPtr == NULL) {
-		statePtr->scriptRecordPtr = nextPtr;
+		statePtr->scriptRecordPtr = sPtr->nextPtr;
 	    } else {
-		prevPtr->nextPtr = nextPtr;
+		prevPtr->nextPtr = sPtr->nextPtr;
 	    }
 
 	    Tcl_DeleteChannelHandler((Tcl_Channel) chanPtr,
@@ -8870,8 +8851,7 @@ CleanupChannelHandlers(
 
 	    TclDecrRefCount(sPtr->scriptPtr);
 	    Tcl_Free(sPtr);
-	} else {
-	    prevPtr = sPtr;
+	    goto again;
 	}
     }
 }

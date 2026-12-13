@@ -2389,6 +2389,46 @@ test iocmd-32.4 {the seek handler deletes the interp that owns the channel} -set
     unset -nocomplain ::g c msg
 } -match glob -result {1 {*Owner lost*} 0}
 
+# Removing one interp's fileevent records changes the interest; the watch
+# handler then removes the next record of the list.
+
+foreach {n how} {5 close 6 delete} {
+    test iocmd-32.$n "a watch handler removes the next fileevent record ($how)" -setup {
+	set ::armed 0
+	proc h {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read write}}
+		watch {
+		    if {$::armed && "write" in [lindex $args 0]} {
+			set ::armed 0
+			chan event $chan writable {}
+		    }
+		}
+		read {return {}}
+		write {return [string length [lindex $args 0]]}
+	    }
+	}
+	set c [chan create {read write} h]
+	chan event $c writable {set ::x 1}
+	set g [interp create]
+	interp share {} $c $g
+	interp eval $g [list chan event $c readable {set ::y 1}]
+    } -body {
+	set ::armed 1
+	if {$how eq "close"} {
+	    interp eval $g [list close $c]
+	} else {
+	    interp delete $g
+	}
+	list [chan event $c writable] [chan event $c readable] $::armed
+    } -cleanup {
+	catch {interp delete $g}
+	close $c
+	rename h {}
+	unset -nocomplain ::armed c g
+    } -result {{} {} 0}
+}
+
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and
 ## receiving driver operations to the originator thread.
