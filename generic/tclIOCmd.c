@@ -1996,6 +1996,7 @@ ChanTruncateObjCmd(
 {
     Tcl_Channel chan;
     Tcl_WideInt length;
+    int code = TCL_OK;
 
     if ((objc < 2) || (objc > 3)) {
 	Tcl_WrongNumArgs(interp, 1, objv, "channel ?length?");
@@ -2018,7 +2019,14 @@ ChanTruncateObjCmd(
 		    "cannot truncate to negative length of file", -1));
 	    return TCL_ERROR;
 	}
-    } else {
+    }
+
+    /*
+     * The driver calls can run scripts that close the channel.
+     */
+
+    TclChannelPreserve(chan);
+    if (objc == 2) {
 	/*
 	 * User wants to truncate to the current file position.
 	 */
@@ -2028,18 +2036,18 @@ ChanTruncateObjCmd(
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "could not determine current location in \"%s\": %s",
 		    TclGetString(objv[1]), Tcl_PosixError(interp)));
-	    return TCL_ERROR;
+	    code = TCL_ERROR;
 	}
     }
 
-    if (Tcl_TruncateChannel(chan, length) != TCL_OK) {
+    if ((code == TCL_OK) && (Tcl_TruncateChannel(chan, length) != TCL_OK)) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"error during truncate on \"%s\": %s",
 		TclGetString(objv[1]), Tcl_PosixError(interp)));
-	return TCL_ERROR;
+	code = TCL_ERROR;
     }
-
-    return TCL_OK;
+    TclChannelRelease(chan);
+    return code;
 }
 
 /*

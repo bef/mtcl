@@ -7748,10 +7748,19 @@ Tcl_TruncateChannel(
     long long length)		/* Length to truncate it to. */
 {
     Channel *chanPtr = (Channel *) chan;
-    Tcl_DriverTruncateProc *truncateProc =
-	    Tcl_ChannelTruncateProc(chanPtr->typePtr);
+    Tcl_DriverTruncateProc *truncateProc;
     int result;
 
+    /*
+     * A script run by a driver call (e.g. Tcl_Tell) can have closed the
+     * channel.
+     */
+
+    if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
+	return TCL_ERROR;
+    }
+    truncateProc = Tcl_ChannelTruncateProc(chanPtr->typePtr);
     if (truncateProc == NULL) {
 	/*
 	 * Feature not supported and it's not emulatable. Pretend it's
@@ -7780,6 +7789,21 @@ Tcl_TruncateChannel(
     WillWrite(chanPtr);
 
     if (WillRead(chanPtr) == -1) {
+	return TCL_ERROR;
+    }
+
+    /*
+     * WillRead fails on a channel closed by WillWrite's seek, but it can
+     * run scripts (a flush) as well.
+     */
+
+    if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
+	return TCL_ERROR;
+    }
+    truncateProc = Tcl_ChannelTruncateProc(chanPtr->typePtr);
+    if (truncateProc == NULL) {
+	Tcl_SetErrno(EINVAL);
 	return TCL_ERROR;
     }
 

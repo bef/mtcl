@@ -1941,6 +1941,25 @@ test iocmd-28.20 {chan seek, the seek handler closes the nonblocking channel} -s
     rename foo {}
     unset -nocomplain ::closed c msg
 } -match glob -result {1 {error during seek on "rc*": invalid argument} 1 0}
+test iocmd-28.21 {chan truncate, the seek handler closes the channel} -setup {
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek truncate}}
+	    seek {
+		close $::c
+		llength $::c
+		return 0
+	    }
+	    truncate {return}
+	}
+    }
+    set ::c [chan create {r w} foo]
+} -body {
+    list [catch {chan truncate $::c} msg] $msg
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::c msg
+} -match glob -result {1 {*invalid argument}}
 
 # --- === *** ###########################
 # method blocking
