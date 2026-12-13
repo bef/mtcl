@@ -1671,16 +1671,6 @@ Tcl_ZlibDeflate(
     }
 
     /*
-     * Obtain the pointer to the byte array, we'll pass this pointer straight
-     * to the deflate command.
-     */
-
-    inData = Tcl_GetBytesFromObj(interp, data, &inLen);
-    if (inData == NULL) {
-	return TCL_ERROR;
-    }
-
-    /*
      * Compressed format is specified by the wbits parameter. See zlib.h for
      * details.
      */
@@ -1717,6 +1707,18 @@ Tcl_ZlibDeflate(
 	Tcl_Panic("compression level should be between %d (uncompressed) and "
 		"%d (best compression) or %d for default compression level",
 		Z_NO_COMPRESSION, Z_BEST_COMPRESSION, Z_DEFAULT_COMPRESSION);
+    }
+
+    /*
+     * Obtain the pointer to the byte array, we'll pass this pointer straight
+     * to the deflate command. Do this only after parsing the header
+     * dictionary: it may be the same value, and its conversion to a
+     * dictionary would free the bytes.
+     */
+
+    inData = Tcl_GetBytesFromObj(interp, data, &inLen);
+    if (inData == NULL) {
+	return TCL_ERROR;
     }
 
     /*

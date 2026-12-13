@@ -1276,6 +1276,22 @@ test zlib-18.4 {zlib crc32: same value as data and startValue} -constraints zlib
 } -cleanup {
     unset -nocomplain x
 } -result 1
+test zlib-18.5 {zlib gzip: same value as data and -header} -constraints zlib -body {
+    set x "a [string repeat b 4096]"
+    expr {[zlib gunzip [zlib gzip $x -header $x]] eq "a [string repeat b 4096]"}
+} -cleanup {
+    unset -nocomplain x
+} -result 1
+test zlib-18.6 {zlib gzip: same value as data, -level and -header} -constraints zlib -body {
+    set x "a [string repeat b 4096]"
+    set y {comment hello}
+    list [expr {[zlib gunzip [zlib gzip $x -level 9 -header $x] -headerVar h]
+	    eq "a [string repeat b 4096]"}] \
+	[expr {[zlib gunzip [zlib gzip $y -header $y] -headerVar h] eq $y}] \
+	[dict get $h comment]
+} -cleanup {
+    unset -nocomplain x y h
+} -result {1 1 hello}
 
 ::tcltest::cleanupTests
 return
