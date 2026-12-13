@@ -16,6 +16,9 @@
  */
 
 #include "tclInt.h"
+#if defined(TCL_MOD_OO) && !defined(TCL_MOD_OO_OFF)
+#   include "tclOOCore.h"
+#endif
 
 MODULE_SCOPE char *tclEmptyStringRep;
 
@@ -946,6 +949,53 @@ SelectPackageFinal(
 /*
  *----------------------------------------------------------------------
  *
+ * PresentOo --
+ *
+ *	TclOO is set up on first use (tclOOCore.c); with TclOO built in, its
+ *	packages TclOO and tcl::oo are present from the start. So asking
+ *	whether one of them is present is a first use: this sets up TclOO if
+ *	the package is not provided yet. If that fails, the package is not
+ *	present.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	May load tcl::oo. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+PresentOo(
+    Tcl_Interp *interp,
+    const char *name)
+{
+#if defined(TCL_MOD_OO) && !defined(TCL_MOD_OO_OFF)
+    Interp *iPtr = (Interp *) interp;
+    Tcl_HashEntry *hPtr;
+    Tcl_InterpState state;
+
+    if (strcmp(name, "TclOO") != 0 && strcmp(name, "tcl::oo") != 0) {
+	return;
+    }
+    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
+    if (hPtr != NULL
+	    && ((Package *)Tcl_GetHashValue(hPtr))->version != NULL) {
+	return;
+    }
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    (void) TclModuleRequire(interp, &tclOOModule);
+    (void) Tcl_RestoreInterpState(interp, state);
+#else
+    (void) interp;
+    (void) name;
+#endif
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * Tcl_PkgPresent / Tcl_PkgPresentEx --
  *
  *	Checks to see whether the specified package is present. If it is not
@@ -998,6 +1048,7 @@ Tcl_PkgPresentEx(
     Tcl_HashEntry *hPtr;
     Package *pkgPtr;
 
+    PresentOo(interp, name);
     hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
     if (hPtr) {
 	pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
@@ -1268,6 +1319,7 @@ TclNRPackageObjCmd(
 	    name = argv2;
 	}
 
+	PresentOo(interp, name);
 	hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
 	if (hPtr != NULL) {
 	    pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
