@@ -688,6 +688,14 @@ TclChanPushObjCmd(
     rtPtr->mode = mode;
     rtPtr->chan = Tcl_StackChannel(interp, &reflectedTransformType, rtPtr, mode,
 	    rtPtr->parent);
+    if (rtPtr->chan == NULL) {
+	/*
+	 * Flushing the parent failed, or the channel is being stacked or
+	 * unstacked. The error message is in the interpreter.
+	 */
+
+	goto error;
+    }
 
     /*
      * Register the transform in our map for proper handling of deleted

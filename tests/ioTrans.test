@@ -2243,5 +2243,30 @@ test iortrans-14.1 {blocking read does not read the parent again once it has dat
     unset ::nread
 } -result {{line 1} 1}
 
+test iortrans-15.1 {chan push when flushing the parent fails} -setup {
+    proc failwrite {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {error "write fails"}
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set chan [chan create write failwrite]
+    fconfigure $chan -buffering full
+    puts -nonewline $chan abc
+} -body {
+    list [catch {chan push $chan identity} msg] $msg
+} -cleanup {
+    catch {close $chan}
+    rename failwrite {}
+    rename identity {}
+    unset -nocomplain chan msg
+} -match glob -result {1 {could not flush channel "*"}}
+
 cleanupTests
 return
