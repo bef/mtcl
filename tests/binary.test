@@ -3131,6 +3131,28 @@ test binary-82.2 {binary encode base64: same value as -maxlen and -wrapchar} -bo
 } -cleanup {
     unset -nocomplain x e
 } -result 1
+test binary-82.3 {binary scan: variable trace shimmers the data, a} -setup {
+    set ::binscanData [string repeat {1 } 2000]
+    unset -nocomplain v1 v2
+    trace add variable v1 write {apply {args {llength $::binscanData}}}
+} -body {
+    list [binary scan $::binscanData a1a* v1 v2] $v1 \
+	[expr {$v2 eq [string range [string repeat {1 } 2000] 1 end]}]
+} -cleanup {
+    unset -nocomplain ::binscanData v1 v2
+} -result {2 1 1}
+test binary-82.4 {binary scan: variable trace shimmers the data, H and c} -setup {
+    set ::binscanData [string repeat {1 } 2000]
+    unset -nocomplain v1 v2 v3
+    trace add variable v1 write {apply {args {llength $::binscanData}}}
+    trace add variable v2 write {apply {args {llength $::binscanData}}}
+} -body {
+    list [binary scan $::binscanData a2H4000c* v1 v2 v3] $v1 \
+	[expr {$v2 eq [string repeat 3120 1000]}] \
+	[expr {$v3 eq [lrepeat 999 49 32]}]
+} -cleanup {
+    unset -nocomplain ::binscanData v1 v2 v3
+} -result {3 {1 } 1 1}
 
 # ----------------------------------------------------------------------
 # cleanup

@@ -1673,6 +1673,20 @@ BinaryScanCmd(
 	    errorString = str;
 	    goto badField;
 	}
+
+	/*
+	 * A trace on the variable just set may have converted the value
+	 * being scanned and freed its bytes: fetch them again.
+	 */
+
+	buffer = Tcl_GetBytesFromObj(interp, objv[1], &length);
+	if (buffer == NULL) {
+	    DeleteScanNumberCache(numberCachePtr);
+	    return TCL_ERROR;
+	}
+	if (offset > length) {
+	    offset = length;
+	}
     }
 
     /*
