@@ -2977,7 +2977,7 @@ Tcl_LreplaceObjCmd(
 {
     Tcl_Obj *listPtr;
     Tcl_Size numToDelete, listLen, first, last;
-    int result;
+    int copied = 0, result;
 
     if (objc < 4) {
 	Tcl_WrongNumArgs(interp, 1, objv,
@@ -3029,6 +3029,7 @@ Tcl_LreplaceObjCmd(
     listPtr = objv[1];
     if (Tcl_IsShared(listPtr)) {
 	listPtr = TclListObjCopy(NULL, listPtr);
+	copied = 1;
     }
 
     /*
@@ -3041,7 +3042,9 @@ Tcl_LreplaceObjCmd(
 
     if (TCL_OK != Tcl_ListObjReplace(interp, listPtr, first, numToDelete,
 	    objc-4, objv+4)) {
-	Tcl_DecrRefCount(listPtr);
+	if (copied) {
+	    Tcl_DecrRefCount(listPtr);
+	}
 	return TCL_ERROR;
     }
 

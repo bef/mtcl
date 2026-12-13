@@ -215,6 +215,15 @@ test lreplace-5.3 {compiled lreplace, linsert, ledit inserting several elements:
 	    [linsert $x $i A B] [ledit x $i $i A B]
     }} {a b c} 1
 } {{a A B c} {a A B C c} {a A B b c} {a A B c}}
+test lreplace-5.4 {lreplace failing on an unshared list: argument released once} -body {
+    # A series longer than the longest list can't be turned into a list. On
+    # 64 bits 2e18 is more than that, on 32 bits 0x7fffffff.
+    set c lreplace
+    set n [expr {$::tcl_platform(pointerSize) == 8 ? 2000000000000000000 : 0x7fffffff}]
+    list [catch {$c [lseq $n] 0 0} msg] $msg [catch {$c [lseq $n] 0 0 a} msg] $msg
+} -cleanup {
+    unset -nocomplain c n msg
+} -match glob -result {1 {max length * exceeded} 1 {max length * exceeded}}
 
 # Testing for compiled behaviour. Far too many variations to check with
 # spelt-out tests. Note that this *just* checks whether the compiled version
