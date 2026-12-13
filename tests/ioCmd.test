@@ -1861,6 +1861,28 @@ foreach {testname code} {
 	set res
     } -result [list [list seek rc* 0 $code] {}]
 }
+test iocmd-28.20 {chan seek, the seek handler closes the nonblocking channel} -setup {
+    set ::closed 0
+    proc foo {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek blocking}}
+	    seek {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $chan
+		}
+		return 0
+	    }
+	}
+    }
+    set c [chan create {r w} foo]
+    fconfigure $c -blocking 0
+} -body {
+    list [catch {seek $c 0} msg] $msg $::closed [expr {$c in [chan names]}]
+} -cleanup {
+    rename foo {}
+    unset -nocomplain ::closed c msg
+} -match glob -result {1 {error during seek on "rc*": invalid argument} 1 0}
 
 # --- === *** ###########################
 # method blocking

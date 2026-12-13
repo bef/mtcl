@@ -2439,5 +2439,73 @@ test iortrans-16.3 {a flush handler pops its own transform and fails} -setup {
     unset -nocomplain ::chan ::popped msg
 } -match glob -result {1 {error during seek on "*": invalid argument} 1}
 
+test iortrans-16.4 {a flush handler pops its own transform during seek on a nonblocking channel} -setup {
+    set ::popped 0
+    proc seekchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek blocking}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	    seek {return 0}
+	}
+    }
+    proc popself {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize write flush}}
+	    write {return [lindex $args 0]}
+	    flush {
+		if {!$::popped} {
+		    set ::popped 1
+		    chan pop $::chan
+		}
+		return {}
+	    }
+	}
+    }
+    set ::chan [chan create {read write} seekchan]
+    chan push $::chan popself
+    fconfigure $::chan -blocking 0
+} -body {
+    list [catch {seek $::chan 0} msg] $msg $::popped [fconfigure $::chan -blocking]
+} -cleanup {
+    catch {close $::chan}
+    rename seekchan {}
+    rename popself {}
+    unset -nocomplain ::chan ::popped msg
+} -result {0 {} 1 0}
+
+test iortrans-16.5 {a clear handler closes the channel during seek} -setup {
+    set ::closed 0
+    proc seekchan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read write seek}}
+	    read {return {}}
+	    write {return [string length [lindex $args 0]]}
+	    seek {return 0}
+	}
+    }
+    proc closer {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write clear}}
+	    read - write {return [lindex $args 0]}
+	    clear {
+		if {!$::closed} {
+		    set ::closed 1
+		    close $::chan
+		}
+	    }
+	}
+    }
+    set ::chan [chan create {read write} seekchan]
+    chan push $::chan closer
+} -body {
+    list [catch {seek $::chan 0} msg] $msg $::closed \
+	[expr {$::chan in [chan names]}]
+} -cleanup {
+    rename seekchan {}
+    rename closer {}
+    unset -nocomplain ::chan ::closed msg
+} -match glob -result {1 {error during seek on "*": invalid argument} 1 0}
+
 cleanupTests
 return

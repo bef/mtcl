@@ -1363,7 +1363,13 @@ ReflectSeekWide(
 	return -1;
     }
 
+    /*
+     * The handlers below can pop the transform or close the channel, and
+     * with it the parent: hold both.
+     */
+
     Tcl_Preserve(rtPtr);
+    TclChannelPreserve((Tcl_Channel) parent);
 
     if (((seekMode != SEEK_CUR) || (offset != 0))
 	    && (HAS(rtPtr->methods, METH_CLEAR)
@@ -1387,9 +1393,23 @@ ReflectSeekWide(
 
 	if (HAS(rtPtr->methods, METH_FLUSH)) {
 	    if (!TransformFlush(rtPtr, errorCodePtr, FLUSH_DISCARD)) {
+		TclChannelRelease((Tcl_Channel) parent);
 		Tcl_Release(rtPtr);
 		return -1;
 	    }
+	}
+
+	/*
+	 * A handler that closed the channel closed the parent too. One that
+	 * only popped the transform (and maybe pushed a new one) leaves the
+	 * parent open, and the seek goes on there. [Bug 2921116]
+	 */
+
+	if (parent->typePtr == NULL) {
+	    TclChannelRelease((Tcl_Channel) parent);
+	    Tcl_Release(rtPtr);
+	    *errorCodePtr = EINVAL;
+	    return -1;
 	}
     }
 
@@ -1406,6 +1426,7 @@ ReflectSeekWide(
     }
 
     *errorCodePtr = EOK;
+    TclChannelRelease((Tcl_Channel) parent);
     Tcl_Release(rtPtr);
     return curPos;
 }

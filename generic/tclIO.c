@@ -7477,7 +7477,20 @@ Tcl_Seek(
      * succeeds we do the seek also.
      */
 
+    /*
+     * The flush and the seek can run scripts (reflected channels and
+     * transforms) that pop chanPtr off the stack or close the channel: hold
+     * both, and fail if the channel is gone. A seek that popped chanPtr but
+     * left the channel open has moved the channel below and succeeds.
+     * [Bug 2921116]
+     */
+
+    TclChannelPreserve((Tcl_Channel) chanPtr);
+    Tcl_Preserve(statePtr);
     if (FlushChannel(NULL, chanPtr, 0) != 0) {
+	curPos = -1;
+    } else if (chanPtr->typePtr == NULL) {
+	Tcl_SetErrno(EINVAL);
 	curPos = -1;
     } else {
 	/*
@@ -7488,23 +7501,29 @@ Tcl_Seek(
 	curPos = ChanSeek(chanPtr, offset, mode, &result);
 	if (curPos == -1) {
 	    Tcl_SetErrno(result);
+	} else if (GotFlag(statePtr, CHANNEL_CLOSED)) {
+	    Tcl_SetErrno(EINVAL);
+	    curPos = -1;
 	}
     }
+    TclChannelRelease((Tcl_Channel) chanPtr);
 
     /*
-     * Restore to nonblocking mode if that was the previous behavior.
+     * Restore to nonblocking mode if that was the previous behavior, on the
+     * stack as it is now, unless a script closed the channel.
      *
      * NOTE: Even if there was an async flush active we do not restore it now
      * because we already flushed all the queued output, above.
      */
 
-    if (wasAsync) {
+    if (wasAsync && !GotFlag(statePtr, CHANNEL_CLOSED)) {
 	SetFlag(statePtr, CHANNEL_NONBLOCKING);
-	result = StackSetBlockMode(chanPtr, TCL_MODE_NONBLOCKING);
+	result = StackSetBlockMode(statePtr->topChanPtr, TCL_MODE_NONBLOCKING);
 	if (result != 0) {
-	    return -1;
+	    curPos = -1;
 	}
     }
+    Tcl_Release(statePtr);
 
     return curPos;
 }
