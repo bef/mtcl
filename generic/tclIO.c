@@ -132,6 +132,9 @@ typedef struct {
     int stdinInitialized;
     int stdoutInitialized;
     int stderrInitialized;
+    struct StackChange *stackChangePtr;
+				/* Innermost running Tcl_StackChannel or
+				 * Tcl_UnstackChannel, see StackChangeEnter. */
 } ThreadSpecificData;
 
 static Tcl_ThreadDataKey dataKey;
@@ -233,6 +236,8 @@ static void		TranslateInputEOL(ChannelState *statePtr, char *dst,
 			    Tcl_Size *srcLenPtr);
 static void		UpdateInterest(Channel *chanPtr);
 static Tcl_Size		Write(Channel *chanPtr, const char *src,
+			    Tcl_Size srcLen, Tcl_Encoding encoding);
+static Tcl_Size		DoWrite(Channel *chanPtr, const char *src,
 			    Tcl_Size srcLen, Tcl_Encoding encoding);
 static Tcl_Obj *	FixLevelCode(Tcl_Obj *msg);
 static void		SpliceChannel(Tcl_Channel chan);
@@ -371,6 +376,69 @@ static const Tcl_ObjType chanObjType = {
 
 #define MAX_CHANNEL_BUFFER_SIZE (1024*1024)
 
+/*
+ *---------------------------------------------------------------------------
+ *
+ * StackChangeEnter, StackChangeLeave, InStackChange --
+ *
+ *	Record which channel stacks Tcl_StackChannel and Tcl_UnstackChannel
+ *	are changing in this thread. Both flush the channel and the unstacking
+ *	closes the popped transformation, which can run scripts (reflected
+ *	channels and transforms). Such a script must not change the same stack
+ *	again: a nested unstacking would free the channel that the outer call
+ *	makes the top of the stack, or that the closing transformation still
+ *	writes to. Both functions ask InStackChange and refuse.
+ *
+ *	The records live on the C stack and form a list in the thread data.
+ *	Leaving touches neither the channel nor its state, which a script may
+ *	have closed by then; a record whose state has been freed is only
+ *	compared, never dereferenced.
+ *
+ *---------------------------------------------------------------------------
+ */
+
+typedef struct StackChange {
+    ChannelState *statePtr;	/* State of the stack being changed. */
+    struct StackChange *nextPtr;/* Next outer running change. */
+} StackChange;
+
+static inline void
+StackChangeEnter(
+    StackChange *changePtr,
+    ChannelState *statePtr)
+{
+    ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
+
+    changePtr->statePtr = statePtr;
+    changePtr->nextPtr = tsdPtr->stackChangePtr;
+    tsdPtr->stackChangePtr = changePtr;
+}
+
+static inline void
+StackChangeLeave(
+    StackChange *changePtr)
+{
+    ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
+
+    tsdPtr->stackChangePtr = changePtr->nextPtr;
+}
+
+static int
+InStackChange(
+    ChannelState *statePtr)
+{
+    ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
+    StackChange *changePtr;
+
+    for (changePtr = tsdPtr->stackChangePtr; changePtr != NULL;
+	    changePtr = changePtr->nextPtr) {
+	if (changePtr->statePtr == statePtr) {
+	    return 1;
+	}
+    }
+    return 0;
+}
+
 /*
  *---------------------------------------------------------------------------
  *
@@ -1829,6 +1897,7 @@ Tcl_StackChannel(
     ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
     Channel *chanPtr, *prevChanPtr;
     ChannelState *statePtr;
+    StackChange change;
 
     /*
      * Find the given channel (prevChan) in the list of all channels. If we do
@@ -1850,6 +1919,21 @@ Tcl_StackChannel(
 		    "couldn't find state for channel \"%s\"",
 		    Tcl_GetChannelName(prevChan)));
 	}
+	return NULL;
+    }
+
+    /*
+     * Refuse while a script run by another stacking or unstacking of this
+     * channel is running.
+     */
+
+    if (InStackChange(statePtr)) {
+	if (interp) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "can't stack a channel onto \"%s\" while it is being"
+		    " stacked or unstacked", Tcl_GetChannelName(prevChan)));
+	}
+	Tcl_SetErrno(EBUSY);
 	return NULL;
     }
 
@@ -1892,8 +1976,12 @@ Tcl_StackChannel(
 	/*
 	 * TODO: Examine what can go wrong if Tcl_Flush() call disturbs
 	 * the stacking state of this channel during its operations.
+	 * Scripts that it runs cannot stack or unstack (InStackChange).
 	 */
+
+	StackChangeEnter(&change, statePtr);
 	if (Tcl_Flush((Tcl_Channel) prevChanPtr) != TCL_OK) {
+	    StackChangeLeave(&change);
 	    statePtr->csPtrR = csPtrR;
 	    statePtr->csPtrW = csPtrW;
 	    if (interp) {
@@ -1903,6 +1991,7 @@ Tcl_StackChannel(
 	    }
 	    return NULL;
 	}
+	StackChangeLeave(&change);
 
 	statePtr->csPtrR = csPtrR;
 	statePtr->csPtrW = csPtrW;
@@ -2060,6 +2149,7 @@ Tcl_UnstackChannel(
     Channel *chanPtr = (Channel *) chan;
     ChannelState *statePtr = chanPtr->state;
     int result = 0;
+    StackChange change;
 
     /*
      * This operation should occur at the top of a channel stack.
@@ -2074,13 +2164,25 @@ Tcl_UnstackChannel(
 	 * transformation, and then restore the state of underlying channel
 	 * into the old structure.
 	 *
-	 * TODO: Figure out how to handle the situation where the chan
-	 * operations called below by this unstacking operation cause
-	 * another unstacking recursively.  In that case the downChanPtr
-	 * value we're holding on to will not be the right thing.
+	 * The flush and the close below can run scripts. These must not
+	 * stack or unstack recursively: that would free downChanPtr, which
+	 * we hold on to and the closing transformation writes to. Such a
+	 * request is refused (InStackChange).
 	 */
 
 	Channel *downChanPtr = chanPtr->downChanPtr;
+
+	if (InStackChange(statePtr)) {
+	    if (interp) {
+		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+			"can't unstack channel \"%s\" while it is being"
+			" stacked or unstacked",
+			Tcl_GetChannelName((Tcl_Channel) chanPtr)));
+	    }
+	    Tcl_SetErrno(EBUSY);
+	    return TCL_ERROR;
+	}
+	StackChangeEnter(&change, statePtr);
 
 	/*
 	 * Flush the buffers. This ensures that any data still in them at this
@@ -2098,6 +2200,7 @@ Tcl_UnstackChannel(
 	    statePtr->csPtrW = NULL;
 
 	    if (Tcl_Flush((Tcl_Channel) chanPtr) != TCL_OK) {
+		StackChangeLeave(&change);
 		statePtr->csPtrR = csPtrR;
 		statePtr->csPtrW = csPtrW;
 
@@ -2180,6 +2283,7 @@ Tcl_UnstackChannel(
 	ResetFlag(statePtr, TCL_READABLE|TCL_WRITABLE);
 	SetFlag(statePtr, statePtr->maxPerms);
 	result = ChanClose(chanPtr, interp);
+	StackChangeLeave(&change);
 	ChannelFree(chanPtr);
 
 	UpdateInterest(statePtr->topChanPtr);
@@ -4398,11 +4502,30 @@ WillRead(
  *	May buffer up output and may cause output to be produced on the
  *	channel.
  *
+ *	The drivers that it calls can run scripts, which may pop chanPtr
+ *	from its stack or close the channel. Write keeps chanPtr allocated
+ *	and stops with EINVAL once that has happened.
+ *
  *----------------------------------------------------------------------
  */
 
 static Tcl_Size
 Write(
+    Channel *chanPtr,		/* The channel to buffer output for. */
+    const char *src,		/* UTF-8 string to write. */
+    Tcl_Size srcLen,		/* Length of UTF-8 string in bytes. */
+    Tcl_Encoding encoding)
+{
+    Tcl_Size result;
+
+    TclChannelPreserve((Tcl_Channel) chanPtr);
+    result = DoWrite(chanPtr, src, srcLen, encoding);
+    TclChannelRelease((Tcl_Channel) chanPtr);
+    return result;
+}
+
+static Tcl_Size
+DoWrite(
     Channel *chanPtr,		/* The channel to buffer output for. */
     const char *src,		/* UTF-8 string to write. */
     Tcl_Size srcLen,		/* Length of UTF-8 string in bytes. */
@@ -4418,6 +4541,10 @@ Write(
 
     if (srcLen) {
 	WillWrite(chanPtr);
+	if (chanPtr->typePtr == NULL) {
+	    Tcl_SetErrno(EINVAL);
+	    return -1;
+	}
     }
 
     /*
@@ -4555,6 +4682,10 @@ Write(
 	    if (FlushChannel(NULL, chanPtr, 0) != 0) {
 		return -1;
 	    }
+	    if (chanPtr->typePtr == NULL) {
+		Tcl_SetErrno(EINVAL);
+		return -1;
+	    }
 	    flushed += statePtr->bufSize;
 
 	    /*
@@ -4576,6 +4707,10 @@ Write(
     if (((flushed < total) && GotFlag(statePtr, CHANNEL_UNBUFFERED)) ||
 	    (needNlFlush && GotFlag(statePtr, CHANNEL_LINEBUFFERED))) {
 	if (FlushChannel(NULL, chanPtr, 0) != 0) {
+	    return -1;
+	}
+	if (chanPtr->typePtr == NULL) {
+	    Tcl_SetErrno(EINVAL);
 	    return -1;
 	}
     }

@@ -2268,5 +2268,82 @@ test iortrans-15.1 {chan push when flushing the parent fails} -setup {
     unset -nocomplain chan msg
 } -match glob -result {1 {could not flush channel "*"}}
 
+test iortrans-15.2 {a transform's flush handler pops the transform below it while it is popped} -setup {
+    set ::written {}
+    set ::err {}
+    proc writechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		append ::written [lindex $args 0]
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    proc lower {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize write}}
+	    write {return [lindex $args 0]}
+	}
+    }
+    proc upper {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize write flush}}
+	    write {return [lindex $args 0]}
+	    flush {
+		catch {chan pop $::chan} ::err
+		return XYZ
+	    }
+	}
+    }
+    set chan [chan create write writechan]
+    chan push $chan lower
+    chan push $chan upper
+} -body {
+    chan pop $chan
+    chan pop $chan
+    list $::err $::written
+} -cleanup {
+    close $chan
+    rename writechan {}
+    rename lower {}
+    rename upper {}
+    unset -nocomplain ::written ::err chan
+} -match glob -result {{can't unstack channel "*" while it is being stacked or unstacked} XYZ}
+
+test iortrans-15.3 {the parent's write handler pops the transform during puts} -setup {
+    set ::err {}
+    set ::popped 0
+    proc writechan {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    write {
+		if {!$::popped} {
+		    set ::popped 1
+		    catch {chan pop $chan} ::err
+		}
+		return [string length [lindex $args 0]]
+	    }
+	}
+    }
+    proc identity {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read write}}
+	    read - write {return [lindex $args 0]}
+	}
+    }
+    set chan [chan create write writechan]
+    chan push $chan identity
+    fconfigure $chan -buffering none
+} -body {
+    list [catch {puts -nonewline $chan [string repeat x 100000]} msg] $msg \
+	$::err
+} -cleanup {
+    close $chan
+    rename writechan {}
+    rename identity {}
+    unset -nocomplain ::err ::popped chan msg
+} -match glob -result {1 {error writing "*": invalid argument} {}}
+
 cleanupTests
 return
