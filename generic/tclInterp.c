@@ -955,14 +955,25 @@ TclInterpInfoDelete(
      * Tell any interps that have aliases to this interp that they should
      * delete those aliases. If the other interp was already dead, it would
      * have removed the target record already.
+     *
+     * The delete traces of an alias can delete other aliases and free their
+     * records, so take each record off the list before its alias is deleted
+     * and start again from the head. An alias whose deletion is already in
+     * progress keeps its record until its delete proc runs, possibly after
+     * this interp is gone: clearing childInterp tells AliasObjCmdDeleteProc
+     * that the record is no longer in any list.
      */
 
-    for (targetPtr = parentPtr->targetsPtr; targetPtr != NULL; ) {
-	Target *tmpPtr = targetPtr->nextPtr;
+    while ((targetPtr = parentPtr->targetsPtr) != NULL) {
+	Tcl_Interp *childInterp = targetPtr->childInterp;
 
-	Tcl_DeleteCommandFromToken(targetPtr->childInterp,
-		targetPtr->childCmd);
-	targetPtr = tmpPtr;
+	parentPtr->targetsPtr = targetPtr->nextPtr;
+	if (targetPtr->nextPtr != NULL) {
+	    targetPtr->nextPtr->prevPtr = NULL;
+	}
+	targetPtr->nextPtr = NULL;
+	targetPtr->childInterp = NULL;
+	Tcl_DeleteCommandFromToken(childInterp, targetPtr->childCmd);
     }
 
     childPtr = &interpInfoPtr->child;
@@ -2428,19 +2439,23 @@ AliasObjCmdDeleteProc(
     Tcl_DeleteHashEntry(aliasPtr->aliasEntryPtr);
 
     /*
-     * Splice the target record out of the target interpreter's parent list.
+     * Splice the target record out of the target interpreter's parent list,
+     * unless TclInterpInfoDelete has already taken it off (the target
+     * interpreter may be gone then).
      */
 
     targetPtr = aliasPtr->targetPtr;
-    if (targetPtr->prevPtr != NULL) {
-	targetPtr->prevPtr->nextPtr = targetPtr->nextPtr;
-    } else {
-	Parent *parentPtr = &INTERP_INFO(aliasPtr->targetInterp)->parent;
+    if (targetPtr->childInterp != NULL) {
+	if (targetPtr->prevPtr != NULL) {
+	    targetPtr->prevPtr->nextPtr = targetPtr->nextPtr;
+	} else {
+	    Parent *parentPtr = &INTERP_INFO(aliasPtr->targetInterp)->parent;
 
-	parentPtr->targetsPtr = targetPtr->nextPtr;
-    }
-    if (targetPtr->nextPtr != NULL) {
-	targetPtr->nextPtr->prevPtr = targetPtr->prevPtr;
+	    parentPtr->targetsPtr = targetPtr->nextPtr;
+	}
+	if (targetPtr->nextPtr != NULL) {
+	    targetPtr->nextPtr->prevPtr = targetPtr->prevPtr;
+	}
     }
 
     Tcl_Free(targetPtr);

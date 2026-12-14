@@ -4082,6 +4082,33 @@ test interp-41.2 {limit callback removes itself and the next handler} -setup {
 } -cleanup {
     interp delete $i
 } -result {1 {command count limit exceeded} 0 {} {}}
+test interp-41.4 {alias delete trace deletes another alias to the child} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo2 T set
+	interp alias {} foo T set
+	trace add command foo delete {rename foo2 {} ;#}
+	interp delete T
+	info commands foo*
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.20 {alias delete trace deletes the alias's target} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {interp delete T ;#}
+	rename foo {}
+	list [interp exists T] [info commands foo]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {}}
 
 #####################################################################
 # Tests related to post-init callbacks using Tcl_RegisterPostInitProc
