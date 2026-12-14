@@ -2551,7 +2551,10 @@ ModuleLoadInterp(
  *	table found is cached in *modPtr->hooksPtr for the whole process (a
  *	module with hooks cannot be unloaded), and modPtr->hooksProc is called
  *	with it. Without a cached table, the table is looked up in interp,
- *	after loading the module if needed.
+ *	after loading the module if needed. Tcl_Finalize leaves the cache as it
+ *	is: Tcl can't be started again in the same process
+ *	(Tcl_InitSubsystems panics), and nothing that Tcl_Finalize runs after
+ *	TclFinalizeLoad, which may unload a module, calls into one.
  *
  * Results:
  *	The table, or NULL when it is not available: then, if interp is not
