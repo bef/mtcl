@@ -9291,6 +9291,15 @@ TclNRTailcallEval(
     TclMarkTailcall(interp);
     TclNRAddCallback(interp, TclNRReleaseValues, listPtr, NULL, NULL, NULL);
     iPtr->lookupNsPtr = (Namespace *) nsPtr;
+
+    /*
+     * The tail command replaces the command that called [tailcall] or
+     * [yieldto]: rewrites of an ensemble dispatch that led to that command
+     * don't apply to it (with [yieldto], they describe the arguments of a
+     * suspended coroutine).
+     */
+
+    TclResetRewriteEnsemble(interp, 1);
     return TclNREvalObjv(interp, objc - 1, objv + 1, 0, NULL);
 }
 

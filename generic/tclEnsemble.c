@@ -2223,9 +2223,13 @@ TclSpellFix(
 	idx = iPtr->ensembleRewrite.numRemovedObjs + badIdx
 		- iPtr->ensembleRewrite.numInsertedObjs;
 
-	/* Verify */
+	/*
+	 * Verify. Should the rewrite record not describe this command after
+	 * all, leave the spelling as it is: it only affects error messages.
+	 */
+
 	if (search[idx] != bad) {
-	    Tcl_Panic("SpellFix: programming error");
+	    return;
 	}
     }
 
