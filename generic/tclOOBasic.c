@@ -2001,9 +2001,11 @@ TclOO_Singleton_New(
     Tcl_Size objc,		/* Number of arguments. */
     Tcl_Obj *const *objv)	/* The actual arguments. */
 {
-    Object *oPtr = (Object *) Tcl_ObjectContextObject(context);
-    Class *clsPtr = oPtr->classPtr;
+    Class *clsPtr = (Class *) ContextClass(interp, context);
 
+    if (clsPtr == NULL) {
+	return TCL_ERROR;
+    }
     if (clsPtr->instances.num) {
 	Tcl_SetObjResult(interp, TclOOObjectName(interp, clsPtr->instances.list[0]));
 	return TCL_OK;
