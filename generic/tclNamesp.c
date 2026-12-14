@@ -1136,7 +1136,17 @@ Tcl_DeleteNamespace(
 
 	TclTeardownNamespace(nsPtr);
 
-	if ((nsPtr != globalNsPtr) || (((Interp *) interp)->flags & DELETED)) {
+	if ((nsPtr != globalNsPtr) && (nsPtr->activationCount > 0)) {
+	    /*
+	     * The teardown ran scripts that pushed a frame for this namespace
+	     * that is still on a stack: a coroutine suspended in one of its
+	     * procedures. Keep the namespace dying but not dead; the last
+	     * Tcl_PopCallFrame deletes it again.
+	     */
+
+	    nsPtr->flags &= ~NS_TEARDOWN;
+	} else if ((nsPtr != globalNsPtr)
+		|| (((Interp *) interp)->flags & DELETED)) {
 	    /*
 	     * If this is the global namespace, then it may have residual
 	     * "errorInfo" and "errorCode" variables for errors that occurred

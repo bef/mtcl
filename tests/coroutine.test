@@ -1113,6 +1113,15 @@ test coroutine-12.1 {coroutine general introspection} -setup {
 } -cleanup {
     interp delete $i
 } -result {ok ok {abc ::cbody1} {{1 2 3} ::cbody2} ok ok {{abc def} ::cbody1} {{1 2 3 4 5 6} ::cbody2} {abc def} {1 2 3 4 5 6}}
+test coroutine-13.4 {coroutine started in a namespace that is being deleted} -setup {
+    namespace eval coro13ns {proc a {} {}; proc b {} {yield 1; list 2}}
+    trace add command coro13ns::a delete {coroutine ::coro13C ::coro13ns::b; list}
+} -body {
+    namespace delete [string cat ::coro13ns]
+    list [namespace exists ::coro13ns] [::coro13C] [info commands ::coro13C] \
+	[namespace exists ::coro13ns]
+} -result {0 2 {} 0}
+
 
 # cleanup
 unset lambda
