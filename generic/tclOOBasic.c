@@ -1669,6 +1669,29 @@ TclOOSelfObjCmd(
 	    const char *type;
 
 	    if (miPtr->filterDeclarer != NULL) {
+		/*
+		 * The chain does not hold the class that declared the filter,
+		 * which may have been deleted since: use it only while it is
+		 * still one of the object's classes (comparing pointers only).
+		 */
+
+		Object *selfPtr = contextPtr->oPtr;
+		Class *mixinPtr;
+		Tcl_Size i;
+		bool live = selfPtr->selfCls != NULL && TclOOIsReachable(
+			miPtr->filterDeclarer, selfPtr->selfCls);
+
+		FOREACH(mixinPtr, selfPtr->mixins) {
+		    live = live
+			    || TclOOIsReachable(miPtr->filterDeclarer, mixinPtr);
+		}
+		if (!live) {
+		    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			    "the class that declared the filter has been deleted",
+			    TCL_AUTO_LENGTH));
+		    OO_ERROR(interp, CLASS_DELETED);
+		    return TCL_ERROR;
+		}
 		oPtr = miPtr->filterDeclarer->thisPtr;
 		type = "class";
 	    } else {

@@ -6679,6 +6679,34 @@ test oo-52.3 {property redefined by a read trace on its variable} -setup {
     unset -nocomplain msg
 } -result {1 {can't read "a": x}}
 
+test oo-53.1 {self filter after the class declaring the filter is gone} -body {
+    oo::class create Flt53 {
+	filter flt
+	method flt args {
+	    Flt53 destroy
+	    list [catch {self filter} msg] $msg
+	}
+	method m {} {}
+    }
+    [Flt53 new] m
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 {the class that declared the filter has been deleted}}
+test oo-53.2 {the same after the class became an object} -body {
+    oo::class create Flt53 {
+	filter flt
+	method flt args {
+	    oo::objdefine Flt53 class oo::object
+	    list [catch {self filter} msg] $msg
+	}
+	method m {} {}
+    }
+    [Flt53 new] m
+} -cleanup {
+    Flt53 destroy
+    unset -nocomplain msg
+} -result {1 {the class that declared the filter has been deleted}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return
