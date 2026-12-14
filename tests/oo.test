@@ -6379,6 +6379,19 @@ test oo-47.6 {no new mixin of a class that is being deleted} -setup {
     unset -nocomplain result msg
 } -result {{1 {class "::Cls47" is being deleted}} {} 1}
 
+test oo-48.2 {destructor renames its object while its namespace is deleted} -setup {
+    oo::class create Tear48 {
+	destructor {
+	    rename [self] {}
+	}
+    }
+} -body {
+    Tear48 create obj48
+    namespace delete [info object namespace obj48]
+    info commands obj48
+} -cleanup {
+    Tear48 destroy
+} -result {}
 test oo-48.3 {calling an object without a method name and without unknown} -setup {
     set i [interp create]
 } -body {

@@ -1531,7 +1531,12 @@ ObjectNamespaceDeleted(
      * freed memory.
      */
 
-    if (((Command *) oPtr->command)->flags & CMD_DYING) {
+    if (oPtr->command == NULL) {
+	/*
+	 * The destructor deleted the command (e.g., by renaming the object
+	 * away); ObjectRenamedTrace has already let go of it.
+	 */
+    } else if (((Command *) oPtr->command)->flags & CMD_DYING) {
 	/*
 	 * Something has already started the command deletion process. We can
 	 * go ahead and clean up the namespace,
