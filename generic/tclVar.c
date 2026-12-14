@@ -3140,10 +3140,19 @@ ArrayObjNext(
 
     donerc = TCL_CONTINUE;
 
+    /*
+     * The read may run traces that unset the element or the array, which
+     * frees the key and the value: hand both out with a reference.
+     */
+
     keyObj = VarHashGetKey(varPtr);
+    Tcl_IncrRefCount(keyObj);
     *keyPtrPtr = keyObj;
     valueObj = Tcl_ObjGetVar2(interp, arrayNameObj, keyObj,
 	    TCL_LEAVE_ERR_MSG);
+    if (valueObj != NULL) {
+	Tcl_IncrRefCount(valueObj);
+    }
     *valuePtrPtr = valueObj;
 
     return donerc;
@@ -3210,18 +3219,20 @@ ArrayForNRCmd(
      * Make a new array search, put it on the stack.
      */
 
+    varListObj = TclListObjCopy(NULL, objv[1]);
+    if (!varListObj) {
+	return TCL_ERROR;
+    }
     searchPtr = (ArraySearch *)Tcl_Alloc(sizeof(ArraySearch));
     ArrayPopulateSearch(interp, arrayNameObj, varPtr, searchPtr);
 
     /*
      * Make sure that these objects (which we need throughout the body of the
-     * loop) don't vanish.
+     * loop) don't vanish. The loop finds its search by its name, see
+     * ArrayForFindSearch.
      */
 
-    varListObj = TclListObjCopy(NULL, objv[1]);
-    if (!varListObj) {
-	return TCL_ERROR;
-    }
+    Tcl_IncrRefCount(searchPtr->name);
     scriptObj = objv[3];
     Tcl_IncrRefCount(scriptObj);
 
@@ -3229,9 +3240,54 @@ ArrayForNRCmd(
      * Run the script.
      */
 
-    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr, varListObj,
-	    arrayNameObj, scriptObj);
+    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr->name,
+	    varListObj, arrayNameObj, scriptObj);
     return TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ArrayForFindSearch --
+ *
+ *	Finds the search of an [array for] loop among the searches of the
+ *	array. The loop body may end the search (changing the array frees it)
+ *	and start others, which may get the freed memory; the loop holds the
+ *	search's name, so a search with that name object is the loop's own.
+ *
+ * Results:
+ *	The search, or NULL if the array (varPtr, may be NULL) no longer has
+ *	it.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static ArraySearch *
+ArrayForFindSearch(
+    Interp *iPtr,
+    Var *varPtr,
+    Tcl_Obj *searchNameObj)
+{
+    Tcl_HashEntry *hPtr;
+    ArraySearch *searchPtr;
+
+    if ((varPtr == NULL) || !(varPtr->flags & VAR_SEARCH_ACTIVE)) {
+	return NULL;
+    }
+    hPtr = Tcl_FindHashEntry(&iPtr->varSearches, varPtr);
+    if (hPtr == NULL) {
+	return NULL;
+    }
+    for (searchPtr = (ArraySearch *)Tcl_GetHashValue(hPtr); searchPtr != NULL;
+	    searchPtr = searchPtr->nextPtr) {
+	if (searchPtr->name == searchNameObj) {
+	    return searchPtr;
+	}
+    }
+    return NULL;
 }
 
 static int
@@ -3241,16 +3297,28 @@ ArrayForLoopCallback(
     int result)
 {
     Interp *iPtr = (Interp *) interp;
-    ArraySearch *searchPtr = (ArraySearch *)data[0];
+    Tcl_Obj *searchNameObj = (Tcl_Obj *)data[0];
     Tcl_Obj *varListObj = (Tcl_Obj *)data[1];
     Tcl_Obj *arrayNameObj = (Tcl_Obj *)data[2];
     Tcl_Obj *scriptObj = (Tcl_Obj *)data[3];
     Tcl_Obj **varv;
     Tcl_Obj *keyObj, *valueObj;
+    ArraySearch *searchPtr;
     Var *varPtr;
     Var *arrayPtr;
     int done;
     Tcl_Size varc;
+
+    /*
+     * Find the array and the loop's search again: the body may have unset
+     * the array or ended the search.
+     */
+
+    keyObj = NULL;
+    valueObj = NULL;
+    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
+	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
+    searchPtr = ArrayForFindSearch(iPtr, varPtr, searchNameObj);
 
     /*
      * Process the result from the previous execution of the script body.
@@ -3276,11 +3344,7 @@ ArrayForLoopCallback(
      * Get the next mapping from the array.
      */
 
-    keyObj = NULL;
-    valueObj = NULL;
-    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
-	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
-    if (varPtr == NULL) {
+    if (searchPtr == NULL) {
 	done = TCL_ERROR;
     } else {
 	done = ArrayObjNext(interp, arrayNameObj, varPtr, searchPtr, &keyObj,
@@ -3294,7 +3358,6 @@ ArrayForLoopCallback(
 	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
 		    "array changed during iteration", -1));
 	    Tcl_SetErrorCode(interp, "TCL", "READ", "array", "for", (char *)NULL);
-	    varPtr->flags |= TCL_LEAVE_ERR_MSG;
 	    result = done;
 	}
 	goto arrayfordone;
@@ -3315,13 +3378,15 @@ ArrayForLoopCallback(
 	    result = TCL_ERROR;
 	    goto arrayfordone;
 	}
+	Tcl_DecrRefCount(valueObj);
     }
+    Tcl_DecrRefCount(keyObj);
 
     /*
      * Run the script.
      */
 
-    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr, varListObj,
+    TclNRAddCallback(interp, ArrayForLoopCallback, searchNameObj, varListObj,
 	    arrayNameObj, scriptObj);
     return TclNREvalObjEx(interp, scriptObj, 0, iPtr->cmdFramePtr, 3);
 
@@ -3330,16 +3395,27 @@ ArrayForLoopCallback(
      */
 
   arrayfordone:
-    if (done != TCL_ERROR) {
-	/*
-	 * If the search was terminated by an array change, the
-	 * VAR_SEARCH_ACTIVE flag will no longer be set.
-	 */
+    if (keyObj != NULL) {
+	Tcl_DecrRefCount(keyObj);
+    }
+    if (valueObj != NULL) {
+	Tcl_DecrRefCount(valueObj);
+    }
 
+    /*
+     * The traces run by setting the loop variables may have ended the
+     * search, so look for it again.
+     */
+
+    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
+	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
+    searchPtr = ArrayForFindSearch(iPtr, varPtr, searchNameObj);
+    if (searchPtr != NULL) {
 	ArrayDoneSearch(iPtr, varPtr, searchPtr);
 	Tcl_DecrRefCount(searchPtr->name);
 	Tcl_Free(searchPtr);
     }
+    Tcl_DecrRefCount(searchNameObj);
 
     TclDecrRefCount(varListObj);
     TclDecrRefCount(scriptObj);

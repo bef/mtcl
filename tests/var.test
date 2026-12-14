@@ -2388,6 +2388,60 @@ test var-32.10 {const: write trace unsets the variable and fails} -body {
 } -cleanup {
     unset -nocomplain c msg
 } -result {1 {can't set "c": bad} 0}
+test var-32.11 {array for: body unsets an element and starts a search} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2 z 3}
+    list [catch {
+	array for {k v} a {
+	    unset -nocomplain a(y) a(x)
+	    array startsearch a
+	}
+    } msg] $msg
+} -cleanup {
+    unset -nocomplain a k v msg
+} -result {1 {array changed during iteration}}
+test var-32.12 {array for: body unsets the array} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2}
+    list [catch {array for {k v} a {unset a}} msg] $msg
+} -cleanup {
+    unset -nocomplain a k v msg
+} -result {1 {array changed during iteration}}
+test var-32.13 {array for: body unsets the array in a proc} -body {
+    apply {{} {
+	array set a {x 1 y 2}
+	list [catch {array for {k v} a {unset a}} msg] $msg
+    }}
+} -result {1 {array changed during iteration}}
+test var-32.14 {array for: read trace unsets the array} -body {
+    unset -nocomplain a
+    set a([string cat x y]) 1
+    trace add variable a read {unset -nocomplain a;#}
+    set res {}
+    list [catch {array for {k v} a {lappend res $k}} msg] $msg $res
+} -cleanup {
+    unset -nocomplain a k v msg res
+} -result {1 {array changed during iteration} xy}
+test var-32.15 {array for: write trace on the key unsets the array} -body {
+    unset -nocomplain a k
+    set a([string cat x y]) [string cat v w]
+    trace add variable k write {unset -nocomplain a;#}
+    set res {}
+    list [catch {array for {k v} a {lappend res $k $v}} msg] $msg $res
+} -cleanup {
+    unset -nocomplain a k v msg res
+} -result {1 {array changed during iteration} {xy vw}}
+test var-32.16 {array for: break and error end the search} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2}
+    array for {k v} a break
+    catch {array for {k v} a {error bad}}
+    set s [array startsearch a]
+    array donesearch a $s
+    set s
+} -cleanup {
+    unset -nocomplain a k v s
+} -result s-1-a
 
 
 catch {namespace delete ns}
