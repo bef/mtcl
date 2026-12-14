@@ -2622,10 +2622,17 @@ StringStartCmd(
 	return TCL_ERROR;
     }
 
-    string = Tcl_GetUnicodeFromObj(objv[1], &length);
+    length = Tcl_GetCharLength(objv[1]);
     if (TclGetIntForIndexM(interp, objv[2], length-1, &index) != TCL_OK) {
 	return TCL_ERROR;
     }
+
+    /*
+     * Fetch the characters only now: the index may be the same value, and
+     * its conversion would free the Unicode representation.
+     */
+
+    string = Tcl_GetUnicodeFromObj(objv[1], &length);
     if (index >= length) {
 	index = length - 1;
     }
@@ -2693,10 +2700,17 @@ StringEndCmd(
 	return TCL_ERROR;
     }
 
-    string = Tcl_GetUnicodeFromObj(objv[1], &length);
+    length = Tcl_GetCharLength(objv[1]);
     if (TclGetIntForIndexM(interp, objv[2], length-1, &index) != TCL_OK) {
 	return TCL_ERROR;
     }
+
+    /*
+     * Fetch the characters only now: the index may be the same value, and
+     * its conversion would free the Unicode representation.
+     */
+
+    string = Tcl_GetUnicodeFromObj(objv[1], &length);
     if (index < 0) {
 	index = 0;
     }

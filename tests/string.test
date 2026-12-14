@@ -2700,6 +2700,20 @@ test string-32.17.$noComp {string is dict, valid dict packed in invalid dict} {
     string is dict {{a b c d e f g h}}
 } 0
 
+test string-33.1.$noComp {string wordstart: string is the index} -constraints $constraints -body {
+    # The index conversion frees the string's Unicode representation.
+    set s "3[string repeat { } 60]"
+    run {string wordstart $s $s}
+} -cleanup {
+    unset -nocomplain s
+} -result 3
+test string-33.2.$noComp {string wordend: string is the index} -constraints $constraints -body {
+    set s "3[string repeat { } 60]"
+    run {string wordend $s $s}
+} -cleanup {
+    unset -nocomplain s
+} -result 4
+
 };				# foreach noComp {0 1}
 
 # cleanup
