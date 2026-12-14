@@ -766,9 +766,14 @@ ZIP_PROG_VFSSEARCH	= @ZIP_PROG_VFSSEARCH@
 # e.g. "http cookiejar tzdata encoding/cp9*.enc" (see unix/zipExclude.sh).
 ZIP_EXCLUDE		=
 # Directories whose files and folders are copied over the script library in
-# the zip, replacing what has the same name, e.g. "$(TOP_DIR)/library/minimal"
-# for the smaller init.tcl. Applied after ZIP_EXCLUDE, so an overlay can put
-# back a file (such as a pkgIndex.tcl) into an excluded directory.
+# the zip, e.g. "$(TOP_DIR)/library/minimal" for the smaller init.tcl. A file
+# replaces the one with the same name; a folder is merged into the one with
+# the same name (a static module's pkgIndex.tcl goes into a library folder of
+# its name, such as encoding/, without removing the folder's files; a folder
+# linked to the source tree becomes a folder of links first, so nothing is
+# written through a link). Applied
+# after ZIP_EXCLUDE, so an overlay can put back a file (such as a
+# pkgIndex.tcl) into an excluded directory.
 ZIP_OVERLAY		=
 SHARED_BUILD		= @SHARED_BUILD@
 INSTALL_LIBRARIES	= @INSTALL_LIBRARIES@
@@ -835,8 +840,18 @@ ${TCL_ZIP_FILE}: ${ZIP_INSTALL_OBJS} ${TCL_LIBRARY_FILES}
 	@for d in ${ZIP_OVERLAY}; do \
 	    echo "copying $$d over ${TCL_VFS_PATH}"; \
 	    for f in "$$d"/*; do \
-		rm -rf "${TCL_VFS_PATH}/`basename "$$f"`" && \
-		cp -R "$$f" ${TCL_VFS_PATH}/ || exit 1; \
+		t="${TCL_VFS_PATH}/`basename "$$f"`"; \
+		if test -d "$$f" && test -d "$$t"; then \
+		    if test -L "$$t"; then \
+			s=`cd "$$t" && pwd -P` && rm -f "$$t" && mkdir "$$t" || exit 1; \
+			for g in "$$s"/*; do ln -s "$$g" "$$t"/ || exit 1; done; \
+		    fi; \
+		    for g in "$$f"/*; do \
+			rm -rf "$$t/`basename "$$g"`" && cp -R "$$g" "$$t"/ || exit 1; \
+		    done; \
+		else \
+		    rm -rf "$$t" && cp -R "$$f" ${TCL_VFS_PATH}/ || exit 1; \
+		fi; \
 	    done; \
 	done
 	@find ${TCL_VFS_ROOT} -depth -type d -exec rmdir {} + 2>/dev/null || :
@@ -1400,7 +1415,7 @@ tclDictObj.o: $(GENERIC_DIR)/tclDictObj.c $(MATHHDRS)
 tclDisassemble.o: $(GENERIC_DIR)/tclDisassemble.c $(COMPILEHDR)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclDisassemble.c
 
-tclEncoding.o: $(GENERIC_DIR)/tclEncoding.c
+tclEncoding.o: $(GENERIC_DIR)/tclEncoding.c $(GENERIC_DIR)/tclEncodingCore.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclEncoding.c
 
 tclEnsemble.o: $(GENERIC_DIR)/tclEnsemble.c $(COMPILEHDR)

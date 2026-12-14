@@ -126,7 +126,16 @@ static const LocaleTable localeTable[] = {
     {"",		"iso8859-1"},
     {"ansi-1251",	"cp1251"},
     {"ansi_x3.4-1968",	"iso8859-1"},
+#ifdef TCL_MOD_ENCODING
+    /*
+     * The C locale's codeset on musl: the built-in iso8859-1, as glibc's
+     * (ansi_x3.4-1968) is, so that the C locale needs no encoding file
+     * (the package tcl::encoding).
+     */
+    {"ascii",		"iso8859-1"},
+#else
     {"ascii",		"ascii"},
+#endif
     {"big5",		"big5"},
     {"cp1250",		"cp1250"},
     {"cp1251",		"cp1251"},
@@ -562,6 +571,20 @@ TclpSetInitialEncodings(void)
     Tcl_DStringFree(&encodingName);
 }
 
+/*
+ * Whether a codeset name the environment gives is an encoding. With
+ * TCL_MOD_ENCODING the encodings read from files are the package
+ * tcl::encoding, which Tcl_GetEncoding can't load without an interpreter:
+ * the core then checks for the file instead, so that the answer doesn't
+ * depend on whether the package is loaded yet.
+ */
+
+#ifdef TCL_MOD_ENCODING
+#   define EncodingIsKnown(name)	TclEncodingIsKnown(name)
+#else
+#   define EncodingIsKnown(name)	(NULL != Tcl_GetEncoding(NULL, (name)))
+#endif
+
 static const char *
 SearchKnownEncodings(
     const char *encoding)
@@ -635,7 +658,7 @@ Tcl_GetEncodingNameFromEnvironment(
 	knownEncoding = SearchKnownEncodings(encoding);
 	if (knownEncoding != NULL) {
 	    Tcl_DStringAppend(bufPtr, knownEncoding, TCL_INDEX_NONE);
-	} else if (NULL != Tcl_GetEncoding(NULL, encoding)) {
+	} else if (EncodingIsKnown(encoding)) {
 	    Tcl_DStringAppend(bufPtr, encoding, TCL_INDEX_NONE);
 	}
     }
@@ -672,7 +695,7 @@ Tcl_GetEncodingNameFromEnvironment(
 	knownEncoding = SearchKnownEncodings(encoding);
 	if (knownEncoding != NULL) {
 	    Tcl_DStringAppend(bufPtr, knownEncoding, TCL_INDEX_NONE);
-	} else if (NULL != Tcl_GetEncoding(NULL, encoding)) {
+	} else if (EncodingIsKnown(encoding)) {
 	    Tcl_DStringAppend(bufPtr, encoding, TCL_INDEX_NONE);
 	}
 	if (Tcl_DStringLength(bufPtr)) {
@@ -695,7 +718,7 @@ Tcl_GetEncodingNameFromEnvironment(
 	    knownEncoding = SearchKnownEncodings(p);
 	    if (knownEncoding != NULL) {
 		Tcl_DStringAppend(bufPtr, knownEncoding, TCL_INDEX_NONE);
-	    } else if (NULL != Tcl_GetEncoding(NULL, p)) {
+	    } else if (EncodingIsKnown(p)) {
 		Tcl_DStringAppend(bufPtr, p, TCL_INDEX_NONE);
 	    }
 	}

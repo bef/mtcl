@@ -914,6 +914,33 @@ Tcl_GetStdChannel(
     }
     return channel;
 }
+
+#ifdef TCL_MOD_ENCODING
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclStdChannelsCreated --
+ *
+ *	Which standard channels of this thread exist, without creating any.
+ *	Loading the package tcl::encoding may create them, with the system
+ *	encoding that is about to be replaced (tclEncodingCore.c).
+ *
+ * Results:
+ *	Bit 0 for stdin, 1 for stdout, 2 for stderr.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclStdChannelsCreated(void)
+{
+    ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
+
+    return (tsdPtr->stdinChannel != NULL)
+	    | ((tsdPtr->stdoutChannel != NULL) << 1)
+	    | ((tsdPtr->stderrChannel != NULL) << 2);
+}
+#endif
 
 /*
  *----------------------------------------------------------------------
@@ -8705,7 +8732,32 @@ Tcl_SetChannelOption(
 	    }
 	    return TCL_ERROR;
 	} else {
+#ifdef TCL_MOD_ENCODING
+	    /*
+	     * An encoding read from a file may load the package tcl::encoding,
+	     * and the scripts that the load runs may close the channel.
+	     */
+
+	    Tcl_Preserve(statePtr);
 	    encoding = Tcl_GetEncoding(interp, newValue);
+	    if (GotFlag(statePtr, CHANNEL_INCLOSE | CHANNEL_CLOSED
+		    | CHANNEL_CLOSE_DONE | CHANNEL_DEAD)) {
+		if (encoding != NULL) {
+		    Tcl_FreeEncoding(encoding);
+		}
+		if (interp) {
+		    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			    "channel was closed while its encoding was loaded",
+			    -1));
+		}
+		Tcl_Release(statePtr);
+		return TCL_ERROR;
+	    }
+	    Tcl_Release(statePtr);
+	    chanPtr = statePtr->topChanPtr;
+#else
+	    encoding = Tcl_GetEncoding(interp, newValue);
+#endif
 	    if (encoding == NULL) {
 		return TCL_ERROR;
 	    }
