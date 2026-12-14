@@ -169,7 +169,9 @@ TclEncodingSetStdChannels(
  *	loaded. A failure leaves the system encoding as it is and is tried
  *	again by the next Tcl_Init; otherwise later calls return at once, as
  *	TclpSetInitialEncodings does, without asking the environment (which
- *	calls setlocale).
+ *	calls setlocale). The interpreter's result, return options and error
+ *	information are left as they were, so an error of the init script
+ *	that ran before survives.
  *
  *-------------------------------------------------------------------------
  */
@@ -194,12 +196,20 @@ TclEncodingLoadForSystem(
     Tcl_MutexLock(&encodingMutex);
     loaded = (Tcl_FindHashEntry(&encodingTable, name) != NULL);
     Tcl_MutexUnlock(&encodingMutex);
-    if (!loaded && TclEncodingIsKnown(name)
-	    && Tcl_SetSystemEncoding(interp, name) != TCL_OK) {
-	Tcl_ResetResult(interp);
-	Tcl_MutexLock(&encodingMutex);
-	done = 0;
-	Tcl_MutexUnlock(&encodingMutex);
+    if (!loaded && TclEncodingIsKnown(name)) {
+	/*
+	 * Keep the interpreter's result: Tcl_Init reports the error of its
+	 * init script through it, and that error must survive a failed load.
+	 */
+
+	Tcl_InterpState state = Tcl_SaveInterpState(interp, TCL_OK);
+
+	if (Tcl_SetSystemEncoding(interp, name) != TCL_OK) {
+	    Tcl_MutexLock(&encodingMutex);
+	    done = 0;
+	    Tcl_MutexUnlock(&encodingMutex);
+	}
+	(void) Tcl_RestoreInterpState(interp, state);
     }
     Tcl_DStringFree(&ds);
 }
