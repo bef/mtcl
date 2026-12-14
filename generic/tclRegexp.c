@@ -512,9 +512,16 @@ TclRegExpExecObjEx(
     TclRegexp *regexpPtr = (TclRegexp *) re;
     Tcl_UniChar *udata;
     Tcl_Size length;
-    int reflags = regexpPtr->flags;
+    int reflags = regexpPtr->flags, result;
 #define TCL_REG_GLOBOK_FLAGS \
 	(TCL_REG_ADVANCED | TCL_REG_NOSUB | TCL_REG_NOCASE)
+
+    /*
+     * The text may be the pattern's object: converting it frees the
+     * expression if nothing else holds it. Hold it until the match is done.
+     */
+
+    regexpPtr->refCount++;
 
     /*
      * Take advantage of the equivalent glob pattern, if one exists.
@@ -532,7 +539,8 @@ TclRegExpExecObjEx(
 	 * XXX: TclReToGlob tells us about
 	 */
 
-	return TclStringMatchObj(textObj, regexpPtr->globObjPtr, nocase);
+	result = TclStringMatchObj(textObj, regexpPtr->globObjPtr, nocase);
+	goto done;
     }
 
     /*
@@ -553,8 +561,14 @@ TclRegExpExecObjEx(
     udata += start;
     length -= start;
 
-    return RegExpExecUniChar(interp, re, udata, length, offset - start,
+    result = RegExpExecUniChar(interp, re, udata, length, offset - start,
 	    nmatches, flags);
+
+  done:
+    if (regexpPtr->refCount-- <= 1) {
+	FreeRegexp(regexpPtr);
+    }
+    return result;
 }
 
 /*

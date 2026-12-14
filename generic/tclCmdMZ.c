@@ -201,8 +201,9 @@ Tcl_RegexpObjCmd(
     Tcl_Size numMatchesSaved;
     int indices, match, doinline, cflags, eflags;
     Tcl_RegExp regExpr;
-    Tcl_Obj *objPtr, *startIndex = NULL, *resultPtr = NULL;
+    Tcl_Obj *objPtr, *startIndex = NULL, *resultPtr = NULL, *holdPtr;
     Tcl_RegExpInfo info;
+    int result = TCL_OK;
     static const char *const options[] = {
 	"-all",		"-about",	"-indices",	"-inline",
 	"-expanded",	"-line",	"-linestop",	"-lineanchor",
@@ -343,6 +344,13 @@ Tcl_RegexpObjCmd(
 	return TCL_ERROR;
     }
 
+    /*
+     * Traces on the match variables may free the expression (the pattern
+     * converted, the cache full), and the subject may be the pattern.
+     */
+
+    holdPtr = TclRegExpHold(objv[0]);
+
     objc -= 2;
     objv += 2;
 
@@ -397,7 +405,8 @@ Tcl_RegexpObjCmd(
 	match = TclRegExpExecObjEx(interp, regExpr, objPtr, startOffset,
 		offset, numMatchesSaved, eflags);
 	if (match < 0) {
-	    return TCL_ERROR;
+	    result = TCL_ERROR;
+	    goto done;
 	}
 
 	if (match == 0) {
@@ -416,7 +425,7 @@ Tcl_RegexpObjCmd(
 		if (!doinline) {
 		    Tcl_SetObjResult(interp, Tcl_NewWideIntObj(0));
 		}
-		return TCL_OK;
+		goto done;
 	    }
 	    break;
 	}
@@ -485,12 +494,14 @@ Tcl_RegexpObjCmd(
 			!= TCL_OK) {
 		    Tcl_DecrRefCount(newPtr);
 		    Tcl_DecrRefCount(resultPtr);
-		    return TCL_ERROR;
+		    result = TCL_ERROR;
+		    goto done;
 		}
 	    } else {
 		if (Tcl_ObjSetVar2(interp, objv[i], NULL, newPtr,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    result = TCL_ERROR;
+		    goto done;
 		}
 	    }
 	}
@@ -544,7 +555,10 @@ Tcl_RegexpObjCmd(
     } else {
 	Tcl_SetObjResult(interp, Tcl_NewWideIntObj(all ? all-1 : 1));
     }
-    return TCL_OK;
+
+  done:
+    Tcl_DecrRefCount(holdPtr);
+    return result;
 }
 
 /*

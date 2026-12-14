@@ -3128,6 +3128,7 @@ Tcl_LsearchObjCmd(
     Tcl_Obj *patObj, **listv, *listPtr, *startPtr, *itemPtr = NULL;
     SortStrCmpFn_t strCmpFn = TclUtfCmp;
     Tcl_RegExp regexp = NULL;
+    Tcl_Obj *holdPtr = NULL;	/* Holds regexp while it is used */
     static const char *const options[] = {
 	"-all",	    "-ascii",   "-bisect", "-decreasing", "-dictionary",
 	"-exact",   "-glob",    "-increasing", "-index",
@@ -3417,6 +3418,13 @@ Tcl_LsearchObjCmd(
 	    result = TCL_ERROR;
 	    goto done;
 	}
+
+	/*
+	 * The list and its elements may be the pattern: their conversion
+	 * frees the expression unless something holds it.
+	 */
+
+	holdPtr = TclRegExpHold(objv[objc - 1]);
     }
 
     /*
@@ -3875,6 +3883,10 @@ Tcl_LsearchObjCmd(
   done:
     /* potential lingering abstract list element */
     Tcl_BounceRefCount(itemPtr);
+
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+    }
 
     if (startPtr != NULL) {
 	Tcl_DecrRefCount(startPtr);
