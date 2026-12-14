@@ -419,6 +419,50 @@ test proc-7.6 {[51d5f22997] Crash in argument processing} -cleanup {
     foo
 } -result {}
 
+test proc-8.1 {copying procedures: a delete trace of a replaced procedure deletes the source} -setup {
+    oo::object create proc8src
+    oo::object create proc8dst
+    oo::objdefine proc8dst method copyFrom {src} {my <cloned> $src}
+    set srcNs [info object namespace proc8src]
+    set dstNs [info object namespace proc8dst]
+    namespace eval $srcNs {proc foo {} {return src}; proc bar {} {return src}}
+    namespace eval $dstNs {proc foo {} {return dst}; proc bar {} {return dst}}
+    foreach p {foo bar} {
+	trace add command ${dstNs}::$p delete [list apply {{ns args} {
+	    catch {rename ${ns}::foo {}}
+	    catch {rename ${ns}::bar {}}
+	}} $srcNs]
+    }
+} -body {
+    proc8dst copyFrom proc8src
+    list [${dstNs}::foo] [${dstNs}::bar] [info procs ${srcNs}::*]
+} -cleanup {
+    proc8src destroy
+    proc8dst destroy
+    unset -nocomplain srcNs dstNs p
+} -match glob -result {src * {}}
+test proc-8.2 {copying procedures: a delete trace deletes the target namespace} -setup {
+    oo::object create proc8src
+    oo::object create proc8dst
+    oo::objdefine proc8dst method copyFrom {src} {my <cloned> $src}
+    set srcNs [info object namespace proc8src]
+    set dstNs [info object namespace proc8dst]
+    namespace eval $srcNs {proc foo {} {return src}; proc bar {} {return src}}
+    namespace eval $dstNs {proc foo {} {return dst}; proc bar {} {return dst}}
+    foreach p {foo bar} {
+	trace add command ${dstNs}::$p delete {apply {args {
+	    catch {proc8dst destroy}
+	}}}
+    }
+} -body {
+    catch {proc8dst copyFrom proc8src}
+    info object isa object proc8dst
+} -cleanup {
+    proc8src destroy
+    catch {proc8dst destroy}
+    unset -nocomplain srcNs dstNs p
+} -result 0
+
 
 # cleanup
 catch {rename p ""}
