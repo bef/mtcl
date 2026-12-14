@@ -5282,6 +5282,26 @@ Tcl_GetsObj(
 	    &gs.charsWrote);
     bufPtr->nextRemoved += gs.rawRead;
 
+    if (GotFlag(statePtr, CHANNEL_ENCODING_ERROR) && gs.bytesWrote == 0) {
+	/*
+	 * The gets fails with the encoding error (see below) and leaves the
+	 * input where it started. The line may span buffers, and the one
+	 * with the error need not be the one the gets started in: reset each
+	 * buffer, as the restore path does, before the emptied ones are
+	 * recycled.
+	 */
+
+	bufPtr = statePtr->inQueueHead;
+	if (bufPtr != NULL) {
+	    bufPtr->nextRemoved = oldRemoved;
+	    bufPtr = bufPtr->nextPtr;
+	}
+	for ( ; bufPtr != NULL; bufPtr = bufPtr->nextPtr) {
+	    bufPtr->nextRemoved = BUFFER_PADDING;
+	}
+	statePtr->inputEncodingState = oldState;
+    }
+
     /*
      * Recycle all the emptied buffers.
      */
@@ -5365,7 +5385,6 @@ Tcl_GetsObj(
     UpdateInterest(chanPtr);
     TclChannelRelease((Tcl_Channel)chanPtr);
     if (GotFlag(statePtr, CHANNEL_ENCODING_ERROR) && gs.bytesWrote == 0) {
-	bufPtr->nextRemoved = oldRemoved;
 	Tcl_SetErrno(EILSEQ);
 	copiedTotal = -1;
     }
