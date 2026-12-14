@@ -1573,6 +1573,8 @@ ObjectNamespaceDeleted(
 	if (oPtr->mixins.list != NULL) {
 	    Tcl_Free(oPtr->mixins.list);
 	}
+	oPtr->mixins.list = NULL;
+	oPtr->mixins.num = 0;
     }
 
     FOREACH(filterObj, oPtr->filters) {
@@ -1580,6 +1582,8 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->filters.list);
+	oPtr->filters.list = NULL;
+	oPtr->filters.num = 0;
     }
 
     if (oPtr->methodsPtr) {
@@ -1592,6 +1596,7 @@ ObjectNamespaceDeleted(
 	}
 	Tcl_DeleteHashTable(oPtr->methodsPtr);
 	Tcl_Free(oPtr->methodsPtr);
+	oPtr->methodsPtr = NULL;
     }
 
     FOREACH(variableObj, oPtr->variables) {
@@ -1599,6 +1604,8 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->variables.list);
+	oPtr->variables.list = NULL;
+	oPtr->variables.num = 0;
     }
 
     FOREACH_STRUCT(privateVariable, oPtr->privateVariables) {
@@ -1607,10 +1614,13 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->privateVariables.list);
+	oPtr->privateVariables.list = NULL;
+	oPtr->privateVariables.num = 0;
     }
 
     if (oPtr->chainCache) {
 	TclOODeleteChainCache(oPtr->chainCache);
+	oPtr->chainCache = NULL;
     }
 
     SquelchCachedName(oPtr);
@@ -3056,6 +3066,25 @@ TclOOObjectCmdCore(
     Object *callerObjPtr = NULL;
     Class *callerClsPtr = NULL;
     int result;
+
+    /*
+     * An object whose teardown has finished has no methods left; its
+     * command can still be found while the deletion of its namespace runs
+     * unset traces.
+     */
+
+    if (TclOOObjectDestroyed(oPtr)) {
+	if (objc < 2) {
+	    Tcl_WrongNumArgs(interp, 1, objv, "method ?arg ...?");
+	} else {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "impossible to invoke method \"%s\": no defined method or"
+		    " unknown method", TclGetString(objv[1])));
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "METHOD",
+		    TclGetString(objv[1]), (char *)NULL);
+	}
+	return TCL_ERROR;
+    }
 
     /*
      * If we've no method name, throw this directly into the unknown

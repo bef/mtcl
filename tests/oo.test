@@ -6379,6 +6379,25 @@ test oo-47.6 {no new mixin of a class that is being deleted} -setup {
     unset -nocomplain result msg
 } -result {{1 {class "::Cls47" is being deleted}} {} 1}
 
+test oo-48.1 {calling an object with own methods from its namespace teardown} -setup {
+    set result {}
+    oo::class create Tear48 {
+	variable x
+	constructor {} {
+	    oo::objdefine [self] method own {} {}
+	    trace add variable x unset [list apply {{self args} {
+		lappend ::result [catch {$self dummy} msg] $msg
+	    }} [self]]
+	}
+	method dummy {} {}
+    }
+} -body {
+    [Tear48 new] destroy
+    set result
+} -cleanup {
+    Tear48 destroy
+    unset -nocomplain result msg
+} -result {1 {impossible to invoke method "dummy": no defined method or unknown method}}
 test oo-48.2 {destructor renames its object while its namespace is deleted} -setup {
     oo::class create Tear48 {
 	destructor {
