@@ -1089,6 +1089,18 @@ test basic-51.3 {TclRenameCommand: rename trace deletes the old namespace} -setu
 } -cleanup {
     catch {rename basic51g {}}
 } -result {0 {}}
+test basic-51.4 {namespace unknown handler whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace unknown [lrepeat 1000000000000000 x]
+	nosuchcommand
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+
  #cleanup
 catch {namespace delete {*}[namespace children :: test_ns_*]}
 catch {namespace delete george}

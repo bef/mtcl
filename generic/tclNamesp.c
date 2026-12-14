@@ -4651,6 +4651,7 @@ Tcl_SetNamespaceUnknownHandler(
     Tcl_Obj *handlerPtr)	/* The new handler, or NULL to reset. */
 {
     Tcl_Size lstlen = 0;
+    Tcl_Obj **elemPtrs;
     Namespace *currNsPtr = (Namespace *) nsPtr;
 
     /*
@@ -4658,9 +4659,11 @@ Tcl_SetNamespaceUnknownHandler(
      */
 
     if (handlerPtr != NULL) {
-	if (TclListObjLength(interp, handlerPtr, &lstlen) != TCL_OK) {
+	if (TclListObjGetElements(interp, handlerPtr, &lstlen,
+		&elemPtrs) != TCL_OK) {
 	    /*
-	     * Not a list.
+	     * Not a list, or one that can't be converted (TEOV_NotFound
+	     * converts it).
 	     */
 
 	    return TCL_ERROR;

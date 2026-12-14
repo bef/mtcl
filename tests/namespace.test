@@ -3768,6 +3768,67 @@ test namespace-58.7 {compiled core ensemble mapped to an imported clock command}
     interp delete $i
     unset i
 } -result 1
+test namespace-58.8 {ensemble -unknown whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown [lrepeat 1000000000000000 x]
+	E zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.9 {ensemble -subcommands whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -subcommands [lrepeat 1000000000000000 x]
+	E a
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.10 {ensemble -parameters whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -parameters [lrepeat 1000000000000000 x]
+	E a
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.11 {ensemble unknown handler returns a list that can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown {apply {args {lrepeat 1000000000000000 x}}}
+	E zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.12 {ensemble unknown handler returns a list that can't be converted, with arguments} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown {apply {args {lrepeat 1000000000000000 x}}}
+	E zz 1 2
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+
 
 # cleanup
 catch {rename cmd1 {}}

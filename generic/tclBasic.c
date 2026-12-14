@@ -4881,8 +4881,10 @@ TEOV_NotFound(
      * itself.
      */
 
-    TclListObjGetElements(NULL, currNsPtr->unknownHandlerPtr,
-	    &handlerObjc, &handlerObjv);
+    if (TclListObjGetElements(interp, currNsPtr->unknownHandlerPtr,
+	    &handlerObjc, &handlerObjv) != TCL_OK) {
+	return TCL_ERROR;
+    }
     newObjc = objc + handlerObjc;
     newObjv = (Tcl_Obj **)TclStackAlloc(interp, sizeof(Tcl_Obj *) * newObjc);
 
