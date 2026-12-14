@@ -2028,6 +2028,7 @@ DeleteInterpProc(
 	}
 	Tcl_DeleteHashTable(hTablePtr);
 	Tcl_Free(hTablePtr);
+	iPtr->hiddenCmdTablePtr = NULL;
     }
 
     if (iPtr->assocData != NULL) {

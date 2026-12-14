@@ -4109,6 +4109,47 @@ test interp-41.4 {alias delete trace deletes another alias to the child} -setup 
 } -cleanup {
     interp delete $i
 } -result {}
+test interp-41.5 {child command called while the child is deleted: hidden} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {set ::r [list [catch {T hidden} m] $m] ;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
+test interp-41.6 {child command called while the child is deleted: alias} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {set ::r [list [catch {T alias x y} m] $m] ;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
+test interp-41.7 {child command called while the child is deleted: limit} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {
+	    set ::r [list [catch {T limit commands -value 5 -command list} m] $m]
+	;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
 test interp-41.8 {eval in the parent while a child is deleted} -setup {
     set i [interp create -safe]
 } -body {

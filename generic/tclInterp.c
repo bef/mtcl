@@ -2987,6 +2987,20 @@ NRChildCmd(
 	return TCL_ERROR;
     }
 
+    /*
+     * The scripts that run while a child is deleted (delete traces of the
+     * aliases to it) can still call its command. Its hidden commands,
+     * aliases and limits are being torn down then; only eval, which reports
+     * the deletion itself, may go on.
+     */
+
+    if (index != OPT_EVAL && Tcl_InterpDeleted(childInterp)) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"interpreter \"%s\" has been deleted", TclGetString(objv[0])));
+	Tcl_SetErrorCode(interp, "TCL", "IDELETE", (char *)NULL);
+	return TCL_ERROR;
+    }
+
     switch (index) {
     case OPT_ALIAS:
 	if (objc > 2) {
