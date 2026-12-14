@@ -2746,6 +2746,21 @@ TclCompileVarSubst(
 	    OP4(		LOAD_SCALAR, localVar);
 	}
     } else {
+	if (TclCStackLow(TCL_NESTING_STACK_MARGIN)) {
+	    /*
+	     * The element name nests array references too deep to compile it
+	     * recursively: the code raises an error instead.
+	     */
+
+	    if (localVar < 0) {
+		OP(		POP);
+	    }
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "nesting too deep to compile", -1));
+	    Tcl_SetErrorCode(interp, "TCL", "LIMIT", "STACK", (char *)NULL);
+	    TclCompileSyntaxError(interp, envPtr);
+	    return;
+	}
 	TclCompileTokens(interp, tokenPtr+2, tokenPtr->numComponents-1, envPtr);
 	if (localVar < 0) {
 	    OP(			LOAD_ARRAY_STK);

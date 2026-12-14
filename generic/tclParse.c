@@ -122,6 +122,7 @@ const unsigned char tclCharTypeTable[] = {
 static bool		CommandComplete(const char *script, Tcl_Size numBytes);
 static Tcl_Size		ParseComment(const char *src, Tcl_Size numBytes,
 			    Tcl_Parse *parsePtr);
+static int		ParseTooDeep(Tcl_Parse *parsePtr, const char *src);
 static int		ParseTokens(const char *src, Tcl_Size numBytes, int mask,
 			    int flags, Tcl_Parse *parsePtr);
 static Tcl_Size		ParseWhiteSpace(const char *src, Tcl_Size numBytes,
@@ -1013,6 +1014,82 @@ ParseComment(
 /*
  *----------------------------------------------------------------------
  *
+ * TclCStackLow --
+ *
+ *	Tells whether less than margin bytes are left on the C stack of the
+ *	current thread. Code that recurses as deep as its input is nested
+ *	calls this before each recursion, to fail instead of overflowing the
+ *	stack.
+ *
+ * Results:
+ *	True when the stack is nearly exhausted; false when there is room or
+ *	the limit of the stack is not known.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+TCL_NOINLINE bool
+TclCStackLow(
+    size_t margin)		/* Bytes of stack that must be left. */
+{
+    const char *limit = TclpGetCStackLimit();
+    const char *here;
+
+#if defined(__GNUC__) || defined(__clang__)
+    /* Not the address of a local: ASan may move those off the stack. */
+    here = (const char *) __builtin_frame_address(0);
+#else
+    char local;
+
+    here = &local;
+#endif
+    return (limit != NULL) && ((uintptr_t) here > (uintptr_t) limit)
+	    && ((size_t) ((uintptr_t) here - (uintptr_t) limit) < margin);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ParseTooDeep --
+ *
+ *	Command substitutions and array element names are parsed recursively.
+ *	Called before each such recursion: when little C stack is left, the
+ *	parse fails instead of overflowing it, however deeply the brackets or
+ *	array references of the source are nested.
+ *
+ * Results:
+ *	1 (with the error recorded in parsePtr and the interpreter, if any)
+ *	when the nesting is too deep, 0 otherwise.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+ParseTooDeep(
+    Tcl_Parse *parsePtr,	/* Parse in progress. */
+    const char *src)		/* Where the nested part starts. */
+{
+    if (!TclCStackLow(TCL_NESTING_STACK_MARGIN)) {
+	return 0;
+    }
+    if (parsePtr->interp != NULL) {
+	Tcl_SetObjResult(parsePtr->interp, Tcl_NewStringObj(
+		"nesting too deep to parse", -1));
+    }
+    parsePtr->errorType = TCL_PARSE_SYNTAX;
+    parsePtr->term = src;
+    return 1;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * ParseTokens --
  *
  *	This function forms the heart of the Tcl parser. It parses one or more
@@ -1124,6 +1201,9 @@ ParseTokens(
 	     * parse information.
 	     */
 
+	    if (ParseTooDeep(parsePtr, src)) {
+		return TCL_ERROR;
+	    }
 	    src++;
 	    numBytes--;
 	    nestedPtr = (Tcl_Parse *)TclStackAlloc(parsePtr->interp, sizeof(Tcl_Parse));
@@ -1460,8 +1540,9 @@ Tcl_ParseVarName(
 	     * any number of substitutions.
 	     */
 
-	    if (TCL_OK != ParseTokens(src+1, numBytes-1, TYPE_BAD_ARRAY_INDEX,
-		    TCL_SUBST_ALL, parsePtr)) {
+	    if (ParseTooDeep(parsePtr, src)
+		    || TCL_OK != ParseTokens(src+1, numBytes-1,
+			    TYPE_BAD_ARRAY_INDEX, TCL_SUBST_ALL, parsePtr)) {
 		goto error;
 	    }
 	    if (parsePtr->term == src+numBytes){
@@ -2264,8 +2345,17 @@ TclSubstTokens(
 		 * Subst the index part of an array variable reference.
 		 */
 
-		code = TclSubstTokens(interp, tokenPtr+2,
-			tokenPtr->numComponents - 1, NULL, line, NULL, NULL);
+		if (TclCStackLow(TCL_NESTING_STACK_MARGIN)) {
+		    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			    "nesting too deep to substitute", -1));
+		    Tcl_SetErrorCode(interp, "TCL", "LIMIT", "STACK",
+			    (char *)NULL);
+		    code = TCL_ERROR;
+		} else {
+		    code = TclSubstTokens(interp, tokenPtr+2,
+			    tokenPtr->numComponents - 1, NULL, line, NULL,
+			    NULL);
+		}
 		arrayIndex = Tcl_GetObjResult(interp);
 		Tcl_IncrRefCount(arrayIndex);
 	    }
