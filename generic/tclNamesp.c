@@ -3307,13 +3307,22 @@ NamespaceChildrenCmd(
     if ((pattern != NULL) && TclMatchIsTrivial(pattern)) {
 	size_t length = strlen(nsPtr->fullName);
 
+	/*
+	 * The pattern must name a child: the namespace's name followed by
+	 * "::", which the name of the global namespace already ends with
+	 * (ticket [63449c0514]).
+	 */
+
 	if (strncmp(pattern, nsPtr->fullName, length) != 0) {
 	    goto searchDone;
 	}
-	/*
-	 * Global namespace members are prefixed with "::", others not. Ticket [63449c0514]
-	 */
-	if (FindChildEntry(nsPtr, (nsPtr != globalNsPtr ? 2 : 0) + pattern+length) != NULL) {
+	if (nsPtr != globalNsPtr) {
+	    if (pattern[length] != ':' || pattern[length + 1] != ':') {
+		goto searchDone;
+	    }
+	    length += 2;
+	}
+	if (FindChildEntry(nsPtr, pattern + length) != NULL) {
 	    Tcl_ListObjAppendElement(NULL, listPtr,
 		    Tcl_NewStringObj(pattern, -1));
 	}

@@ -3741,6 +3741,18 @@ test namespace-58.5 {namespace forget, qualified pattern: delete traces delete o
     namespace delete test_ns_58a test_ns_58b
 } -result {}
 
+test namespace-58.6 {namespace children: pattern equal to the namespace name} -setup {
+    namespace eval test_ns_58a {namespace eval x {}}
+    namespace eval test_ns_58ab {}
+} -body {
+    list [namespace children ::test_ns_58a ::test_ns_58a] \
+	[namespace children ::test_ns_58a ::test_ns_58a::] \
+	[namespace children ::test_ns_58a ::test_ns_58a::x] \
+	[namespace children ::test_ns_58a ::test_ns_58ab] \
+	[namespace children ::test_ns_58a ::test_ns_58abbx]
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58ab
+} -result {{} {} ::test_ns_58a::x {} {}}
 test namespace-58.7 {compiled core ensemble mapped to an imported clock command} -setup {
     set i [interp create]
 } -body {
