@@ -3882,7 +3882,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 #if defined(TCL_MOD_CLOCK) || defined(TCL_MOD_UNICODE) || defined(TCL_MOD_ZLIB) \
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
-	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ)
+	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ) \
+	|| defined(TCL_MOD_SOCKET)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -4060,6 +4061,41 @@ typedef struct {
 				/* NULL when the package is linked into the
 				 * core's program. */
 } TclExecHooks;
+#endif
+
+#ifdef TCL_MOD_SOCKET
+/*
+ * TCP sockets as the package tcl::socket (unix/tclUnixSockCore.c): [socket],
+ * Tcl_OpenTcpClient, Tcl_OpenTcpServerEx and the code that connects and
+ * accepts call the package's functions. The core keeps the TCP channel
+ * driver, so that a socket on stdio is a TCP channel without the package.
+ * The package creates its channels with the core's channel type and calls
+ * the driver through setCore, in static and shared builds alike, as these
+ * are statics of the core.
+ */
+typedef struct {
+    const Tcl_ChannelType *tcpChannelType;
+    void *(*makeTcpClientChannelMode)(void *sock, int mode);
+				/* TclpMakeTcpClientChannelMode */
+    int (*unixSetBlockingMode)(int fd, int mode);
+    int (*tcpClose)(void *instanceData, Tcl_Interp *interp);
+				/* TcpCloseProc */
+    void (*tcpWatch)(void *instanceData, int mask);
+				/* TcpWatchProc */
+} TclSocketCore;
+typedef struct {
+    Tcl_ObjCmdProc2 *socketCmd;
+    Tcl_Channel (*openTcpClient)(Tcl_Interp *interp, int port,
+	    const char *host, const char *myaddr, int myport, int async);
+    Tcl_Channel (*openTcpServerEx)(Tcl_Interp *interp, const char *service,
+	    const char *host, unsigned flags, int backlog,
+	    Tcl_TcpAcceptProc *acceptProc, void *callbackData);
+    int (*tcpConnect)(Tcl_Interp *interp, void *statePtr);
+				/* TcpConnect; statePtr is a TcpState * */
+    void (*tcpAsyncCallback)(void *clientData, int mask);
+    void (*setCore)(const TclSocketCore *core);
+				/* Set in static and shared builds. */
+} TclSocketHooks;
 #endif
 
 #ifdef TCL_MOD_REGEXP

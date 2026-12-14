@@ -49,11 +49,14 @@ static Tcl_ThreadDataKey dataKey;
  */
 
 static Tcl_ExitProc	FinalizeIOCmdTSD;
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 static Tcl_TcpAcceptProc AcceptCallbackProc;
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
 static Tcl_ObjCmdProc2	ChanIsBinaryCmd;
 static Tcl_ObjCmdProc2	ChanPendingObjCmd;
 static Tcl_ObjCmdProc2	ChanPipeObjCmd;
 static Tcl_ObjCmdProc2	ChanTruncateObjCmd;
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 static void		RegisterTcpServerInterpCleanup(
 			    Tcl_Interp *interp,
 			    AcceptCallback *acceptCallbackPtr);
@@ -62,6 +65,13 @@ static void		TcpServerCloseProc(void *callbackData);
 static void		UnregisterTcpServerInterpCleanupProc(
 			    Tcl_Interp *interp,
 			    AcceptCallback *acceptCallbackPtr);
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
+
+/*
+ * The socket module (BUILD_socket) takes only the socket section below.
+ */
+
+#ifndef BUILD_socket
 
 /*
  * The basic description of the parts of the [chan] ensemble.
@@ -922,10 +932,11 @@ ChanIsBinaryCmd(
     Tcl_SetObjResult(interp, Tcl_NewBooleanObj(TclChanIsBinary(chan)));
     return TCL_OK;
 }
+#endif /* !BUILD_socket */
 
 #endif /* !BUILD_exec */
 
-#if !defined(TCL_MOD_EXEC) || defined(BUILD_exec)
+#if defined(BUILD_exec) || (!defined(TCL_MOD_EXEC) && !defined(BUILD_socket))
 /*
  *----------------------------------------------------------------------
  *
@@ -1133,6 +1144,7 @@ errorWithOpenChannel:
 #endif
 
 #ifndef BUILD_exec
+#ifndef BUILD_socket
 
 /*
  *---------------------------------------------------------------------------
@@ -1301,6 +1313,9 @@ Tcl_OpenObjCmd(
     return TCL_OK;
 }
 
+#endif /* !BUILD_socket */
+
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 /*
  *----------------------------------------------------------------------
  *
@@ -1807,6 +1822,9 @@ Tcl_SocketObjCmd(
     return TCL_OK;
 }
 
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
+
+#ifndef BUILD_socket
 /*
  *----------------------------------------------------------------------
  *
@@ -2167,6 +2185,7 @@ TclSetUpChanCmd(
     TclDictPutString(NULL, mapObj, "configure", "::fconfigure");
     return Tcl_SetEnsembleMappingDict(interp, ensemble, mapObj);
 }
+#endif /* !BUILD_socket */
 #endif /* !BUILD_exec */
 
 

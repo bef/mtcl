@@ -147,6 +147,7 @@ static void		TcpWatchProc(void *instanceData, int mask);
 static int		WaitForConnect(TcpState *statePtr, int *errorCodePtr);
 static Tcl_FileProc	WrapNotify;
 
+#ifndef BUILD_socket
 /*
  * This structure describes the channel type structure for TCP socket
  * based IO:
@@ -1240,6 +1241,17 @@ TcpGetHandleProc(
     return TCL_OK;
 }
 
+#endif /* !BUILD_socket */
+
+#if defined(TCL_MOD_SOCKET) && !defined(BUILD_socket)
+/*
+ * Connecting, listening and accepting are the package tcl::socket; the
+ * core keeps forwarders to it, and the channel driver above.
+ */
+
+#include "tclUnixSockCore.c"
+#else /* !TCL_MOD_SOCKET || BUILD_socket */
+
 /*
  * ----------------------------------------------------------------------
  *
@@ -1565,6 +1577,9 @@ Tcl_OpenTcpClient(
     return statePtr->channel;
 }
 
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
+
+#ifndef BUILD_socket
 /*
  *----------------------------------------------------------------------
  *
@@ -1632,6 +1647,9 @@ TclpMakeTcpClientChannelMode(
     return statePtr->channel;
 }
 
+#endif /* !BUILD_socket */
+
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 /*
  *----------------------------------------------------------------------
  *
@@ -1954,6 +1972,7 @@ TcpAccept(
     }
 }
 
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
 /*
  * Local Variables:
  * mode: c
