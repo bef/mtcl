@@ -2266,6 +2266,29 @@ test var-31.2 {info constant: syntax} -returnCodes error -body {
 test var-31.3 {info consts: syntax} -returnCodes error -body {
     info consts foo bar
 } -result {wrong # args: should be "info consts ?pattern?"}
+
+test var-32.1 {DeleteArray: unset trace frees the element visited next} -body {
+    set res {}
+    foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	foreach order {0 1} {
+	    unset -nocomplain a L z
+	    if {$order} {
+		upvar 0 a($y) L
+		set a(x) 1
+	    } else {
+		set a(x) 1
+		upvar 0 a($y) L
+	    }
+	    trace add variable a(x) unset {upvar 0 z L;#}
+	    unset a
+	    lappend res [info exists a]
+	}
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z y order res
+} -result 0
+
 
 catch {namespace delete ns}
 catch {unset arr}

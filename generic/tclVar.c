@@ -5627,13 +5627,29 @@ DeleteArray(
 {
     Tcl_HashSearch search;
     Tcl_HashEntry *tPtr;
-    Var *elPtr;
+    Var *elPtr, *protectedVarPtr = NULL;
     ActiveVarTrace *activePtr;
     Tcl_Obj *objPtr;
     VarTrace *tracePtr;
 
     for (elPtr = VarHashFirstVar(varPtr->value.tablePtr, &search);
 	    elPtr != NULL; elPtr = VarHashNextVar(&search)) {
+	/*
+	 * An unset trace may drop the last link to the element that the
+	 * search visits next, which would free it under the search: hold
+	 * that element until the loop gets to it, as ArrayUnsetCmd does.
+	 */
+
+	if (elPtr == protectedVarPtr) {
+	    VarHashRefCount(elPtr)--;
+	}
+	if (search.nextEntryPtr != NULL) {
+	    protectedVarPtr = VarHashGetValue(search.nextEntryPtr);
+	    VarHashRefCount(protectedVarPtr)++;
+	} else {
+	    protectedVarPtr = NULL;
+	}
+
 	if (TclIsVarScalar(elPtr) && (elPtr->value.objPtr != NULL)) {
 	    objPtr = elPtr->value.objPtr;
 	    TclDecrRefCount(objPtr);
