@@ -6757,6 +6757,19 @@ test oo-55.1 {clearing the superclasses of oo::class} -setup {
     interp delete $i
     unset i
 } -result {::oo::object ::oo::class}
+test oo-55.2 {oo::configurable: support class replaced by a configurable} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	::oo::configuresupport::configurable destroy
+	list [catch {
+	    oo::configurable create ::oo::configuresupport::configurable
+	} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {may not mix a class into itself}}
 test oo-55.5 {info class and object methods with an unknown -scope} -body {
     list [catch {info class methods oo::object -scope x} msg] $msg \
 	[catch {info object methods oo::object -scope call} msg] $msg

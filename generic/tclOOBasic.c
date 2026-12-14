@@ -700,6 +700,18 @@ TclOO_Configurable_Constructor(
     if (!mixin) {
 	return TCL_ERROR;
     }
+
+    /*
+     * A script may have replaced the support class by one made with
+     * oo::configurable, which would then mix itself in.
+     */
+
+    if (TclOOIsReachable(oPtr->classPtr, mixin)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"may not mix a class into itself", TCL_AUTO_LENGTH));
+	OO_ERROR(interp, SELF_MIXIN);
+	return TCL_ERROR;
+    }
     TclOOClassSetMixins(interp, oPtr->classPtr, 1, &mixin);
     return TclNRObjectContextInvokeNext(interp, context, objc, objv, skip);
 }
