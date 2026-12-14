@@ -914,6 +914,33 @@ Tcl_GetStdChannel(
     }
     return channel;
 }
+
+#ifdef TCL_MOD_ENCODING
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclStdChannelsCreated --
+ *
+ *	Which standard channels of this thread exist, without creating any.
+ *	Loading the package tcl::encoding may create them, with the system
+ *	encoding that is about to be replaced (tclEncodingCore.c).
+ *
+ * Results:
+ *	Bit 0 for stdin, 1 for stdout, 2 for stderr.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclStdChannelsCreated(void)
+{
+    ThreadSpecificData *tsdPtr = TCL_TSD_INIT(&dataKey);
+
+    return (tsdPtr->stdinChannel != NULL)
+	    | ((tsdPtr->stdoutChannel != NULL) << 1)
+	    | ((tsdPtr->stderrChannel != NULL) << 2);
+}
+#endif
 
 /*
  *----------------------------------------------------------------------

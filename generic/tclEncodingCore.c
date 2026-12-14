@@ -122,16 +122,54 @@ TclEncodingIsKnown(
 /*
  *-------------------------------------------------------------------------
  *
+ * TclEncodingSetStdChannels --
+ *
+ *	Called by Tcl_SetSystemEncoding once it has changed the system
+ *	encoding. The lookup of the new encoding may have loaded the package
+ *	tcl::encoding, and the scripts that the load ran (a [package unknown]
+ *	scan) may have created standard channels, with the old system
+ *	encoding. Without the package they would have been created later,
+ *	with the new one: give them that. "before" is TclStdChannelsCreated()
+ *	from before the lookup.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+void
+TclEncodingSetStdChannels(
+    int before)
+{
+    static const int types[] = {TCL_STDIN, TCL_STDOUT, TCL_STDERR};
+    int created = TclStdChannelsCreated() & ~before;
+    int i;
+
+    for (i = 0; i < 3; i++) {
+	if (created & (1 << i)) {
+	    Tcl_Channel chan = Tcl_GetStdChannel(types[i]);
+
+	    if (chan != NULL) {
+		Tcl_SetChannelOption(NULL, chan, "-encoding",
+			Tcl_GetEncodingName(NULL));
+	    }
+	}
+    }
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
  * TclEncodingLoadForSystem --
  *
  *	Called by Tcl_Init before it sets the system encoding from the
- *	environment again: loads the package into interp if the first
- *	attempt (at Tcl_FindExecutable) left the default in place and the
- *	encoding the environment names is neither built in nor loaded but has
- *	a file, so that setting it without an interpreter finds the package's
- *	table. If the first attempt settled on an encoding, Tcl_Init won't
- *	change it, so nothing is loaded. A failure leaves the system encoding
- *	as it is.
+ *	environment again. If the first attempt (at Tcl_FindExecutable) left
+ *	the default in place and the encoding the environment names is
+ *	neither built in nor loaded but has a file, sets it here, through
+ *	interp, which loads the package tcl::encoding. If the first attempt
+ *	settled on an encoding, Tcl_Init won't change it, so nothing is
+ *	loaded. A failure leaves the system encoding as it is and is tried
+ *	again by the next Tcl_Init; otherwise later calls return at once, as
+ *	TclpSetInitialEncodings does, without asking the environment (which
+ *	calls setlocale).
  *
  *-------------------------------------------------------------------------
  */
@@ -140,17 +178,28 @@ void
 TclEncodingLoadForSystem(
     Tcl_Interp *interp)
 {
+    static int done = 0;	/* Protected by encodingMutex. */
     Tcl_DString ds;
-    const char *name = Tcl_GetEncodingNameFromEnvironment(&ds);
+    const char *name;
     int unset, loaded;
 
     Tcl_MutexLock(&encodingMutex);
-    unset = (systemEncoding == defaultEncoding);
+    unset = !done && (systemEncoding == defaultEncoding);
+    done = 1;
+    Tcl_MutexUnlock(&encodingMutex);
+    if (!unset) {
+	return;
+    }
+    name = Tcl_GetEncodingNameFromEnvironment(&ds);
+    Tcl_MutexLock(&encodingMutex);
     loaded = (Tcl_FindHashEntry(&encodingTable, name) != NULL);
     Tcl_MutexUnlock(&encodingMutex);
-    if (unset && !loaded && TclEncodingIsKnown(name)
-	    && TclGetModuleHooks(interp, &encodingModule) == NULL) {
+    if (!loaded && TclEncodingIsKnown(name)
+	    && Tcl_SetSystemEncoding(interp, name) != TCL_OK) {
 	Tcl_ResetResult(interp);
+	Tcl_MutexLock(&encodingMutex);
+	done = 0;
+	Tcl_MutexUnlock(&encodingMutex);
     }
     Tcl_DStringFree(&ds);
 }

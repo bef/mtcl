@@ -1034,6 +1034,9 @@ Tcl_SetSystemEncoding(
 				 * to reset to default encoding. */
 {
     Tcl_Encoding encoding = NULL;
+#ifdef TCL_MOD_ENCODING
+    int stdBefore = TclStdChannelsCreated();
+#endif
 
     if (name && *name) {
 	encoding = Tcl_GetEncoding(interp, name); /* this increases refCount */
@@ -1063,6 +1066,9 @@ Tcl_SetSystemEncoding(
     Tcl_MutexUnlock(&encodingMutex);
 
     Tcl_FSMountsChanged(NULL);
+#ifdef TCL_MOD_ENCODING
+    TclEncodingSetStdChannels(stdBefore);
+#endif
 
     return TCL_OK;
 }

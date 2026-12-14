@@ -4125,6 +4125,8 @@ typedef struct {
 } TclEncodingHooks;
 MODULE_SCOPE int	TclEncodingIsKnown(const char *name);
 MODULE_SCOPE void	TclEncodingLoadForSystem(Tcl_Interp *interp);
+MODULE_SCOPE void	TclEncodingSetStdChannels(int before);
+MODULE_SCOPE int	TclStdChannelsCreated(void);
 #endif
 
 #ifdef TCL_MOD_REGEXP
