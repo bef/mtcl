@@ -197,6 +197,8 @@ static int		MBWrite(CopyState *csPtr);
 static void		MBEvent(void *clientData, int mask);
 
 static void		CopyEventProc(void *clientData, int mask);
+static void		CopyInterpDeleted(void *clientData,
+			    Tcl_Interp *interp);
 static void		CreateScriptRecord(Tcl_Interp *interp,
 			    Channel *chanPtr, int mask, Tcl_Obj *scriptPtr);
 static void		DeleteChannelTable(void *clientData,
@@ -9991,6 +9993,16 @@ TclCopyChannel(
     csPtr->cmdPtr = cmdPtr;
     csPtr->timer = NULL;
 
+    /*
+     * A background copy reports to the interp that started it, which can be
+     * deleted while the channels live on in other interps: stop the copy
+     * then (StopCopy cancels this).
+     */
+
+    if (cmdPtr && interp) {
+	Tcl_CallWhenDeleted(interp, CopyInterpDeleted, csPtr);
+    }
+
     inStatePtr->csPtrR = csPtr;
     outStatePtr->csPtrW = csPtr;
 
@@ -10114,14 +10126,19 @@ MBEvent(
     Tcl_Channel inChan = (Tcl_Channel) csPtr->readPtr;
     Tcl_Channel outChan = (Tcl_Channel) csPtr->writePtr;
     ChannelState *inStatePtr = csPtr->readPtr->state;
+    Tcl_Interp *interp = csPtr->interp;
 
     /*
      * Every driver call below, including the watch calls of the channel
      * handler functions, may run a script that stops the copy (StopCopy),
      * which may free csPtr: hold a reference, and stop once it is stopped.
+     * Such a script may also delete the interp, which the flush in MBWrite
+     * reports to: hold it as well, released before the copy, as deleting
+     * it stops the copy.
      */
 
     csPtr->refCount++;
+    Tcl_Preserve(interp);
     if (mask & TCL_WRITABLE) {
 	Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
 	Tcl_DeleteChannelHandler(outChan, MBEvent, csPtr);
@@ -10152,6 +10169,7 @@ MBEvent(
 	}
     }
   done:
+    Tcl_Release(interp);
     CopyDecrRefCount(csPtr);
 }
 
@@ -10957,6 +10975,30 @@ CopyEventProc(
 {
     (void) CopyData((CopyState *)clientData, mask);
 }
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * CopyInterpDeleted --
+ *
+ *	Called when the interp that started a background copy is deleted.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Stops the copy, without its callback.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+CopyInterpDeleted(
+    void *clientData,
+    TCL_UNUSED(Tcl_Interp *))
+{
+    StopCopy((CopyState *)clientData);
+}
 
 /*
  *----------------------------------------------------------------------
@@ -11043,6 +11085,9 @@ StopCopy(
     if (csPtr->timer) {
 	Tcl_DeleteTimerHandler(csPtr->timer);
 	csPtr->timer = NULL;
+    }
+    if (csPtr->cmdPtr && csPtr->interp) {
+	Tcl_DontCallWhenDeleted(csPtr->interp, CopyInterpDeleted, csPtr);
     }
 
     /*
