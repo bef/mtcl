@@ -124,7 +124,9 @@ enum TcpStateFlags {
 
 static void		TcpAsyncCallback(void *clientData, int mask);
 static int		TcpConnect(Tcl_Interp *interp, TcpState *state);
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 static void		TcpAccept(void *data, int mask);
+#endif
 static int		TcpBlockModeProc(void *data, int mode);
 static int		TcpCloseProc(void *instanceData,
 			    Tcl_Interp *interp);

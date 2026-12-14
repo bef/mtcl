@@ -25,6 +25,7 @@ typedef struct {
     Tcl_Interp *interp;		/* Interpreter in which to run it. */
 } AcceptCallback;
 
+#ifndef BUILD_socket
 /*
  * Thread local storage used to maintain a per-thread stdout channel obj.
  * It must be per-thread because of std channel limitations.
@@ -36,6 +37,7 @@ typedef struct {
 } ThreadSpecificData;
 
 static Tcl_ThreadDataKey dataKey;
+#endif /* !BUILD_socket */
 
 /*
  * Key for looking up the table of registered TCP accept callbacks, a hash
