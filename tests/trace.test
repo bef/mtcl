@@ -2828,6 +2828,77 @@ test trace-44.2 {execution trace removed from a command renamed while it is dele
     unset -nocomplain ::traceLog
 } -result {{foo 0} {} {}}
 
+test trace-46.1 {unset traces of an element get its name after one unsets the array} -setup {
+    unset -nocomplain a traceLog
+    set traceLog {}
+} -body {
+    set n 0
+    set a([incr n]) v
+    unset n
+    trace add variable a(1) unset {apply {{n1 n2 op} {lappend ::traceLog $n2}}}
+    trace add variable a(1) unset {unset ::a;#}
+    set m a(1)
+    unset $m
+    set traceLog
+} -cleanup {
+    unset -nocomplain a m traceLog
+} -result 1
+test trace-46.2 {read trace on a link to an element of a deleted array} -setup {
+    unset -nocomplain a e traceLog
+    set traceLog {}
+} -body {
+    set n 0
+    set a([incr n]) v
+    unset n
+    upvar 0 a(1) e
+    unset a
+    trace add variable e read {apply {args {lappend ::traceLog $args}}}
+    catch {set e}
+    set traceLog
+} -cleanup {
+    unset -nocomplain a e traceLog
+} -result {{e 1 read}}
+test trace-46.3 {unset trace on a link to an element of a deleted array} -setup {
+    unset -nocomplain a e traceLog
+    set traceLog {}
+} -body {
+    set n 0
+    set a([incr n]) v
+    unset n
+    upvar 0 a(1) e
+    unset a
+    trace add variable e unset {apply {args {lappend ::traceLog $args}}}
+    catch {unset e}
+    set traceLog
+} -cleanup {
+    unset -nocomplain a e traceLog
+} -result {{e 1 unset}}
+test trace-46.4 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	set traceLog {}
+	set n 0
+	set a([incr n]) v
+	trace add variable a(1) unset {apply {{n1 n2 op} {lappend ::traceLog $n2}}}
+	trace add variable a(1) unset {unset ::a;#}
+	unset n
+	set m a(1)
+	unset $m
+	set n 1
+	set b([incr n]) v
+	unset n
+	upvar 0 b(2) e
+	unset b
+	trace add variable e read {apply {args {lappend ::traceLog $args}}}
+	catch {set e}
+	set traceLog
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {e 2 read}}
+
 # Delete procedures when done, so we don't clash with other tests
 # (e.g. foobar will clash with 'unknown' tests).
 catch {rename foobar {}}

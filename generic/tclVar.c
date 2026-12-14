@@ -437,6 +437,12 @@ CleanupVar(
 	    && (VarHashRefCount(varPtr) == (Tcl_Size)
 		    !TclIsVarDeadHash(varPtr))) {
 	if (VarHashRefCount(varPtr) == 0) {
+	    /*
+	     * A variable that outlived its hash table still holds its name
+	     * (see FreeVarEntry).
+	     */
+
+	    Tcl_DecrRefCount(VarHashGetKey(varPtr));
 	    Tcl_Free(varPtr);
 	} else {
 	    VarHashDeleteEntry(varPtr);
@@ -447,6 +453,7 @@ CleanupVar(
 	    (VarHashRefCount(arrayPtr) == (Tcl_Size)
 		    !TclIsVarDeadHash(arrayPtr))) {
 	if (VarHashRefCount(arrayPtr) == 0) {
+	    Tcl_DecrRefCount(VarHashGetKey(arrayPtr));
 	    Tcl_Free(arrayPtr);
 	} else {
 	    VarHashDeleteEntry(arrayPtr);
@@ -6813,12 +6820,18 @@ FreeVarEntry(
     if (TclIsVarUndefined(varPtr) && !TclIsVarTraced(varPtr)
 	    && (VarHashRefCount(varPtr) == 1)) {
 	Tcl_Free(varPtr);
+	Tcl_DecrRefCount(objPtr);
     } else {
+	/*
+	 * The variable outlives its table: a link or a caller still holds
+	 * it, and traces may still ask for its name. Keep the key until
+	 * CleanupVar frees the variable.
+	 */
+
 	VarHashInvalidateEntry(varPtr);
 	TclSetVarUndefined(varPtr);
 	VarHashRefCount(varPtr)--;
     }
-    Tcl_DecrRefCount(objPtr);
 }
 
 static int
