@@ -8,7 +8,9 @@
  *	package. [socket], Tcl_OpenTcpClient and Tcl_OpenTcpServerEx call the
  *	package through its table of functions (TclGetModuleHooks), which
  *	loads it on first use; without an interpreter they use the table only
- *	once some interpreter has loaded the package. The driver reaches
+ *	once some interpreter has loaded the package. When they can't (no
+ *	interpreter yet, or the package fails to load), the two C functions
+ *	fail like a failed open, with errno set (ENOSYS). The driver reaches
  *	TcpConnect and TcpAsyncCallback only for a socket in the middle of an
  *	asynchronous connect, which only the package creates, so those two
  *	never load it.
@@ -82,6 +84,7 @@ Tcl_OpenTcpClient(
     const TclSocketHooks *hooks = SocketGetHooks(interp);
 
     if (hooks == NULL) {
+	Tcl_SetErrno(ENOSYS);
 	return NULL;
     }
     return hooks->openTcpClient(interp, port, host, myaddr, myport, async);
@@ -100,6 +103,7 @@ Tcl_OpenTcpServerEx(
     const TclSocketHooks *hooks = SocketGetHooks(interp);
 
     if (hooks == NULL) {
+	Tcl_SetErrno(ENOSYS);
 	return NULL;
     }
     return hooks->openTcpServerEx(interp, service, myHost, flags, backlog,
