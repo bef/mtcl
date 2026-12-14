@@ -1862,10 +1862,16 @@ Tcl_ZlibInflate(
     if (gzipHeaderDictObj) {
 	headerPtr = &header;
 	memset(headerPtr, 0, sizeof(gz_header));
-	nameBuf = (char *) Tcl_Alloc(MAXPATHLEN);
+	/*
+	 * zlib stores at most name_max/comm_max bytes and no terminator when
+	 * a field fills that space: the zeroed last byte terminates it.
+	 */
+
+	nameBuf = (char *) memset(Tcl_Alloc(MAXPATHLEN), 0, MAXPATHLEN);
 	header.name = (Bytef *) nameBuf;
 	header.name_max = MAXPATHLEN - 1;
-	commentBuf = (char *) Tcl_Alloc(MAX_COMMENT_LEN);
+	commentBuf = (char *) memset(Tcl_Alloc(MAX_COMMENT_LEN), 0,
+		MAX_COMMENT_LEN);
 	header.comment = (Bytef *) commentBuf;
 	header.comm_max = MAX_COMMENT_LEN - 1;
     }
