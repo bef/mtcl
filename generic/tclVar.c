@@ -437,16 +437,31 @@ CleanupVar(
 	    && (VarHashRefCount(varPtr) == (Tcl_Size)
 		    !TclIsVarDeadHash(varPtr))) {
 	if (VarHashRefCount(varPtr) == 0) {
+	    /*
+	     * A variable that outlived its hash table still holds its name
+	     * (see FreeVarEntry).
+	     */
+
+	    Tcl_DecrRefCount(VarHashGetKey(varPtr));
 	    Tcl_Free(varPtr);
-	} else {
+	} else if (!TclIsVarArrayElement(varPtr)
+		|| (TclVarParentArray(varPtr) == NULL)
+		|| !(TclVarParentArray(varPtr)->flags & VAR_SEARCH_ACTIVE)) {
 	    VarHashDeleteEntry(varPtr);
 	}
+
+	/*
+	 * Otherwise an array search may point to the element: leave it in
+	 * the table, undefined, where searches skip it. It goes with the
+	 * array, or when it is used again after the searches are done.
+	 */
     }
     if (arrayPtr != NULL && TclIsVarUndefined(arrayPtr) &&
 	    TclIsVarInHash(arrayPtr) && !TclIsVarTraced(arrayPtr) &&
 	    (VarHashRefCount(arrayPtr) == (Tcl_Size)
 		    !TclIsVarDeadHash(arrayPtr))) {
 	if (VarHashRefCount(arrayPtr) == 0) {
+	    Tcl_DecrRefCount(VarHashGetKey(arrayPtr));
 	    Tcl_Free(arrayPtr);
 	} else {
 	    VarHashDeleteEntry(arrayPtr);
@@ -3125,10 +3140,19 @@ ArrayObjNext(
 
     donerc = TCL_CONTINUE;
 
+    /*
+     * The read may run traces that unset the element or the array, which
+     * frees the key and the value: hand both out with a reference.
+     */
+
     keyObj = VarHashGetKey(varPtr);
+    Tcl_IncrRefCount(keyObj);
     *keyPtrPtr = keyObj;
     valueObj = Tcl_ObjGetVar2(interp, arrayNameObj, keyObj,
 	    TCL_LEAVE_ERR_MSG);
+    if (valueObj != NULL) {
+	Tcl_IncrRefCount(valueObj);
+    }
     *valuePtrPtr = valueObj;
 
     return donerc;
@@ -3195,18 +3219,20 @@ ArrayForNRCmd(
      * Make a new array search, put it on the stack.
      */
 
+    varListObj = TclListObjCopy(NULL, objv[1]);
+    if (!varListObj) {
+	return TCL_ERROR;
+    }
     searchPtr = (ArraySearch *)Tcl_Alloc(sizeof(ArraySearch));
     ArrayPopulateSearch(interp, arrayNameObj, varPtr, searchPtr);
 
     /*
      * Make sure that these objects (which we need throughout the body of the
-     * loop) don't vanish.
+     * loop) don't vanish. The loop finds its search by its name, see
+     * ArrayForFindSearch.
      */
 
-    varListObj = TclListObjCopy(NULL, objv[1]);
-    if (!varListObj) {
-	return TCL_ERROR;
-    }
+    Tcl_IncrRefCount(searchPtr->name);
     scriptObj = objv[3];
     Tcl_IncrRefCount(scriptObj);
 
@@ -3214,9 +3240,54 @@ ArrayForNRCmd(
      * Run the script.
      */
 
-    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr, varListObj,
-	    arrayNameObj, scriptObj);
+    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr->name,
+	    varListObj, arrayNameObj, scriptObj);
     return TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ArrayForFindSearch --
+ *
+ *	Finds the search of an [array for] loop among the searches of the
+ *	array. The loop body may end the search (changing the array frees it)
+ *	and start others, which may get the freed memory; the loop holds the
+ *	search's name, so a search with that name object is the loop's own.
+ *
+ * Results:
+ *	The search, or NULL if the array (varPtr, may be NULL) no longer has
+ *	it.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static ArraySearch *
+ArrayForFindSearch(
+    Interp *iPtr,
+    Var *varPtr,
+    Tcl_Obj *searchNameObj)
+{
+    Tcl_HashEntry *hPtr;
+    ArraySearch *searchPtr;
+
+    if ((varPtr == NULL) || !(varPtr->flags & VAR_SEARCH_ACTIVE)) {
+	return NULL;
+    }
+    hPtr = Tcl_FindHashEntry(&iPtr->varSearches, varPtr);
+    if (hPtr == NULL) {
+	return NULL;
+    }
+    for (searchPtr = (ArraySearch *)Tcl_GetHashValue(hPtr); searchPtr != NULL;
+	    searchPtr = searchPtr->nextPtr) {
+	if (searchPtr->name == searchNameObj) {
+	    return searchPtr;
+	}
+    }
+    return NULL;
 }
 
 static int
@@ -3226,16 +3297,28 @@ ArrayForLoopCallback(
     int result)
 {
     Interp *iPtr = (Interp *) interp;
-    ArraySearch *searchPtr = (ArraySearch *)data[0];
+    Tcl_Obj *searchNameObj = (Tcl_Obj *)data[0];
     Tcl_Obj *varListObj = (Tcl_Obj *)data[1];
     Tcl_Obj *arrayNameObj = (Tcl_Obj *)data[2];
     Tcl_Obj *scriptObj = (Tcl_Obj *)data[3];
     Tcl_Obj **varv;
     Tcl_Obj *keyObj, *valueObj;
+    ArraySearch *searchPtr;
     Var *varPtr;
     Var *arrayPtr;
     int done;
     Tcl_Size varc;
+
+    /*
+     * Find the array and the loop's search again: the body may have unset
+     * the array or ended the search.
+     */
+
+    keyObj = NULL;
+    valueObj = NULL;
+    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
+	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
+    searchPtr = ArrayForFindSearch(iPtr, varPtr, searchNameObj);
 
     /*
      * Process the result from the previous execution of the script body.
@@ -3261,11 +3344,7 @@ ArrayForLoopCallback(
      * Get the next mapping from the array.
      */
 
-    keyObj = NULL;
-    valueObj = NULL;
-    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
-	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
-    if (varPtr == NULL) {
+    if (searchPtr == NULL) {
 	done = TCL_ERROR;
     } else {
 	done = ArrayObjNext(interp, arrayNameObj, varPtr, searchPtr, &keyObj,
@@ -3279,7 +3358,6 @@ ArrayForLoopCallback(
 	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
 		    "array changed during iteration", -1));
 	    Tcl_SetErrorCode(interp, "TCL", "READ", "array", "for", (char *)NULL);
-	    varPtr->flags |= TCL_LEAVE_ERR_MSG;
 	    result = done;
 	}
 	goto arrayfordone;
@@ -3300,13 +3378,15 @@ ArrayForLoopCallback(
 	    result = TCL_ERROR;
 	    goto arrayfordone;
 	}
+	Tcl_DecrRefCount(valueObj);
     }
+    Tcl_DecrRefCount(keyObj);
 
     /*
      * Run the script.
      */
 
-    TclNRAddCallback(interp, ArrayForLoopCallback, searchPtr, varListObj,
+    TclNRAddCallback(interp, ArrayForLoopCallback, searchNameObj, varListObj,
 	    arrayNameObj, scriptObj);
     return TclNREvalObjEx(interp, scriptObj, 0, iPtr->cmdFramePtr, 3);
 
@@ -3315,16 +3395,27 @@ ArrayForLoopCallback(
      */
 
   arrayfordone:
-    if (done != TCL_ERROR) {
-	/*
-	 * If the search was terminated by an array change, the
-	 * VAR_SEARCH_ACTIVE flag will no longer be set.
-	 */
+    if (keyObj != NULL) {
+	Tcl_DecrRefCount(keyObj);
+    }
+    if (valueObj != NULL) {
+	Tcl_DecrRefCount(valueObj);
+    }
 
+    /*
+     * The traces run by setting the loop variables may have ended the
+     * search, so look for it again.
+     */
+
+    varPtr = TclObjLookupVarEx(interp, arrayNameObj, NULL, /*flags*/ 0,
+	    /*msg*/ 0, /*createPart1*/ 0, /*createPart2*/ 0, &arrayPtr);
+    searchPtr = ArrayForFindSearch(iPtr, varPtr, searchNameObj);
+    if (searchPtr != NULL) {
 	ArrayDoneSearch(iPtr, varPtr, searchPtr);
 	Tcl_DecrRefCount(searchPtr->name);
 	Tcl_Free(searchPtr);
     }
+    Tcl_DecrRefCount(searchNameObj);
 
     TclDecrRefCount(varListObj);
     TclDecrRefCount(scriptObj);
@@ -4105,6 +4196,10 @@ ArraySetCmd(
 
     /*
      * Install the contents of the dictionary or list into the array.
+     *
+     * A write trace may unset the array. TclPtrSetVarIdx then still returns
+     * a value, so hold the array variable while setting its elements: the
+     * next element lookup creates the array again, or fails.
      */
 
     arrayElemObj = objv[2];
@@ -4131,6 +4226,10 @@ ArraySetCmd(
 	 * successfully used a dictionary operation on the same object.
 	 */
 
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)++;
+	}
+	result = TCL_OK;
 	for (Tcl_DictObjFirst(interp, arrayElemObj, &search,
 		&keyPtr, &valuePtr, &done) ; !done ;
 		Tcl_DictObjNext(&search, &keyPtr, &valuePtr, &done)) {
@@ -4146,10 +4245,15 @@ ArraySetCmd(
 		    (TclPtrSetVarIdx(interp, elemVarPtr, varPtr, arrayNameObj,
 		    keyPtr, valuePtr, TCL_LEAVE_ERR_MSG, -1) == NULL)) {
 		Tcl_DictObjDone(&search);
-		return TCL_ERROR;
+		result = TCL_ERROR;
+		break;
 	    }
 	}
-	return TCL_OK;
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)--;
+	    CleanupVar(varPtr, NULL);
+	}
+	return result;
     } else {
 	/*
 	 * Not a dictionary, so assume (and convert to, for backward-
@@ -4179,15 +4283,12 @@ ArraySetCmd(
 	    return result;
 	}
 
-	/*
-	 * We needn't worry about traces invalidating arrayPtr: should that be
-	 * the case, TclPtrSetVarIdx will return NULL so that we break out of
-	 * the loop and return an error.
-	 */
-
 	copyListObj = TclListObjCopy(NULL, arrayElemObj);
 	if (!copyListObj) {
 	    return TCL_ERROR;
+	}
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)++;
 	}
 	for (i=0 ; i<elemLen ; i+=2) {
 	    Var *elemVarPtr = TclLookupArrayElement(interp, arrayNameObj,
@@ -4200,6 +4301,10 @@ ArraySetCmd(
 		result = TCL_ERROR;
 		break;
 	    }
+	}
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)--;
+	    CleanupVar(varPtr, NULL);
 	}
 	Tcl_DecrRefCount(copyListObj);
 	return result;
@@ -4374,9 +4479,10 @@ ArrayUnsetCmd(
     Var *varPtr, *varPtr2, *protectedVarPtr;
     Tcl_Obj *varNameObj, *patternObj, *nameObj;
     Tcl_HashSearch search;
+    TclVarHashTable *tablePtr;
     const char *pattern;
     int unsetFlags = 0;		/* Should this be TCL_LEAVE_ERR_MSG? */
-    int isArray;
+    int isArray, result = TCL_OK;
 
     switch (objc) {
     case 2:
@@ -4428,10 +4534,19 @@ ArrayUnsetCmd(
      * in the array will not be scrubbed until we have dealt with it. This
      * stops the overall iterator from ending up pointing into deallocated
      * memory. [Bug 2939073]
+     *
+     * An unset trace may also unset the whole array, which frees its table
+     * and, without a hold, the array variable: hold the variable, and stop
+     * once it no longer has this table (a new table may get the same
+     * address, but not the elements of the old one).
      */
 
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)++;
+    }
+    tablePtr = varPtr->value.tablePtr;
     protectedVarPtr = NULL;
-    for (varPtr2=VarHashFirstVar(varPtr->value.tablePtr, &search);
+    for (varPtr2=VarHashFirstVar(tablePtr, &search);
 	    varPtr2!=NULL ; varPtr2=VarHashNextVar(&search)) {
 	/*
 	 * Drop the extra ref immediately. We don't need to free it at this
@@ -4466,22 +4581,32 @@ ArrayUnsetCmd(
 	}
 
 	nameObj = VarHashGetKey(varPtr2);
-	if (Tcl_StringMatch(TclGetString(nameObj), pattern)
-		&& TclPtrUnsetVarIdx(interp, varPtr2, varPtr, varNameObj,
-			nameObj, unsetFlags, -1) != TCL_OK) {
+	if (!Tcl_StringMatch(TclGetString(nameObj), pattern)) {
+	    continue;
+	}
+	result = TclPtrUnsetVarIdx(interp, varPtr2, varPtr, varNameObj,
+		nameObj, unsetFlags, -1);
+	if (result != TCL_OK || !TclIsVarArray(varPtr)
+		|| (varPtr->value.tablePtr != tablePtr)
+		|| (protectedVarPtr && TclIsVarDeadHash(protectedVarPtr))) {
 	    /*
 	     * If we incremented a refcount, we must decrement it here as we
-	     * will not be coming back properly due to the error.
+	     * will not be coming back properly due to the error or because
+	     * the array is gone.
 	     */
 
 	    if (protectedVarPtr) {
 		VarHashRefCount(protectedVarPtr)--;
-		CleanupVar(protectedVarPtr, varPtr);
+		CleanupVar(protectedVarPtr, NULL);
 	    }
-	    return TCL_ERROR;
+	    break;
 	}
     }
-    return TCL_OK;
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)--;
+	CleanupVar(varPtr, NULL);
+    }
+    return result;
 }
 
 /*
@@ -4901,6 +5026,7 @@ Tcl_ConstObjCmd(
 {
     Var *varPtr, *arrayPtr;
     Tcl_Obj *part1Ptr;
+    int result = TCL_OK;
 
     if (objc != 3) {
 	Tcl_WrongNumArgs(interp, 1, objv, "varName value");
@@ -4940,17 +5066,24 @@ Tcl_ConstObjCmd(
     }
 
     /*
-     * Make the variable and flag it as a constant.
+     * Make the variable and flag it as a constant. A write trace may unset
+     * the variable, so hold it; flag it only if it still has a value.
      */
+
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)++;
+    }
     if (TclPtrSetVar(interp, (Tcl_Var) varPtr, NULL, objv[1], NULL,
 	    objv[2], TCL_LEAVE_ERR_MSG) == NULL) {
-	if (TclIsVarUndefined(varPtr)) {
-	    CleanupVar(varPtr, arrayPtr);
-	}
-	return TCL_ERROR;
+	result = TCL_ERROR;
+    } else if (TclIsVarScalar(varPtr) && !TclIsVarUndefined(varPtr)) {
+	TclSetVarConstant(varPtr);
     }
-    TclSetVarConstant(varPtr);
-    return TCL_OK;
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)--;
+	CleanupVar(varPtr, arrayPtr);
+    }
+    return result;
 }
 
 /*
@@ -5620,13 +5753,29 @@ DeleteArray(
 {
     Tcl_HashSearch search;
     Tcl_HashEntry *tPtr;
-    Var *elPtr;
+    Var *elPtr, *protectedVarPtr = NULL;
     ActiveVarTrace *activePtr;
     Tcl_Obj *objPtr;
     VarTrace *tracePtr;
 
     for (elPtr = VarHashFirstVar(varPtr->value.tablePtr, &search);
 	    elPtr != NULL; elPtr = VarHashNextVar(&search)) {
+	/*
+	 * An unset trace may drop the last link to the element that the
+	 * search visits next, which would free it under the search: hold
+	 * that element until the loop gets to it, as ArrayUnsetCmd does.
+	 */
+
+	if (elPtr == protectedVarPtr) {
+	    VarHashRefCount(elPtr)--;
+	}
+	if (search.nextEntryPtr != NULL) {
+	    protectedVarPtr = VarHashGetValue(search.nextEntryPtr);
+	    VarHashRefCount(protectedVarPtr)++;
+	} else {
+	    protectedVarPtr = NULL;
+	}
+
 	if (TclIsVarScalar(elPtr) && (elPtr->value.objPtr != NULL)) {
 	    objPtr = elPtr->value.objPtr;
 	    TclDecrRefCount(objPtr);
@@ -6813,12 +6962,18 @@ FreeVarEntry(
     if (TclIsVarUndefined(varPtr) && !TclIsVarTraced(varPtr)
 	    && (VarHashRefCount(varPtr) == 1)) {
 	Tcl_Free(varPtr);
+	Tcl_DecrRefCount(objPtr);
     } else {
+	/*
+	 * The variable outlives its table: a link or a caller still holds
+	 * it, and traces may still ask for its name. Keep the key until
+	 * CleanupVar frees the variable.
+	 */
+
 	VarHashInvalidateEntry(varPtr);
 	TclSetVarUndefined(varPtr);
 	VarHashRefCount(varPtr)--;
     }
-    Tcl_DecrRefCount(objPtr);
 }
 
 static int
@@ -6953,14 +7108,27 @@ ArrayDefaultCmd(
 		    TclGetString(arrayNameObj), (char *)NULL);
 	    return TCL_ERROR;
 	}
-	if (!TclIsVarArray(varPtr) && !TclIsVarUndefined(varPtr)) {
+	if ((!TclIsVarArray(varPtr) && !TclIsVarUndefined(varPtr))
+		|| TclIsVarArrayElement(varPtr)) {
 	    /*
-	     * Not an array.
+	     * Not an array, or an array element reached through a link: an
+	     * element must not become an array.
 	     */
 
 	    TclObjVarErrMsg(interp, arrayNameObj, NULL, "array default set",
 		    NEEDARRAY, -1);
 	    Tcl_SetErrorCode(interp, "TCL", "WRITE", "ARRAY", (char *)NULL);
+	    return TCL_ERROR;
+	}
+	if (TclIsVarDeadHash(varPtr)) {
+	    /*
+	     * A variable of a deleted namespace, reached through a link.
+	     */
+
+	    TclObjVarErrMsg(interp, arrayNameObj, NULL, "array default set",
+		    DANGLINGVAR, -1);
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "VARNAME",
+		    TclGetString(arrayNameObj), (char *)NULL);
 	    return TCL_ERROR;
 	}
 
@@ -7242,10 +7410,20 @@ TclCopyNamespaceVariables(
 {
     Var *srcVarPtr;
     Tcl_HashSearch search;
+    int result = TCL_OK;
 
     if (targetNs == originNs) {
 	Tcl_Panic("cannot copy namespace variables to itself");
     }
+
+    /*
+     * Traces on the source variables may delete either namespace. Keep both
+     * structures and stop once one of them is going away: its variable
+     * table is gone or about to go.
+     */
+
+    originNs->refCount++;
+    targetNs->refCount++;
 
   restartScan:
     for (srcVarPtr=VarHashFirstVar(&originNs->varTable, &search);
@@ -7267,11 +7445,15 @@ TclCopyNamespaceVariables(
 	}
 	switch (srcVarPtr->flags & VAR_TYPE) {
 	case VAR_ARRAY:
-	    if (srcVarPtr->flags & VAR_ALL_TRACES) {
-		restart = 1;
-	    }
+	    /*
+	     * Traces on the array or on its elements may change the source
+	     * table under the scan: always rescan.
+	     */
+
+	    restart = 1;
 	    if (CopyNSArray(interp, srcVarPtr, tgtVarPtr, nameObj) != TCL_OK) {
-		return TCL_ERROR;
+		result = TCL_ERROR;
+		goto done;
 	    }
 	    break;
 	case VAR_LINK:
@@ -7289,24 +7471,52 @@ TclCopyNamespaceVariables(
 	    if (srcVarPtr->flags & VAR_ALL_TRACES) {
 		restart = 1;
 	    }
+
+	    /*
+	     * The read may run traces that unset or delete the target
+	     * variable: hold it, and set it only if it is still the
+	     * undefined namespace variable made above. One that a trace
+	     * unset stays in the table, so the rescan skips it.
+	     */
+
+	    VarHashRefCount(tgtVarPtr)++;
 	    valueObj = TclPtrGetVarIdx(interp, srcVarPtr, NULL, nameObj, NULL,
 		    TCL_LEAVE_ERR_MSG, TCL_INDEX_NONE);
-	    if (!valueObj) {
-		return TCL_ERROR;
+	    VarHashRefCount(tgtVarPtr)--;
+	    if (TclIsVarDeadHash(tgtVarPtr)) {
+		CleanupVar(tgtVarPtr, NULL);
+	    } else if (valueObj && TclIsVarUndefined(tgtVarPtr)
+		    && TclIsVarNamespaceVar(tgtVarPtr)) {
+		tgtVarPtr->value.objPtr = valueObj;
+		Tcl_IncrRefCount(valueObj);
+		if (srcVarPtr->flags & VAR_CONSTANT) {
+		    tgtVarPtr->flags |= VAR_CONSTANT;
+		}
 	    }
-	    tgtVarPtr->value.objPtr = valueObj;
-	    Tcl_IncrRefCount(valueObj);
-	    if (srcVarPtr->flags & VAR_CONSTANT) {
-		tgtVarPtr->flags |= VAR_CONSTANT;
+	    if (!valueObj) {
+		result = TCL_ERROR;
+		goto done;
 	    }
 	    break;
 	}
 	if (restart) {
 	    // A trace existed on a variable we touched, so we must rescan
+	    if ((originNs->flags | targetNs->flags) & NS_DYING) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"namespace deleted while copying variables", -1));
+		Tcl_SetErrorCode(interp, "TCL", "OO", "COPY_DELETED",
+			(char *)NULL);
+		result = TCL_ERROR;
+		goto done;
+	    }
 	    goto restartScan;
 	}
     }
-    return TCL_OK;
+
+  done:
+    TclNsDecrRefCount(originNs);
+    TclNsDecrRefCount(targetNs);
+    return result;
 }
 
 /*

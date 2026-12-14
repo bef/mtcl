@@ -4299,14 +4299,32 @@ TEBCresume(
 	    varPtr->value.objPtr = objPtr;
 	    Tcl_IncrRefCount(objPtr);
 	} else {
+	    /*
+	     * A write trace may unset the variable: hold it, and flag it
+	     * only if it still has a value.
+	     */
+
+	    if (TclIsVarInHash(varPtr)) {
+		VarHashRefCount(varPtr)++;
+	    }
 	    DECACHE_STACK_INFO();
 	    Tcl_Obj *resPtr = TclPtrSetVarIdx(interp, varPtr, arrayPtr,
 		    part1Ptr, NULL, objPtr, TCL_LEAVE_ERR_MSG, varIdx);
 	    CACHE_STACK_INFO();
+	    if (resPtr != NULL && TclIsVarScalar(varPtr)
+		    && !TclIsVarUndefined(varPtr)) {
+		TclSetVarConstant(varPtr);
+	    }
+	    if (TclIsVarInHash(varPtr)) {
+		VarHashRefCount(varPtr)--;
+		TclCleanupVar(varPtr, arrayPtr);
+	    }
 	    if (resPtr == NULL) {
 		TRACE_ERROR(interp);
 		goto gotError;
 	    }
+	    TRACE_APPEND("OK\n");
+	    NEXT_INST_V(pcAdjustment, cleanup, 0);
 	}
 	TclSetVarConstant(varPtr);
 	TRACE_APPEND("OK\n");
@@ -7751,45 +7769,107 @@ TEBCresume(
 	    TRACE_ERROR(interp);
 	    goto gotError;
 	}
-	allocateDict = Tcl_IsShared(dictPtr);
-	if (allocateDict) {
-	    dictPtr = Tcl_DuplicateObj(dictPtr);
+
+	/*
+	 * Read the variables before changing the dictionary: their read
+	 * traces may change, unset or relink the dictionary variable, which
+	 * would free the dictionary, and the variable if it is not a local
+	 * one. Hold both meanwhile.
+	 */
+
+	Tcl_IncrRefCount(dictPtr);
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)++;
 	}
-	if (length > 0) {
-	    TclInvalidateStringRep(dictPtr);
-	}
-	for (i=0 ; i<length ; i++) {
-	    Var *var2Ptr = LOCALVAR(duiPtr->varIndices[i]);
-	    if (TclIsVarDirectReadable(var2Ptr)) {
-		valuePtr = var2Ptr->value.objPtr;
-	    } else {
-		DECACHE_STACK_INFO();
-		valuePtr = TclPtrGetVarIdx(interp, var2Ptr, NULL, NULL, NULL,
-			0, duiPtr->varIndices[i]);
-		CACHE_STACK_INFO();
+	{
+	    Tcl_Obj **valv = (Tcl_Obj **)
+		    Tcl_Alloc((length + 1) * sizeof(Tcl_Obj *));
+	    int held = 1, failed = 0;
+
+	    for (i=0 ; i<length ; i++) {
+		Var *var2Ptr = LOCALVAR(duiPtr->varIndices[i]);
+
+		if (TclIsVarDirectReadable(var2Ptr)) {
+		    valuePtr = var2Ptr->value.objPtr;
+		} else {
+		    DECACHE_STACK_INFO();
+		    valuePtr = TclPtrGetVarIdx(interp, var2Ptr, NULL, NULL,
+			    NULL, 0, duiPtr->varIndices[i]);
+		    CACHE_STACK_INFO();
+		}
+		if (valuePtr != NULL) {
+		    Tcl_IncrRefCount(valuePtr);
+		}
+		valv[i] = valuePtr;
 	    }
-	    if (valuePtr == NULL) {
-		Tcl_DictObjRemove(interp, dictPtr, keyPtrPtr[i]);
-	    } else if (dictPtr == valuePtr) {
-		Tcl_DictObjPut(interp, dictPtr, keyPtrPtr[i],
-			Tcl_DuplicateObj(valuePtr));
-	    } else {
-		Tcl_DictObjPut(interp, dictPtr, keyPtrPtr[i], valuePtr);
+
+	    /*
+	     * Change the dictionary in place if nothing but the variable (and
+	     * us) holds it. A variable that a trace linked elsewhere gets
+	     * nothing back.
+	     */
+
+	    if (TclIsVarLink(varPtr)) {
+		goto dictUpdateEndDone;
 	    }
-	}
-	if (TclIsVarDirectWritable(varPtr)) {
-	    Tcl_IncrRefCount(dictPtr);
-	    TclDecrRefCount(varPtr->value.objPtr);
-	    varPtr->value.objPtr = dictPtr;
-	} else {
-	    DECACHE_STACK_INFO();
-	    objResultPtr = TclPtrSetVarIdx(interp, varPtr, NULL, NULL, NULL,
-		    dictPtr, TCL_LEAVE_ERR_MSG, varIdx);
-	    CACHE_STACK_INFO();
-	    if (objResultPtr == NULL) {
-		if (allocateDict) {
+	    if (varPtr->value.objPtr == dictPtr && dictPtr->refCount > 1) {
+		TclDecrRefCount(dictPtr);
+		held = 0;
+	    }
+	    if (Tcl_IsShared(dictPtr)) {
+		Tcl_Obj *dupPtr = Tcl_DuplicateObj(dictPtr);
+
+		if (held) {
 		    TclDecrRefCount(dictPtr);
 		}
+		dictPtr = dupPtr;
+		Tcl_IncrRefCount(dictPtr);
+		held = 1;
+	    }
+	    if (length > 0) {
+		TclInvalidateStringRep(dictPtr);
+	    }
+	    for (i=0 ; i<length ; i++) {
+		valuePtr = valv[i];
+		if (valuePtr == NULL) {
+		    Tcl_DictObjRemove(interp, dictPtr, keyPtrPtr[i]);
+		} else if (dictPtr == valuePtr) {
+		    Tcl_DictObjPut(interp, dictPtr, keyPtrPtr[i],
+			    Tcl_DuplicateObj(valuePtr));
+		} else {
+		    Tcl_DictObjPut(interp, dictPtr, keyPtrPtr[i], valuePtr);
+		}
+	    }
+	    if (TclIsVarDirectWritable(varPtr)) {
+		if (varPtr->value.objPtr != dictPtr) {
+		    Tcl_IncrRefCount(dictPtr);
+		    if (varPtr->value.objPtr != NULL) {
+			TclDecrRefCount(varPtr->value.objPtr);
+		    }
+		    varPtr->value.objPtr = dictPtr;
+		}
+	    } else {
+		DECACHE_STACK_INFO();
+		failed = (TclPtrSetVarIdx(interp, varPtr, NULL, NULL, NULL,
+			dictPtr, TCL_LEAVE_ERR_MSG, varIdx) == NULL);
+		CACHE_STACK_INFO();
+	    }
+
+	dictUpdateEndDone:
+	    if (held) {
+		TclDecrRefCount(dictPtr);
+	    }
+	    for (i=0 ; i<length ; i++) {
+		if (valv[i] != NULL) {
+		    TclDecrRefCount(valv[i]);
+		}
+	    }
+	    Tcl_Free(valv);
+	    if (TclIsVarInHash(varPtr)) {
+		VarHashRefCount(varPtr)--;
+		TclCleanupVar(varPtr, NULL);
+	    }
+	    if (failed) {
 		TRACE_ERROR(interp);
 		goto gotError;
 	    }

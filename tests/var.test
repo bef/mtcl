@@ -2266,6 +2266,251 @@ test var-31.2 {info constant: syntax} -returnCodes error -body {
 test var-31.3 {info consts: syntax} -returnCodes error -body {
     info consts foo bar
 } -result {wrong # args: should be "info consts ?pattern?"}
+
+test var-32.1 {DeleteArray: unset trace frees the element visited next} -body {
+    set res {}
+    foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	foreach order {0 1} {
+	    unset -nocomplain a L z
+	    if {$order} {
+		upvar 0 a($y) L
+		set a(x) 1
+	    } else {
+		set a(x) 1
+		upvar 0 a($y) L
+	    }
+	    trace add variable a(x) unset {upvar 0 z L;#}
+	    unset a
+	    lappend res [info exists a]
+	}
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z y order res
+} -result 0
+test var-32.2 {array search: a dropped link frees an element} -body {
+    set res {}
+    foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	unset -nocomplain a L z
+	set a(x) 1
+	upvar 0 a($y) L
+	set s [array startsearch a]
+	upvar 0 z L
+	lappend res [array anymore a $s] [array nextelement a $s] \
+	    [array nextelement a $s] [array anymore a $s]
+	array donesearch a $s
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z y s res
+} -result {{} 0 1 x}
+test var-32.3 {array for: a dropped link frees an element} -body {
+    set res {}
+    for {set i 0} {$i < 40} {incr i} {
+	foreach order {0 1} {
+	    unset -nocomplain a L z
+	    if {$order} {
+		upvar 0 a(y$i) L
+		set a(x) 1
+	    } else {
+		set a(x) 1
+		upvar 0 a(y$i) L
+	    }
+	    array for {k v} a {
+		upvar 0 z L
+		lappend res $k
+	    }
+	}
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z i order k v res
+} -result x
+test var-32.4 {array unset with a pattern: element trace unsets the array} -body {
+    unset -nocomplain a
+    array set a {x1 1 x2 2 x3 3}
+    trace add variable a(x1) unset {unset -nocomplain a;#}
+    trace add variable a(x2) unset {unset -nocomplain a;#}
+    trace add variable a(x3) unset {unset -nocomplain a;#}
+    array unset a x*
+    info exists a
+} -cleanup {
+    unset -nocomplain a
+} -result 0
+test var-32.5 {array unset with a pattern: element trace unsets the array in a proc} -body {
+    apply {{} {
+	array set a {x1 1 x2 2 x3 3}
+	trace add variable a(x1) unset {unset -nocomplain a;#}
+	trace add variable a(x2) unset {unset -nocomplain a;#}
+	trace add variable a(x3) unset {unset -nocomplain a;#}
+	array unset a x*
+	info exists a
+    }}
+} -result 0
+test var-32.6 {array set: write trace unsets the array} -body {
+    unset -nocomplain a
+    array set a {}
+    trace add variable a write {unset -nocomplain a;#}
+    array set a [list x 1 y 2 z 3]
+    lsort [array names a]
+} -cleanup {
+    unset -nocomplain a
+} -result {y z}
+test var-32.7 {array set: write trace unsets the array, dict value} -body {
+    unset -nocomplain a
+    array set a {}
+    trace add variable a write {unset -nocomplain a;#}
+    array set a [dict create x 1 y 2 z 3]
+    lsort [array names a]
+} -cleanup {
+    unset -nocomplain a
+} -result {y z}
+test var-32.8 {const: write trace unsets the variable (compiled)} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c;#}
+    const c 1
+    list [info exists c] [info constant c]
+} -cleanup {
+    unset -nocomplain c
+} -result {0 0}
+test var-32.9 {const: write trace unsets the variable} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c;#}
+    [string cat const] c 1
+    list [info exists c] [info constant c]
+} -cleanup {
+    unset -nocomplain c
+} -result {0 0}
+test var-32.10 {const: write trace unsets the variable and fails} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c; error bad;#}
+    list [catch {[string cat const] c 1} msg] $msg [info exists c]
+} -cleanup {
+    unset -nocomplain c msg
+} -result {1 {can't set "c": bad} 0}
+test var-32.11 {array for: body unsets an element and starts a search} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2 z 3}
+    list [catch {
+	array for {k v} a {
+	    unset -nocomplain a(y) a(x)
+	    array startsearch a
+	}
+    } msg] $msg
+} -cleanup {
+    unset -nocomplain a k v msg
+} -result {1 {array changed during iteration}}
+test var-32.12 {array for: body unsets the array} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2}
+    list [catch {array for {k v} a {unset a}} msg] $msg
+} -cleanup {
+    unset -nocomplain a k v msg
+} -result {1 {array changed during iteration}}
+test var-32.13 {array for: body unsets the array in a proc} -body {
+    apply {{} {
+	array set a {x 1 y 2}
+	list [catch {array for {k v} a {unset a}} msg] $msg
+    }}
+} -result {1 {array changed during iteration}}
+test var-32.14 {array for: read trace unsets the array} -body {
+    unset -nocomplain a
+    set a([string cat x y]) 1
+    trace add variable a read {unset -nocomplain a;#}
+    set res {}
+    list [catch {array for {k v} a {lappend res $k}} msg] $msg $res
+} -cleanup {
+    unset -nocomplain a k v msg res
+} -result {1 {array changed during iteration} xy}
+test var-32.15 {array for: write trace on the key unsets the array} -body {
+    unset -nocomplain a k
+    set a([string cat x y]) [string cat v w]
+    trace add variable k write {unset -nocomplain a;#}
+    set res {}
+    list [catch {array for {k v} a {lappend res $k $v}} msg] $msg $res
+} -cleanup {
+    unset -nocomplain a k v msg res
+} -result {1 {array changed during iteration} {xy vw}}
+test var-32.16 {array for: break and error end the search} -body {
+    unset -nocomplain a
+    array set a {x 1 y 2}
+    array for {k v} a break
+    catch {array for {k v} a {error bad}}
+    set s [array startsearch a]
+    array donesearch a $s
+    set s
+} -cleanup {
+    unset -nocomplain a k v s
+} -result s-1-a
+test var-32.17 {array default set: refuses an array element} -body {
+    unset -nocomplain a L
+    set a(x) 1
+    upvar 0 a(y) L
+    list [catch {array default set L 0} msg] $msg [array exists L]
+} -cleanup {
+    unset -nocomplain a L msg
+} -result {1 {can't array default set "L": variable isn't array} 0}
+test var-32.18 {array default set: nested elements outlive the element} -body {
+    unset -nocomplain a L M
+    set a(x) 1
+    upvar 0 a(y) L
+    catch {array default set L 0}
+    catch {set L(k) 1}
+    catch {upvar 0 L(k) M}
+    unset a
+    upvar 0 z L
+    catch {set M 2}
+} -cleanup {
+    unset -nocomplain a L M z
+} -result 0
+test var-32.19 {array default set: refuses a variable of a deleted namespace} -body {
+    namespace eval ::var32ns {variable v}
+    upvar 0 ::var32ns::v L
+    namespace delete ::var32ns
+    list [catch {array default set L 0} msg] $msg
+} -cleanup {
+    unset -nocomplain L msg
+} -result {1 {can't array default set "L": upvar refers to variable in deleted namespace}}
+test var-32.20 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	set res {}
+	foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	    unset -nocomplain a L z
+	    upvar 0 a($y) L
+	    set a(x) 1
+	    trace add variable a(x) unset {upvar 0 z L;#}
+	    unset a
+	    unset -nocomplain a L z
+	    set a(x) 1
+	    upvar 0 a($y) L
+	    set s [array startsearch a]
+	    upvar 0 z L
+	    lappend res [array nextelement a $s] [array nextelement a $s]
+	}
+	array set b {x1 1 x2 2}
+	trace add variable b(x1) unset {unset -nocomplain b;#}
+	trace add variable b(x2) unset {unset -nocomplain b;#}
+	array unset b x*
+	array set c {}
+	trace add variable c write {unset -nocomplain c;#}
+	array set c [list x 1 y 2]
+	trace add variable d write {unset d;#}
+	const d 1
+	array set e {x 1 y 2}
+	catch {array for {k v} e {unset e(y); array startsearch e}}
+	catch {array for {k v} e {unset e}}
+	set f(x) 1
+	upvar 0 f(y) F
+	catch {array default set F 0}
+	lsort -unique $res
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {{} x}
+
 
 catch {namespace delete ns}
 catch {unset arr}

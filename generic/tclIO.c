@@ -103,6 +103,8 @@ typedef struct CopyState {
     Tcl_WideInt total;		/* Total bytes transferred (written). */
     Tcl_Interp *interp;		/* Interp that started the copy. */
     Tcl_Obj *cmdPtr;		/* Command to be invoked at completion. */
+    Tcl_TimerToken timer;	/* Timer that starts a -size 0 copy, or
+				 * NULL. */
     Tcl_Size bufSize;		/* Size of appended buffer. */
     char buffer[TCLFLEXARRAY];	/* Copy buffer, this must be the last
 				 * field. */
@@ -195,6 +197,8 @@ static int		MBWrite(CopyState *csPtr);
 static void		MBEvent(void *clientData, int mask);
 
 static void		CopyEventProc(void *clientData, int mask);
+static void		CopyInterpDeleted(void *clientData,
+			    Tcl_Interp *interp);
 static void		CreateScriptRecord(Tcl_Interp *interp,
 			    Channel *chanPtr, int mask, Tcl_Obj *scriptPtr);
 static void		DeleteChannelTable(void *clientData,
@@ -5282,6 +5286,26 @@ Tcl_GetsObj(
 	    &gs.charsWrote);
     bufPtr->nextRemoved += gs.rawRead;
 
+    if (GotFlag(statePtr, CHANNEL_ENCODING_ERROR) && gs.bytesWrote == 0) {
+	/*
+	 * The gets fails with the encoding error (see below) and leaves the
+	 * input where it started. The line may span buffers, and the one
+	 * with the error need not be the one the gets started in: reset each
+	 * buffer, as the restore path does, before the emptied ones are
+	 * recycled.
+	 */
+
+	bufPtr = statePtr->inQueueHead;
+	if (bufPtr != NULL) {
+	    bufPtr->nextRemoved = oldRemoved;
+	    bufPtr = bufPtr->nextPtr;
+	}
+	for ( ; bufPtr != NULL; bufPtr = bufPtr->nextPtr) {
+	    bufPtr->nextRemoved = BUFFER_PADDING;
+	}
+	statePtr->inputEncodingState = oldState;
+    }
+
     /*
      * Recycle all the emptied buffers.
      */
@@ -5365,7 +5389,6 @@ Tcl_GetsObj(
     UpdateInterest(chanPtr);
     TclChannelRelease((Tcl_Channel)chanPtr);
     if (GotFlag(statePtr, CHANNEL_ENCODING_ERROR) && gs.bytesWrote == 0) {
-	bufPtr->nextRemoved = oldRemoved;
 	Tcl_SetErrno(EILSEQ);
 	copiedTotal = -1;
     }
@@ -9797,12 +9820,28 @@ static void
 ZeroTransferTimerProc(
     void *clientData)
 {
+    CopyState *csPtr = (CopyState *)clientData;
+
     /* calling CopyData with mask==0 still implies immediate invocation of the
      *  -command callback, and completion of the fcopy.
      */
-    CopyData((CopyState *)clientData, 0);
+    csPtr->timer = NULL;
+    CopyData(csPtr, 0);
 }
 
+/*
+ * True once the driver of a channel is gone. A script run by a driver call
+ * (a reflected channel's blocking handler) can close a channel of a copy;
+ * the copy holds its channels, so their structures stay, but not the driver.
+ */
+
+static inline bool
+ChannelGone(
+    Channel *chanPtr)
+{
+    return chanPtr->typePtr == NULL;
+}
+
 /*
  *----------------------------------------------------------------------
  *
@@ -9862,6 +9901,15 @@ TclCopyChannel(
     writeFlags = outStatePtr->flags;
 
     /*
+     * The blocking mode calls below can run scripts (a reflected channel's
+     * blocking handler) that close either channel or start a copy on it:
+     * hold both channels from here on, and check them afterwards.
+     */
+
+    TclChannelPreserve(inChan);
+    TclChannelPreserve(outChan);
+
+    /*
      * Set up the blocking mode appropriately. Background copies need
      * non-blocking channels. Foreground copies need blocking channels. If
      * there is an error, restore the old blocking mode.
@@ -9870,16 +9918,47 @@ TclCopyChannel(
     if (nonBlocking != (readFlags & CHANNEL_NONBLOCKING)) {
 	if (SetBlockMode(interp, inPtr, nonBlocking ?
 		TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING) != TCL_OK) {
-	    return TCL_ERROR;
+	    goto error;
 	}
     }
     if ((inPtr!=outPtr) && (nonBlocking!=(writeFlags&CHANNEL_NONBLOCKING)) &&
-	    (SetBlockMode(NULL, outPtr, nonBlocking ?
+	    !ChannelGone(outPtr) && (SetBlockMode(NULL, outPtr, nonBlocking ?
 		    TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING) != TCL_OK) &&
 	    (nonBlocking != (readFlags & CHANNEL_NONBLOCKING))) {
-	SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
-		? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
-	return TCL_ERROR;
+	if (!ChannelGone(inPtr)) {
+	    SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	goto error;
+    }
+    if (ChannelGone(inPtr) || GotFlag(inStatePtr, CHANNEL_CLOSED)
+	    || ChannelGone(outPtr) || GotFlag(outStatePtr, CHANNEL_CLOSED)) {
+	if (!ChannelGone(inPtr) && ((readFlags & CHANNEL_NONBLOCKING)
+		!= GotFlag(inStatePtr, CHANNEL_NONBLOCKING))) {
+	    SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	if ((inPtr != outPtr) && !ChannelGone(outPtr)
+		&& ((writeFlags & CHANNEL_NONBLOCKING)
+		!= GotFlag(outStatePtr, CHANNEL_NONBLOCKING))) {
+	    SetBlockMode(NULL, outPtr, (writeFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	if (interp) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed while the copy was set up",
+		    TCL_AUTO_LENGTH));
+	}
+	goto error;
+    }
+    if (BUSY_STATE(inStatePtr, TCL_READABLE)
+	    || BUSY_STATE(outStatePtr, TCL_WRITABLE)) {
+	if (interp) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf("channel \"%s\" is busy",
+		    Tcl_GetChannelName(BUSY_STATE(inStatePtr, TCL_READABLE)
+		    ? inChan : outChan)));
+	}
+	goto error;
     }
 
     /*
@@ -9912,9 +9991,17 @@ TclCopyChannel(
 	Tcl_IncrRefCount(cmdPtr);
     }
     csPtr->cmdPtr = cmdPtr;
+    csPtr->timer = NULL;
 
-    TclChannelPreserve(inChan);
-    TclChannelPreserve(outChan);
+    /*
+     * A background copy reports to the interp that started it, which can be
+     * deleted while the channels live on in other interps: stop the copy
+     * then (StopCopy cancels this).
+     */
+
+    if (cmdPtr && interp) {
+	Tcl_CallWhenDeleted(interp, CopyInterpDeleted, csPtr);
+    }
 
     inStatePtr->csPtrR = csPtr;
     outStatePtr->csPtrW = csPtr;
@@ -9929,7 +10016,8 @@ TclCopyChannel(
      */
 
     if ((nonBlocking == CHANNEL_NONBLOCKING) && (toRead == 0)) {
-	Tcl_CreateTimerHandler(0, ZeroTransferTimerProc, csPtr);
+	csPtr->timer = Tcl_CreateTimerHandler(0, ZeroTransferTimerProc,
+		csPtr);
 	return TCL_OK;
     }
 
@@ -9938,6 +10026,11 @@ TclCopyChannel(
      */
 
     return CopyData(csPtr, 0);
+
+  error:
+    TclChannelRelease(inChan);
+    TclChannelRelease(outChan);
+    return TCL_ERROR;
 }
 
 /*
@@ -10033,14 +10126,19 @@ MBEvent(
     Tcl_Channel inChan = (Tcl_Channel) csPtr->readPtr;
     Tcl_Channel outChan = (Tcl_Channel) csPtr->writePtr;
     ChannelState *inStatePtr = csPtr->readPtr->state;
+    Tcl_Interp *interp = csPtr->interp;
 
     /*
      * Every driver call below, including the watch calls of the channel
      * handler functions, may run a script that stops the copy (StopCopy),
      * which may free csPtr: hold a reference, and stop once it is stopped.
+     * Such a script may also delete the interp, which the flush in MBWrite
+     * reports to: hold it as well, released before the copy, as deleting
+     * it stops the copy.
      */
 
     csPtr->refCount++;
+    Tcl_Preserve(interp);
     if (mask & TCL_WRITABLE) {
 	Tcl_DeleteChannelHandler(inChan, MBEvent, csPtr);
 	Tcl_DeleteChannelHandler(outChan, MBEvent, csPtr);
@@ -10071,6 +10169,7 @@ MBEvent(
 	}
     }
   done:
+    Tcl_Release(interp);
     CopyDecrRefCount(csPtr);
 }
 
@@ -10876,6 +10975,30 @@ CopyEventProc(
 {
     (void) CopyData((CopyState *)clientData, mask);
 }
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * CopyInterpDeleted --
+ *
+ *	Called when the interp that started a background copy is deleted.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Stops the copy, without its callback.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+CopyInterpDeleted(
+    void *clientData,
+    TCL_UNUSED(Tcl_Interp *))
+{
+    StopCopy((CopyState *)clientData);
+}
 
 /*
  *----------------------------------------------------------------------
@@ -10955,17 +11078,49 @@ StopCopy(
     }
 
     /*
+     * A -size 0 copy that is stopped before its timer fires (by closing a
+     * channel) is freed below: the timer must not run.
+     */
+
+    if (csPtr->timer) {
+	Tcl_DeleteTimerHandler(csPtr->timer);
+	csPtr->timer = NULL;
+    }
+    if (csPtr->cmdPtr && csPtr->interp) {
+	Tcl_DontCallWhenDeleted(csPtr->interp, CopyInterpDeleted, csPtr);
+    }
+
+    /*
+     * Detach the copy, and hold it, before any driver call: a script run by
+     * one (a reflected channel's blocking or watch handler) can close a
+     * channel, which stops the copy again, here a no-op. A closed channel
+     * keeps its structures (the copy holds it), but not its driver.
+     */
+
+    csPtr->refCount++;
+    if (inStatePtr->csPtrR == csPtr) {
+	inStatePtr->csPtrR = NULL;
+	CopyDecrRefCount(csPtr);
+    }
+    if (outStatePtr->csPtrW == csPtr) {
+	outStatePtr->csPtrW = NULL;
+	CopyDecrRefCount(csPtr);
+    }
+
+    /*
      * Restore the old blocking mode and output buffering mode.
      */
 
     nonBlocking = csPtr->readFlags & CHANNEL_NONBLOCKING;
-    if (nonBlocking != GotFlag(inStatePtr, CHANNEL_NONBLOCKING)) {
+    if (!ChannelGone(csPtr->readPtr)
+	    && nonBlocking != GotFlag(inStatePtr, CHANNEL_NONBLOCKING)) {
 	SetBlockMode(NULL, csPtr->readPtr,
 		nonBlocking ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
     }
     if (csPtr->readPtr != csPtr->writePtr) {
 	nonBlocking = csPtr->writeFlags & CHANNEL_NONBLOCKING;
-	if (nonBlocking != GotFlag(outStatePtr, CHANNEL_NONBLOCKING)) {
+	if (!ChannelGone(csPtr->writePtr)
+		&& nonBlocking != GotFlag(outStatePtr, CHANNEL_NONBLOCKING)) {
 	    SetBlockMode(NULL, csPtr->writePtr,
 		    nonBlocking ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
 	}
@@ -10984,15 +11139,7 @@ StopCopy(
 	TclDecrRefCount(csPtr->cmdPtr);
 	csPtr->cmdPtr = NULL;
     }
-
-    if (inStatePtr->csPtrR == csPtr) {
-	inStatePtr->csPtrR = NULL;
-	CopyDecrRefCount(csPtr);
-    }
-    if (outStatePtr->csPtrW == csPtr) {
-	outStatePtr->csPtrW = NULL;
-	CopyDecrRefCount(csPtr);
-    }
+    CopyDecrRefCount(csPtr);
 }
 
 static void

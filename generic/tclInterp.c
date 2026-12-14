@@ -317,7 +317,7 @@ static void		CallScriptLimitCallback(void *clientData,
 			    Tcl_Interp *interp);
 static void		DeleteScriptLimitCallback(void *clientData);
 static void		MakeSafe(Tcl_Interp *interp);
-static void		RunLimitHandlers(LimitHandler *handlerPtr,
+static void		RunLimitHandlers(LimitHandler **listPtr,
 			    Tcl_Interp *interp);
 static void		TimeLimitCallback(void *clientData);
 static int		RunPreInitScript(Tcl_Interp *interp);
@@ -955,14 +955,25 @@ TclInterpInfoDelete(
      * Tell any interps that have aliases to this interp that they should
      * delete those aliases. If the other interp was already dead, it would
      * have removed the target record already.
+     *
+     * The delete traces of an alias can delete other aliases and free their
+     * records, so take each record off the list before its alias is deleted
+     * and start again from the head. An alias whose deletion is already in
+     * progress keeps its record until its delete proc runs, possibly after
+     * this interp is gone: clearing childInterp tells AliasObjCmdDeleteProc
+     * that the record is no longer in any list.
      */
 
-    for (targetPtr = parentPtr->targetsPtr; targetPtr != NULL; ) {
-	Target *tmpPtr = targetPtr->nextPtr;
+    while ((targetPtr = parentPtr->targetsPtr) != NULL) {
+	Tcl_Interp *childInterp = targetPtr->childInterp;
 
-	Tcl_DeleteCommandFromToken(targetPtr->childInterp,
-		targetPtr->childCmd);
-	targetPtr = tmpPtr;
+	parentPtr->targetsPtr = targetPtr->nextPtr;
+	if (targetPtr->nextPtr != NULL) {
+	    targetPtr->nextPtr->prevPtr = NULL;
+	}
+	targetPtr->nextPtr = NULL;
+	targetPtr->childInterp = NULL;
+	Tcl_DeleteCommandFromToken(childInterp, targetPtr->childCmd);
     }
 
     childPtr = &interpInfoPtr->child;
@@ -1274,6 +1285,7 @@ NRInterpCmd(
 	return ChildDebugCmd(interp, childInterp, objc - 3, objv + 3);
     case OPT_DELETE: {
 	InterpInfo *iiPtr;
+	Tcl_Interp *parentInterp;
 
 	for (i = 2; i < objc; i++) {
 	    childInterp = GetInterp(interp, objv[i]);
@@ -1287,8 +1299,16 @@ NRInterpCmd(
 		return TCL_ERROR;
 	    }
 	    iiPtr = INTERP_INFO(childInterp);
-	    Tcl_DeleteCommandFromToken(iiPtr->child.parentInterp,
-		    iiPtr->child.interpCmd);
+	    parentInterp = iiPtr->child.parentInterp;
+
+	    /*
+	     * The delete traces of the child's command can delete its
+	     * parent; keep the parent until the child is gone.
+	     */
+
+	    Tcl_Preserve(parentInterp);
+	    Tcl_DeleteCommandFromToken(parentInterp, iiPtr->child.interpCmd);
+	    Tcl_Release(parentInterp);
 	}
 	return TCL_OK;
     }
@@ -1788,6 +1808,9 @@ TclPreventAliasLoop(
     Alias *aliasPtr, *nextAliasPtr;
     Tcl_Command aliasCmd;
     Command *aliasCmdPtr;
+    Command *markPtr = NULL;	/* For finding a loop that does not pass
+				 * through cmdPtr (Brent's algorithm). */
+    Tcl_Size steps = 0, power = 1;
 
     /*
      * If we are not creating or renaming an alias, then it is always OK to
@@ -1835,7 +1858,15 @@ TclPreventAliasLoop(
 	    return TCL_OK;
 	}
 	aliasCmdPtr = (Command *) aliasCmd;
-	if (aliasCmdPtr == cmdPtr) {
+
+	/*
+	 * Name resolution can change after an alias was checked (e.g. through
+	 * [namespace path]), so the chain can run into a loop that does not
+	 * pass through cmdPtr. Following it would never end; report it as a
+	 * loop too.
+	 */
+
+	if (aliasCmdPtr == cmdPtr || aliasCmdPtr == markPtr) {
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "cannot define or rename alias \"%s\": would create a loop",
 		    Tcl_GetCommandName(cmdInterp, cmd)));
@@ -1853,6 +1884,11 @@ TclPreventAliasLoop(
 	if (aliasCmdPtr->objProc2 != TclAliasObjCmd
 		&& aliasCmdPtr->objProc2 != TclLocalAliasObjCmd) {
 	    return TCL_OK;
+	}
+	if (++steps == power) {
+	    markPtr = aliasCmdPtr;
+	    power *= 2;
+	    steps = 0;
 	}
 	nextAliasPtr = (Alias *)aliasCmdPtr->objClientData2;
     }
@@ -2066,7 +2102,15 @@ AliasDelete(
 	return TCL_ERROR;
     }
     aliasPtr = (Alias *) Tcl_GetHashValue(hPtr);
+
+    /*
+     * The delete traces of the alias can delete the interpreter it is in;
+     * keep it until the alias is gone.
+     */
+
+    Tcl_Preserve(childInterp);
     Tcl_DeleteCommandFromToken(childInterp, aliasPtr->childCmd);
+    Tcl_Release(childInterp);
     return TCL_OK;
 }
 
@@ -2428,19 +2472,23 @@ AliasObjCmdDeleteProc(
     Tcl_DeleteHashEntry(aliasPtr->aliasEntryPtr);
 
     /*
-     * Splice the target record out of the target interpreter's parent list.
+     * Splice the target record out of the target interpreter's parent list,
+     * unless TclInterpInfoDelete has already taken it off (the target
+     * interpreter may be gone then).
      */
 
     targetPtr = aliasPtr->targetPtr;
-    if (targetPtr->prevPtr != NULL) {
-	targetPtr->prevPtr->nextPtr = targetPtr->nextPtr;
-    } else {
-	Parent *parentPtr = &INTERP_INFO(aliasPtr->targetInterp)->parent;
+    if (targetPtr->childInterp != NULL) {
+	if (targetPtr->prevPtr != NULL) {
+	    targetPtr->prevPtr->nextPtr = targetPtr->nextPtr;
+	} else {
+	    Parent *parentPtr = &INTERP_INFO(aliasPtr->targetInterp)->parent;
 
-	parentPtr->targetsPtr = targetPtr->nextPtr;
-    }
-    if (targetPtr->nextPtr != NULL) {
-	targetPtr->nextPtr->prevPtr = targetPtr->prevPtr;
+	    parentPtr->targetsPtr = targetPtr->nextPtr;
+	}
+	if (targetPtr->nextPtr != NULL) {
+	    targetPtr->nextPtr->prevPtr = targetPtr->prevPtr;
+	}
     }
 
     Tcl_Free(targetPtr);
@@ -2593,7 +2641,12 @@ TclSetChildCancelFlags(
 	childPtr = (Child *) Tcl_GetHashValue(hPtr);
 	iPtr = (Interp *) childPtr->childInterp;
 
-	if (iPtr == NULL) {
+	/*
+	 * Skip a child whose command is gone: it is being deleted, and its
+	 * own child table may be gone already.
+	 */
+
+	if (iPtr == NULL || childPtr->interpCmd == NULL) {
 	    continue;
 	}
 
@@ -2651,6 +2704,13 @@ Tcl_GetInterpPath(
 	return TCL_ERROR;
     }
     iiPtr = INTERP_INFO(targetInterp);
+    if (iiPtr->child.childEntryPtr == NULL) {
+	/*
+	 * Not a child, or a deleted child that is detached from its parent.
+	 */
+
+	return TCL_ERROR;
+    }
     if (Tcl_GetInterpPath(interp, iiPtr->child.parentInterp) != TCL_OK) {
 	return TCL_ERROR;
     }
@@ -2790,7 +2850,7 @@ ChildCreate(
     Tcl_Obj *pathPtr,		/* Path (name) of child to create. */
     int safe)			/* Should we make it "safe"? */
 {
-    Tcl_Interp *parentInterp, *childInterp;
+    Tcl_Interp *parentInterp, *childInterp = NULL;
     Child *childPtr;
     InterpInfo *parentInfoPtr;
     Tcl_HashEntry *hPtr;
@@ -2820,6 +2880,17 @@ ChildCreate(
 	safe = Tcl_IsSafe(parentInterp);
     }
 
+    /*
+     * Creating the child's command deletes a command of the same name, whose
+     * delete traces can run scripts that delete the parent. Keep the parent
+     * until the child is complete.
+     */
+
+    if (Tcl_InterpDeleted(parentInterp)) {
+	goto parentDeleted;
+    }
+    Tcl_Preserve(parentInterp);
+
     parentInfoPtr = INTERP_INFO(parentInterp);
     hPtr = Tcl_CreateHashEntry(&parentInfoPtr->parent.childTable, path,
 	    &isNew);
@@ -2827,18 +2898,28 @@ ChildCreate(
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"interpreter named \"%s\" already exists, cannot create",
 		path));
+	Tcl_Release(parentInterp);
 	return NULL;
     }
+
+    /*
+     * Those delete traces can also look for the child: its record must be
+     * in the table before the command is created.
+     */
 
     childInterp = Tcl_CreateInterp();
     childPtr = &INTERP_INFO(childInterp)->child;
     childPtr->parentInterp = parentInterp;
     childPtr->childEntryPtr = hPtr;
     childPtr->childInterp = childInterp;
-    childPtr->interpCmd = Tcl_NRCreateCommand2(parentInterp, path,
-	    TclChildObjCmd, NRChildCmd, childInterp, ChildObjCmdDeleteProc);
     Tcl_InitHashTable(&childPtr->aliasTable, TCL_STRING_KEYS);
     Tcl_SetHashValue(hPtr, childPtr);
+    childPtr->interpCmd = Tcl_NRCreateCommand2(parentInterp, path,
+	    TclChildObjCmd, NRChildCmd, childInterp, ChildObjCmdDeleteProc);
+    if (Tcl_InterpDeleted(parentInterp)) {
+	Tcl_DeleteCommandFromToken(parentInterp, childPtr->interpCmd);
+	goto parentDeleted;
+    }
     Tcl_SetVar2(childInterp, "tcl_interactive", NULL, "0", TCL_GLOBAL_ONLY);
 
     /*
@@ -2889,13 +2970,25 @@ ChildCreate(
 	}
     }
 
+    Tcl_Release(parentInterp);
     return childInterp;
 
   error:
     Tcl_TransferResult(childInterp, TCL_ERROR, interp);
   error2:
     Tcl_DeleteInterp(childInterp);
+    Tcl_Release(parentInterp);
 
+    return NULL;
+
+  parentDeleted:
+    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+	    "cannot create interpreter \"%s\": parent interpreter deleted",
+	    TclGetString(pathPtr)));
+    Tcl_SetErrorCode(interp, "TCL", "IDELETE", (char *)NULL);
+    if (childInterp != NULL) {
+	Tcl_Release(parentInterp);
+    }
     return NULL;
 }
 
@@ -2957,6 +3050,20 @@ NRChildCmd(
     }
     if (Tcl_GetIndexFromObj(interp, objv[1], options, "option", 0,
 	    &index) != TCL_OK) {
+	return TCL_ERROR;
+    }
+
+    /*
+     * The scripts that run while a child is deleted (delete traces of the
+     * aliases to it) can still call its command. Its hidden commands,
+     * aliases and limits are being torn down then; only eval, which reports
+     * the deletion itself, may go on.
+     */
+
+    if (index != OPT_EVAL && Tcl_InterpDeleted(childInterp)) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"interpreter \"%s\" has been deleted", TclGetString(objv[0])));
+	Tcl_SetErrorCode(interp, "TCL", "IDELETE", (char *)NULL);
 	return TCL_ERROR;
     }
 
@@ -3147,9 +3254,11 @@ ChildObjCmdDeleteProc(
 				/* And for a child interp. */
 
     Tcl_HashEntry *hPtr;
+    Tcl_Interp *parentInterp;
 
     childPtr = &INTERP_INFO(childInterp)->child;
     hPtr = childPtr->childEntryPtr;
+    parentInterp = childPtr->parentInterp;
 
     /*
      * Set to NULL so that when the InterpInfo is cleaned up in the child it
@@ -3159,8 +3268,29 @@ ChildObjCmdDeleteProc(
 
     childPtr->interpCmd = NULL;
 
+    /*
+     * The child's delete callbacks and the delete traces of aliases to it
+     * can run scripts that delete the parent. Keep the parent until the
+     * child is unlinked from it.
+     */
+
+    Tcl_Preserve(parentInterp);
     if (childPtr->childInterp != NULL) {
+	TclHandle handle = TclHandlePreserve(((Interp *) childInterp)->handle);
+
 	Tcl_DeleteInterp(childPtr->childInterp);
+
+	/*
+	 * If the child is still in use, it is freed later, maybe after its
+	 * parent. Detach it now: its parent pointer and its entry in the
+	 * parent's table are not valid any longer.
+	 */
+
+	if (*handle != NULL) {
+	    childPtr->parentInterp = NULL;
+	    childPtr->childEntryPtr = NULL;
+	}
+	TclHandleRelease(handle);
     }
 
     /*
@@ -3170,6 +3300,7 @@ ChildObjCmdDeleteProc(
      */
 
     Tcl_DeleteHashEntry(hPtr);
+    Tcl_Release(parentInterp);
 }
 
 /*
@@ -3914,7 +4045,7 @@ Tcl_LimitCheck(
 	    (iPtr->limit.cmdCount < iPtr->cmdCount)) {
 	iPtr->limit.exceeded |= TCL_LIMIT_COMMANDS;
 	Tcl_Preserve(interp);
-	RunLimitHandlers(iPtr->limit.cmdHandlers, interp);
+	RunLimitHandlers(&iPtr->limit.cmdHandlers, interp);
 	if (iPtr->limit.cmdCount >= iPtr->cmdCount) {
 	    iPtr->limit.exceeded &= ~TCL_LIMIT_COMMANDS;
 	} else if (iPtr->limit.exceeded & TCL_LIMIT_COMMANDS) {
@@ -3936,7 +4067,7 @@ Tcl_LimitCheck(
 	if (iPtr->limit.time <= now) {
 	    iPtr->limit.exceeded |= TCL_LIMIT_TIME;
 	    Tcl_Preserve(interp);
-	    RunLimitHandlers(iPtr->limit.timeHandlers, interp);
+	    RunLimitHandlers(&iPtr->limit.timeHandlers, interp);
 	    if (iPtr->limit.time >= now) {
 		iPtr->limit.exceeded &= ~TCL_LIMIT_TIME;
 	    } else if (iPtr->limit.exceeded & TCL_LIMIT_TIME) {
@@ -3973,11 +4104,12 @@ Tcl_LimitCheck(
 
 static void
 RunLimitHandlers(
-    LimitHandler *handlerPtr,
+    LimitHandler **listPtr,	/* The list of handlers to run. */
     Tcl_Interp *interp)
 {
-    LimitHandler *nextPtr;
-    for (; handlerPtr!=NULL ; handlerPtr=nextPtr) {
+    LimitHandler *handlerPtr, *nextPtr;
+
+    for (handlerPtr=*listPtr ; handlerPtr!=NULL ; handlerPtr=nextPtr) {
 	if (handlerPtr->flags & (LIMIT_HANDLER_DELETED|LIMIT_HANDLER_ACTIVE)) {
 	    /*
 	     * Reentrant call or something seriously strange in the delete
@@ -4003,18 +4135,28 @@ RunLimitHandlers(
 	 * of a limit handler. We have to record it here because we might
 	 * delete the structure below, and reading a value out of a deleted
 	 * structure is unsafe (even if actually legal with some
-	 * malloc()/free() implementations.)
+	 * malloc()/free() implementations.) A handler deleted while it ran
+	 * is still in the list, so that this pointer has been kept up to
+	 * date when the handlers after it were deleted.
 	 */
 
 	nextPtr = handlerPtr->nextPtr;
 
 	/*
-	 * If we deleted the current handler while we were executing it, we
-	 * will have spliced it out of the list and set the
-	 * LIMIT_HANDLER_DELETED flag.
+	 * If we deleted the current handler while we were executing it, it
+	 * has the LIMIT_HANDLER_DELETED flag set. Splice it out of the list
+	 * (unless TclLimitRemoveAllHandlers emptied the list) and free it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
+	    if (handlerPtr->prevPtr != NULL) {
+		handlerPtr->prevPtr->nextPtr = nextPtr;
+	    } else if (*listPtr == handlerPtr) {
+		*listPtr = nextPtr;
+	    }
+	    if (nextPtr != NULL) {
+		nextPtr->prevPtr = handlerPtr->prevPtr;
+	    }
 	    if (handlerPtr->deleteProc != NULL) {
 		handlerPtr->deleteProc(handlerPtr->clientData);
 	    }
@@ -4144,13 +4286,25 @@ Tcl_LimitRemoveHandler(
 
 	/*
 	 * We've found the handler to delete; mark it as doomed if not already
-	 * so marked (which shouldn't actually happen).
+	 * so marked. A handler that is already marked is still running and
+	 * stays in the list until it returns; look for another one.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
-	    return;
+	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
+
+	/*
+	 * If the handler is executing, leave it in the list: RunLimitHandlers
+	 * still has to follow its nextPtr, which must not point to a handler
+	 * deleted meanwhile. RunLimitHandlers splices it out and deletes it
+	 * when the handler returns.
+	 */
+
+	if (handlerPtr->flags & LIMIT_HANDLER_ACTIVE) {
+	    return;
+	}
 
 	/*
 	 * Splice the handler out of the doubly-linked list.
@@ -4175,17 +4329,14 @@ Tcl_LimitRemoveHandler(
 	}
 
 	/*
-	 * If nothing is currently executing the handler, delete its client
-	 * data and the overall handler structure now. Otherwise it will all
-	 * go away when the handler returns.
+	 * Nothing is currently executing the handler, so delete its client
+	 * data and the overall handler structure now.
 	 */
 
-	if (!(handlerPtr->flags & LIMIT_HANDLER_ACTIVE)) {
-	    if (handlerPtr->deleteProc != NULL) {
-		handlerPtr->deleteProc(handlerPtr->clientData);
-	    }
-	    Tcl_Free(handlerPtr);
+	if (handlerPtr->deleteProc != NULL) {
+	    handlerPtr->deleteProc(handlerPtr->clientData);
 	}
+	Tcl_Free(handlerPtr);
 	return;
     }
 }
@@ -4222,17 +4373,18 @@ TclLimitRemoveAllHandlers(
     for (handlerPtr=iPtr->limit.cmdHandlers, iPtr->limit.cmdHandlers=NULL;
 	    handlerPtr!=NULL; handlerPtr=nextHandlerPtr) {
 	nextHandlerPtr = handlerPtr->nextPtr;
+	handlerPtr->prevPtr = NULL;
+	handlerPtr->nextPtr = NULL;
 
 	/*
-	 * Do not delete here if it has already been marked for deletion.
+	 * Do not delete here if it has already been marked for deletion: it
+	 * is running and RunLimitHandlers deletes it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
 	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
-	handlerPtr->prevPtr = NULL;
-	handlerPtr->nextPtr = NULL;
 
 	/*
 	 * If nothing is currently executing the handler, delete its client
@@ -4255,17 +4407,18 @@ TclLimitRemoveAllHandlers(
     for (handlerPtr=iPtr->limit.timeHandlers, iPtr->limit.timeHandlers=NULL;
 	    handlerPtr!=NULL; handlerPtr=nextHandlerPtr) {
 	nextHandlerPtr = handlerPtr->nextPtr;
+	handlerPtr->prevPtr = NULL;
+	handlerPtr->nextPtr = NULL;
 
 	/*
-	 * Do not delete here if it has already been marked for deletion.
+	 * Do not delete here if it has already been marked for deletion: it
+	 * is running and RunLimitHandlers deletes it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
 	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
-	handlerPtr->prevPtr = NULL;
-	handlerPtr->nextPtr = NULL;
 
 	/*
 	 * If nothing is currently executing the handler, delete its client
@@ -4859,13 +5012,23 @@ TclRemoveScriptLimitCallbacks(
     Tcl_HashEntry *hashPtr;
     Tcl_HashSearch search;
     ScriptLimitCallbackKey *keyPtr;
+    ScriptLimitCallback *limitCBPtr;
 
     hashPtr = Tcl_FirstHashEntry(&iPtr->limit.callbacks, &search);
     while (hashPtr != NULL) {
 	keyPtr = (ScriptLimitCallbackKey *)
 		Tcl_GetHashKey(&iPtr->limit.callbacks, hashPtr);
+	limitCBPtr = (ScriptLimitCallback *) Tcl_GetHashValue(hashPtr);
+
+	/*
+	 * A callback that is running now is only marked for deletion, and
+	 * DeleteScriptLimitCallback runs when it returns, after the table
+	 * below is gone. It must not delete its entry then.
+	 */
+
+	limitCBPtr->entryPtr = NULL;
 	Tcl_LimitRemoveHandler(keyPtr->interp, (int) keyPtr->type,
-		CallScriptLimitCallback, Tcl_GetHashValue(hashPtr));
+		CallScriptLimitCallback, limitCBPtr);
 	hashPtr = Tcl_NextHashEntry(&search);
     }
     Tcl_DeleteHashTable(&iPtr->limit.callbacks);
@@ -4944,7 +5107,13 @@ InheritLimitsFromParent(
     }
     if (parentPtr->limit.active & TCL_LIMIT_TIME) {
 	childPtr->limit.active |= TCL_LIMIT_TIME;
-	childPtr->limit.time = parentPtr->limit.time;
+
+	/*
+	 * Also arms the timer that enforces the limit while the child waits
+	 * for events.
+	 */
+
+	Tcl_LimitSetTime2(childInterp, parentPtr->limit.time);
 	childPtr->limit.timeGranularity = parentPtr->limit.timeGranularity;
     }
 }
@@ -5119,6 +5288,23 @@ ChildCommandLimitCmd(
 	    default:
 		TCL_UNREACHABLE();
 	    }
+	}
+
+	/*
+	 * A limited interpreter may not give a child more commands than it
+	 * has left itself, or it could hand its work off to the child.
+	 */
+
+	if (limitObj != NULL
+		&& Tcl_LimitTypeEnabled(interp, TCL_LIMIT_COMMANDS)
+		&& (limitLen == 0 || limit - ((Interp *) childInterp)->cmdCount
+			> iPtr->limit.cmdCount - iPtr->cmdCount)) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "command limit may not exceed the limit of the current "
+		    "interpreter", -1));
+	    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "INTERP",
+		    "BADVALUE", (char *)NULL);
+	    return TCL_ERROR;
 	}
 	if (scriptObj != NULL) {
 	    SetScriptLimitCallback(interp, TCL_LIMIT_COMMANDS, childInterp,
@@ -5372,6 +5558,21 @@ ChildTimeLimitCmd(
 		}
 	    }
 
+	    /*
+	     * A limited interpreter may not give a child more time than it
+	     * has itself, or it could hand its work off to the child.
+	     */
+
+	    if (Tcl_LimitTypeEnabled(interp, TCL_LIMIT_TIME)
+		    && ((milliLen == 0 && secLen == 0)
+		    || limitMoment > Tcl_LimitGetTime2(interp))) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"time limit may not exceed the limit of the current "
+			"interpreter", -1));
+		Tcl_SetErrorCode(interp, "TCL", "OPERATION", "INTERP",
+			"BADVALUE", (char *)NULL);
+		return TCL_ERROR;
+	    }
 	    if (milliLen > 0 || secLen > 0) {
 		Tcl_LimitSetTime2(childInterp, limitMoment);
 		Tcl_LimitTypeSet(childInterp, TCL_LIMIT_TIME);

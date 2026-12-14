@@ -2673,6 +2673,131 @@ foreach {n translation} {9 auto 10 binary} {
     } -result {1 {channel was closed during the copy}}
 }
 
+# --- === *** ###########################
+# Background copies (fcopy -command) whose channels are closed, or whose
+# interpreter is deleted, while the copy is set up, runs or is stopped.
+
+test iocmd-33.1 {fcopy -size 0 -command: the input is closed before the callback} -setup {
+    lassign [chan pipe] r w
+    set ::res {}
+} -body {
+    fcopy $r $w -size 0 -command [list lappend ::res cb]
+    close $r
+    update
+    set ::res
+} -cleanup {
+    close $w
+    unset -nocomplain r w ::res
+} -result {}
+test iocmd-33.2 {fcopy: the input's blocking handler closes the output} -setup {
+    set n 0
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read blocking}}
+	    blocking {
+		if {[incr ::n] == 1} {
+		    close $::out
+		}
+	    }
+	    read {return ""}
+	}
+    }
+    set in [chan create read h]
+    lassign [chan pipe] rd out
+} -body {
+    list [catch {fcopy $in $out -command list} msg] $msg \
+	[fconfigure $in -blocking]
+} -cleanup {
+    close $in
+    close $rd
+    rename h {}
+    unset -nocomplain n in rd out msg
+} -result {1 {channel was closed while the copy was set up} 1}
+test iocmd-33.3 {fcopy: the interp that started a copy is deleted} -setup {
+    set g [interp create]
+    lassign [chan pipe] r1 w1
+    lassign [chan pipe] r2 w2
+    puts -nonewline $w1 hello
+    close $w1
+    interp share {} $r1 $g
+    interp share {} $w2 $g
+    interp eval $g {proc cb args {}}
+} -body {
+    interp eval $g [list fcopy $r1 $w2 -command cb]
+    interp delete $g
+    after 100 {set ::done 1}
+    vwait ::done
+    fconfigure $r2 -blocking 0
+    set res [list [read $r2]]
+    lappend res [fcopy $r1 $w2]
+    flush $w2
+    lappend res [read $r2]
+} -cleanup {
+    foreach ch [list $r1 $r2 $w2] {
+	close $ch
+    }
+    unset -nocomplain g r1 w1 r2 w2 ch res ::done
+} -result {{} 5 hello}
+test iocmd-33.5 {fcopy: the output's write handler deletes the interp that started the copy} -setup {
+    set g [interp create]
+    proc w {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch write}}
+	    watch {
+		if {"write" in [lindex $args 0]} {
+		    after 0 [list chan postevent $chan write]
+		}
+	    }
+	    write {
+		interp delete $::g
+		error boom
+	    }
+	}
+    }
+    lassign [chan pipe] r w1
+    puts -nonewline $w1 hello
+    close $w1
+    set out [chan create write w]
+    fconfigure $r -translation binary
+    fconfigure $out -translation binary
+    interp share {} $r $g
+    interp share {} $out $g
+    interp eval $g {proc cb args {}}
+} -body {
+    interp eval $g [list fcopy $r $out -command cb]
+    after 200 {set ::done 1}
+    vwait ::done
+    interp exists $g
+} -cleanup {
+    close $r
+    catch {close $out}
+    rename w {}
+    unset -nocomplain g r w1 out ::done
+} -result 0
+test iocmd-33.4 {close: the input's blocking handler closes the copy's output} -setup {
+    set n 0
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read blocking}}
+	    blocking {
+		if {[lindex $args 0] && [incr ::n] == 1} {
+		    close $::out
+		}
+	    }
+	    read {return ""}
+	}
+    }
+    set in [chan create read h]
+    lassign [chan pipe] rd out
+} -body {
+    fcopy $in $out -command list
+    list [catch {close $in} msg] $msg $n [lsearch [chan names] $out]
+} -cleanup {
+    close $rd
+    rename h {}
+    unset -nocomplain n in rd out msg
+} -result {0 {} 1 -1}
+
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and
 ## receiving driver operations to the originator thread.

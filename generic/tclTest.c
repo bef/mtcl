@@ -9317,6 +9317,12 @@ HashVarFree(
     Tcl_Var var)
 {
     if (VarHashRefCount(var) < 2) {
+	/*
+	 * Only a variable whose table is gone has no reference from it; such
+	 * a variable keeps its key.
+	 */
+
+	Tcl_DecrRefCount(VarHashGetKey(var));
 	Tcl_Free(var);
     } else {
 	VarHashRefCount(var)--;

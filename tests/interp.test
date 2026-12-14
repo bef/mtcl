@@ -4043,6 +4043,317 @@ test interp-40.9 {interp child set} -setup {
     interp delete $i
 }
 
+# Scripts run by deletion traces and limit callbacks that delete
+# interpreters, aliases and limit handlers the core is still using. Each test
+# runs in a safe interpreter, which may do all of this.
+
+test interp-41.1 {limit callback deletes the interpreter that set it} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create G
+	interp eval G {interp create H}
+	interp alias G killme {} interp delete G
+	interp eval G {interp limit H commands -value 5 -command killme}
+	list [catch {interp eval {G H} {while 1 {incr x}}} msg] $msg \
+		[interp exists G]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command count limit exceeded} 0}
+test interp-41.2 {limit callback removes itself and the next handler} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create G
+	G eval {interp create H}
+	G eval {interp limit H commands -value 10 -command {set ::g 1}}
+	interp limit {G H} commands -value 10 -command cb
+	proc cb {} {
+	    interp limit {G H} commands -command {}
+	    interp eval G {interp limit H commands -command {}}
+	}
+	list [catch {interp eval {G H} {
+	    for {set x 0} {$x < 50} {incr x} {}
+	}} msg] $msg [G eval {info exists ::g}] \
+		[interp limit {G H} commands -command] \
+		[G eval {interp limit H commands -command}]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command count limit exceeded} 0 {} {}}
+test interp-41.3 {alias target of a child deleted while it runs} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T bar
+	interp alias T killme {} p
+	proc p {} {interp delete T; interp target {} foo}
+	list [catch {interp eval T killme} msg] $msg [interp exists T]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {target interpreter for alias "foo" in path "" is not my descendant} 0}
+test interp-41.4 {alias delete trace deletes another alias to the child} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo2 T set
+	interp alias {} foo T set
+	trace add command foo delete {rename foo2 {} ;#}
+	interp delete T
+	info commands foo*
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.5 {child command called while the child is deleted: hidden} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {set ::r [list [catch {T hidden} m] $m] ;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
+test interp-41.6 {child command called while the child is deleted: alias} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {set ::r [list [catch {T alias x y} m] $m] ;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
+test interp-41.7 {child command called while the child is deleted: limit} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {
+	    set ::r [list [catch {T limit commands -value 5 -command list} m] $m]
+	;#}
+	interp delete T
+	set ::r
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {interpreter "T" has been deleted}}
+test interp-41.8 {eval in the parent while a child is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	for {set x 0} {$x < 12} {incr x} {
+	    interp create [list P c x$x]
+	}
+	interp alias {} a {P c} set
+	trace add command a delete {interp eval P list ;#}
+	interp delete {P c}
+	interp children P
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.9 {cancel in the parent while a child is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	for {set x 0} {$x < 12} {incr x} {
+	    interp create [list P c x$x]
+	}
+	interp alias {} a {P c} set
+	trace add command a delete {interp cancel P ;#}
+	interp delete {P c}
+	interp children P
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.10 {alias target of a child whose parent was deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	P eval {interp create G}
+	interp alias {P G} back {} kill
+	interp alias {} A {P G} back
+	proc kill {} {interp delete P; interp target {} A}
+	list [catch A m] $m [interp exists P]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {target interpreter for alias "A" in path "" is not my descendant} 0}
+test interp-41.11 {parent deleted while a child is created in it} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create A
+	interp alias A kill {} interp delete A
+	A eval {proc x {} {}; trace add command x delete {kill ;#}}
+	list [catch {interp create {A x}} m] $m [interp exists A]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {cannot create interpreter "A x": parent interpreter deleted} 0}
+test interp-41.12 {interpreter deleted while an alias in it is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create A
+	interp alias A kill {} interp delete A
+	A eval {interp alias {} foo {} list; trace add command foo delete {kill ;#}}
+	list [catch {interp alias A foo {}} m] $m [interp exists A]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {} 0}
+test interp-41.13 {parent deleted by a trace on its child's command} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create A
+	interp create {A B}
+	interp alias A kill {} interp delete A
+	A eval {trace add command B delete {kill ;#}}
+	list [catch {interp delete {A B}} m] $m [interp exists A]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {} 0}
+test interp-41.14 {parent deleted while one of its children is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	interp alias {} a {P c} set
+	trace add command a delete {interp delete P ;#}
+	list [catch {interp delete {P c}} m] $m [interp exists P]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {} 0}
+test interp-41.15 {half-created child seen from a delete trace} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	proc x {} {}
+	trace add command x delete {set ::r [interp exists x] ;#}
+	interp create x
+	list $::r [interp exists x]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 1}
+test interp-41.16 {alias loop closed later through a namespace path} -constraints {
+    stdio unix
+} -body {
+    # Without the loop check ending, the alias creation spins forever in C:
+    # run it in a separate process and kill that after a timeout.
+    set f [open |[list [interpreter]] r+]
+    fconfigure $f -buffering line -blocking 0
+    puts $f {
+	interp create S -safe
+	puts [S eval {
+	    interp alias {} a {} b
+	    interp alias {} ::foo::b {} a
+	    namespace eval :: {namespace path ::foo}
+	    list [catch {interp alias {} c {} a} m] $m
+	}]
+	exit
+    }
+    set ::interp41 {}
+    fileevent $f readable [list apply {{f} {
+	if {[gets $f line] >= 0} {
+	    set ::interp41 $line
+	} elseif {[eof $f]} {
+	    set ::interp41 eof
+	}
+    }} $f]
+    set id [after 10000 {set ::interp41 timeout}]
+    vwait ::interp41
+    after cancel $id
+    if {$::interp41 eq "timeout"} {
+	exec kill -9 [pid $f]
+    }
+    catch {close $f}
+    set ::interp41
+} -cleanup {
+    unset -nocomplain ::interp41 f id
+} -result {1 {cannot define or rename alias "c": would create a loop}}
+test interp-41.17 {limited interpreter may not lift its child's command limit} -setup {
+    set i [interp create -safe]
+} -body {
+    interp limit $i commands -value [expr {[interp eval $i info cmdcount] + 100}]
+    $i eval {
+	interp create G
+	list [catch {interp limit G commands -value {}} m] $m \
+		[catch {interp limit G commands -value 1000000} m] $m \
+		[catch {interp limit G commands -value 10} m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command limit may not exceed the limit of the current interpreter} 1 {command limit may not exceed the limit of the current interpreter} 0 {}}
+test interp-41.18 {limited interpreter may not lift its child's time limit} -setup {
+    set i [interp create -safe]
+} -body {
+    set t [expr {[clock seconds] + 100}]
+    interp limit $i time -seconds $t
+    $i eval [list set t $t]
+    $i eval {
+	interp create G
+	list [catch {interp limit G time -seconds {}} m] $m \
+		[catch {interp limit G time -seconds [expr {$t + 1}]} m] $m \
+		[catch {interp limit G time -seconds [expr {$t - 10}]} m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {time limit may not exceed the limit of the current interpreter} 1 {time limit may not exceed the limit of the current interpreter} 0 {}}
+test interp-41.19 {child inherits an armed time limit} -setup {
+    set i [interp create -safe]
+} -body {
+    # The child's [vwait] must end at the inherited limit, not when the
+    # [after] event fires.
+    interp limit $i time -seconds [expr {[clock seconds] + 1}]
+    set t [clock milliseconds]
+    catch {$i eval {
+	interp create G
+	interp eval G {after 4000 {set ::done 1}; vwait ::done}
+    }}
+    expr {[clock milliseconds] - $t < 3000}
+} -cleanup {
+    interp delete $i
+    unset -nocomplain t
+} -result 1
+test interp-41.20 {alias delete trace deletes the alias's target} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T set
+	trace add command foo delete {interp delete T ;#}
+	rename foo {}
+	list [interp exists T] [info commands foo]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {}}
+
 #####################################################################
 # Tests related to post-init callbacks using Tcl_RegisterPostInitProc
 

@@ -10124,6 +10124,44 @@ test io-79.1 {open after dup2() replaced stdout behind Tcl's back [91c9bc1c45]} 
     unset -nocomplain out redirected result script f
 } -result {0 {}}
 
+test io-80.1 {gets: encoding error in the next buffer after a line that spans buffers} -setup {
+    lassign [chan pipe] r w
+    fconfigure $r -encoding utf-8 -profile strict -translation auto \
+	-buffersize 4096
+    fconfigure $w -translation binary
+} -body {
+    # The first read fills one buffer; the invalid byte comes in the next.
+    puts -nonewline $w [string repeat x 100]\n[string repeat a 3995]
+    flush $w
+    set res [string length [gets $r]]
+    puts -nonewline $w \x80
+    close $w
+    lappend res [catch {gets $r} msg] $msg
+    fconfigure $r -profile tcl8
+    set line [gets $r]
+    lappend res [string length $line] [string index $line end] [eof $r]
+} -cleanup {
+    close $r
+    unset -nocomplain r w res msg line
+} -result [list 100 1 {error reading "*": invalid or incomplete multibyte or wide character} 3996 \u20ac 1] -match glob
+test io-80.2 {read after that encoding error} -setup {
+    lassign [chan pipe] r w
+    fconfigure $r -encoding utf-8 -profile strict -translation auto \
+	-buffersize 4096
+    fconfigure $w -translation binary
+} -body {
+    puts -nonewline $w [string repeat x 100]\n[string repeat a 3995]
+    flush $w
+    set res [string length [gets $r]]
+    puts -nonewline $w \x80
+    close $w
+    lappend res [catch {gets $r}] [catch {read $r} msg] $msg
+    fconfigure $r -profile tcl8
+    lappend res [read $r] [eof $r]
+} -cleanup {
+    close $r
+    unset -nocomplain r w res msg
+} -result [list 100 1 1 {error reading "*": invalid or incomplete multibyte or wide character} € 1] -match glob
 rename read_blocked {}
 
 # cleanup

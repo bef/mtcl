@@ -6206,6 +6206,86 @@ test oo-45.2 {deleting the new name of an object from a rename trace on it} -set
     unset -nocomplain msg
 } -result {0 {} {} {}}
 
+test oo-46.1 {oo::copy: read trace unsets the copy's variable} -setup {
+    oo::class create Copy46
+} -body {
+    Copy46 create src
+    namespace eval [info object namespace src] {
+	variable v [string cat x y]
+	trace add variable v read {unset -nocomplain ::copy46::v;#}
+    }
+    oo::copy src dst ::copy46
+    list [info exists ::copy46::v] [lsort [info vars ::copy46::*]]
+} -cleanup {
+    Copy46 destroy
+} -result {0 {}}
+test oo-46.2 {oo::copy: read trace deletes the copy's namespace} -setup {
+    oo::class create Copy46
+} -body {
+    Copy46 create src
+    namespace eval [info object namespace src] {
+	variable v 1
+	variable w 2
+	trace add variable v read {
+	    upvar #0 ::copy46::v ::copy46keep
+	    catch {namespace delete ::copy46}
+	#}
+    }
+    list [catch {oo::copy src dst ::copy46} msg] $msg [info object isa object dst]
+} -cleanup {
+    Copy46 destroy
+    unset -nocomplain msg ::copy46keep
+} -result {1 {namespace deleted while copying variables} 0}
+test oo-46.3 {oo::copy: element read trace unsets the other variables} -setup {
+    oo::class create Copy46
+} -body {
+    Copy46 create src
+    set ns [info object namespace src]
+    namespace eval $ns {
+	foreach v {a b c d e f g h} {
+	    variable $v [string cat $v $v]
+	}
+	variable arr
+	set arr(x) [string cat x y]
+    }
+    trace add variable ${ns}::arr(x) read [list apply {{ns args} {
+	foreach v {a b c d e f g h} {
+	    unset -nocomplain ${ns}::$v
+	}
+    }} $ns]
+    oo::copy src dst ::copy46
+    array get ::copy46::arr
+} -cleanup {
+    Copy46 destroy
+    unset -nocomplain ns
+} -result {x xy}
+test oo-46.4 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	oo::class create C
+	C create s
+	namespace eval [info object namespace s] {
+	    variable v [string cat x y]
+	    trace add variable v read {unset -nocomplain ::d1::v;#}
+	}
+	oo::copy s d1 ::d1
+	C create t
+	namespace eval [info object namespace t] {
+	    variable v 1
+	    variable w 2
+	    trace add variable v read {
+		upvar #0 ::d2::v ::keep
+		catch {namespace delete ::d2}
+	    #}
+	}
+	list [info exists ::d1::v] [catch {oo::copy t d2 ::d2} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {0 1 {namespace deleted while copying variables}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return
