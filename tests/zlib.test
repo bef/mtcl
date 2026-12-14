@@ -1341,6 +1341,14 @@ test zlib-20.2 {zlib gunzip -headerVar: file name that fills its buffer} -constr
 test zlib-20.3 {zlib gzip -header: bad type} -constraints zlib -body {
     zlib gzip abc -header {type foo}
 } -returnCodes error -result {bad type "foo": must be binary or text}
+test zlib-20.4 {zlib stream gunzip: header comment} -constraints zlib -body {
+    set s [zlib stream gunzip]
+    $s put -finalize [zlib gzip abc -header {comment hello filename f.txt}]
+    list [$s get] [dict get [$s header] comment] [dict get [$s header] filename]
+} -cleanup {
+    $s close
+    unset -nocomplain s
+} -result {abc hello f.txt}
 rename zlib20member {}
 
 ::tcltest::cleanupTests

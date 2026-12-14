@@ -800,7 +800,7 @@ Tcl_ZlibStreamInit(
 	    gzHeaderPtr->header.name_max = MAXPATHLEN - 1;
 	    gzHeaderPtr->header.comment = (Bytef *)
 		    gzHeaderPtr->nativeCommentBuf;
-	    gzHeaderPtr->header.name_max = MAX_COMMENT_LEN - 1;
+	    gzHeaderPtr->header.comm_max = MAX_COMMENT_LEN - 1;
 	    break;
 	case TCL_ZLIB_FORMAT_ZLIB:
 	    wbits = WBITS_ZLIB;
