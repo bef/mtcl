@@ -2373,6 +2373,7 @@ TimerInfoDo(
 			found = true;
 			break;
 		    }
+		    timerHandlerPtr = timerHandlerPtr->nextPtr;
 		}
 	    }
 
@@ -2381,7 +2382,14 @@ TimerInfoDo(
 		 * Token not found -> this should not happen
 		 */
 
-		Tcl_Panic("Timer token not fount!");
+		const char *eventStr = TclGetString(objv[1]);
+
+		Tcl_BounceRefCount(resultListPtr);
+		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+			"event \"%s\" doesn't exist", eventStr));
+		Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "EVENT", eventStr,
+			(char *)NULL);
+		return TCL_ERROR;
 	    }
 	}
     }

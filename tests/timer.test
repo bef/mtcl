@@ -1519,6 +1519,42 @@ test timer-17.2 {"timer idle" basic} -body {
     timer idle event 1
 }  -returnCodes error -result {wrong # args: should be "timer idle script"}
 
+test timer-18.1 {"timer info" on a timer that is not first in its queue} -constraints {
+    stdio unix
+} -body {
+    # Without the fix, the queue walk spins forever in C: run it in a
+    # separate process and kill that after a timeout.
+    set f [open |[list [interpreter]] r+]
+    fconfigure $f -buffering line -blocking 0
+    puts $f {
+	interp create S -safe
+	puts [S eval {
+	    after 1000000 list
+	    set id [after 2000000 list]
+	    lrange [timer info $id] 0 1
+	}]
+	exit
+    }
+    set ::timer18 {}
+    fileevent $f readable [list apply {{f} {
+	if {[gets $f line] >= 0} {
+	    set ::timer18 $line
+	} elseif {[eof $f]} {
+	    set ::timer18 eof
+	}
+    }} $f]
+    set id [after 10000 {set ::timer18 timeout}]
+    vwait ::timer18
+    after cancel $id
+    if {$::timer18 eq "timeout"} {
+	exec kill -9 [pid $f]
+    }
+    catch {close $f}
+    set ::timer18
+} -cleanup {
+    unset -nocomplain ::timer18 f id
+} -result {list monotonic}
+
 # cleanup
 ::tcltest::cleanupTests
 return
