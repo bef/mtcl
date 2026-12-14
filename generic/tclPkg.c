@@ -1795,9 +1795,11 @@ CheckVersionAndConvert(
 
   error:
     Tcl_Free(ibuf);
-    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-	    "expected version number but got \"%s\"", string));
-    Tcl_SetErrorCode(interp, "TCL", "VALUE", "VERSION", (char *)NULL);
+    if (interp != NULL) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"expected version number but got \"%s\"", string));
+	Tcl_SetErrorCode(interp, "TCL", "VALUE", "VERSION", (char *)NULL);
+    }
     return TCL_ERROR;
 }
 
@@ -2233,7 +2235,12 @@ RequirementSatisfied(
     int satisfied, res;
     char *dash = NULL, *buf, *min, *max;
 
-    dash = (char *)strchr(req, '-');
+    /*
+     * Split as CheckRequirement does: with a '+', the requirement is a
+     * simple version, whatever follows.
+     */
+
+    dash = strchr(req, '+') ? NULL : (char *)strchr(req, '-');
     if (dash == NULL) {
 	/*
 	 * No dash found, is a simple version, fallback to regular check. The

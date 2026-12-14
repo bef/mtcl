@@ -1380,6 +1380,28 @@ test package-15.4 {set stable, rejected} -constraints testpreferstable -setup {
     package prefer stable
 } -result latest
 
+# A requirement is split at its dash only when it has no "+"; where it is
+# checked and where it is used alike.
+test package-16.1 {vsatisfies: "+" before "-" in a requirement} -body {
+    list [package vsatisfies 1 1+-x] [package vsatisfies 2 1+-x] \
+	    [package vsatisfies 1.5 1+x-2]
+} -result {1 0 1}
+test package-16.2 {require: "+" before "-" in a requirement} -setup {
+    package ifneeded pkg16 1.0 {package provide pkg16 1.0}
+} -body {
+    list [package require pkg16 1+-x] [package require -exact pkg16 1.0+-x]
+} -cleanup {
+    package forget pkg16
+} -result {1.0 1.0}
+test package-16.3 {vsatisfies in a safe interpreter} -setup {
+    set ip [interp create -safe]
+} -body {
+    $ip eval {package vsatisfies 1 1+-x}
+} -cleanup {
+    interp delete $ip
+    unset -nocomplain ip
+} -result 1
+
 # This test is currently only done for static builds as that is where the
 # bug showed up. For shared library builds, the pkgIndex.tcl needed by
 # package require is not generated until install time so cannot be verified.
