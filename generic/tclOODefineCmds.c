@@ -3538,7 +3538,13 @@ ClassSuper_Set(
      */
 
     if (superc == 0) {
-	if (TclOOIsReachable(fPtr->classCls, clsPtr)) {
+	/*
+	 * oo::class itself reaches oo::class; it must not become its own
+	 * superclass.
+	 */
+
+	if (clsPtr != fPtr->classCls
+		&& TclOOIsReachable(fPtr->classCls, clsPtr)) {
 	    superclasses[0] = fPtr->classCls;
 	} else {
 	    superclasses[0] = fPtr->objectCls;

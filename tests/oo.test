@@ -6745,6 +6745,18 @@ test oo-54.3 {oo::copy of a class whose metaclass stopped being one} -setup {
     unset -nocomplain msg
 } -result {1 {cannot copy a class whose class is not a metaclass} {}}
 
+test oo-55.1 {clearing the superclasses of oo::class} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	oo::define oo::class superclass -clear
+	oo::class create Cls
+	list [info class superclasses oo::class] [info object class Cls]
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {::oo::object ::oo::class}
 test oo-55.5 {info class and object methods with an unknown -scope} -body {
     list [catch {info class methods oo::object -scope x} msg] $msg \
 	[catch {info object methods oo::object -scope call} msg] $msg
