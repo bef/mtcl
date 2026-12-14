@@ -769,7 +769,9 @@ ZIP_EXCLUDE		=
 # the zip, e.g. "$(TOP_DIR)/library/minimal" for the smaller init.tcl. A file
 # replaces the one with the same name; a folder is merged into the one with
 # the same name (a static module's pkgIndex.tcl goes into a library folder of
-# its name, such as encoding/, without removing the folder's files). Applied
+# its name, such as encoding/, without removing the folder's files; a folder
+# linked to the source tree becomes a folder of links first, so nothing is
+# written through a link). Applied
 # after ZIP_EXCLUDE, so an overlay can put back a file (such as a
 # pkgIndex.tcl) into an excluded directory.
 ZIP_OVERLAY		=
@@ -840,7 +842,13 @@ ${TCL_ZIP_FILE}: ${ZIP_INSTALL_OBJS} ${TCL_LIBRARY_FILES}
 	    for f in "$$d"/*; do \
 		t="${TCL_VFS_PATH}/`basename "$$f"`"; \
 		if test -d "$$f" && test -d "$$t"; then \
-		    cp -R "$$f"/. "$$t"/ || exit 1; \
+		    if test -L "$$t"; then \
+			s=`cd "$$t" && pwd -P` && rm -f "$$t" && mkdir "$$t" || exit 1; \
+			for g in "$$s"/*; do ln -s "$$g" "$$t"/ || exit 1; done; \
+		    fi; \
+		    for g in "$$f"/*; do \
+			rm -rf "$$t/`basename "$$g"`" && cp -R "$$g" "$$t"/ || exit 1; \
+		    done; \
 		else \
 		    rm -rf "$$t" && cp -R "$$f" ${TCL_VFS_PATH}/ || exit 1; \
 		fi; \
