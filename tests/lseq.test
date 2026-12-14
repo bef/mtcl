@@ -1295,6 +1295,32 @@ test lseq-4.25 {string of a series too long for memory} -constraints {
 } -match glob -result {*unable to alloc*}
 rename lseqStringInChild {}
 
+test lseq-5.1 {in: series with step 0} -body {
+    list [expr {5 in [lseq 5 count 3 by 0]}] [expr {6 in [lseq 5 count 3 by 0]}] \
+	[expr {5.0 in [lseq 5.0 count 3 by 0]}]
+} -result {1 0 1}
+test lseq-5.2 {in: the smallest integer and a step of -1} -body {
+    list [expr {-9223372036854775808 in [lseq 0 count 2 by -1]}] \
+	[expr {-1 in [lseq 0 count 2 by -1]}]
+} -result {0 1}
+test lseq-5.3 {in: distance to the value overflows} -body {
+    list [expr {9223372036854775806 in [lseq -9223372036854775806 9223372036854775807 4]}] \
+	[expr {9223372036854775807 in [lseq 0 9223372036854775807 2]}] \
+	[expr {-9223372036854775808 in [lseq 9223372036854775807 1]}]
+} -result {1 0 0}
+test lseq-5.4 {length: distance of the smallest integer, step -1} -body {
+    lseq 0 -9223372036854775808
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-5.5 {length: distance of the smallest integer, step -1, doubles} -body {
+    lseq 0 -9.223372036854775808e18 -1
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-5.6 {length: widest integer series} -body {
+    lseq -9223372036854775808 9223372036854775807
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test lseq-5.7 {length: longest integer series} -body {
+    llength [lseq -9223372036854775807 9223372036854775806 2]
+} -result 9223372036854775807
+
 # cleanup
 ::tcltest::cleanupTests
 
