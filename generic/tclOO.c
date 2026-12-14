@@ -2371,6 +2371,20 @@ Tcl_CopyObjectInstance(
     }
 
     /*
+     * The source's class may have stopped being a metaclass since the
+     * source was made: then the copy got no class structure to copy into.
+     */
+
+    if (oPtr->classPtr != NULL && o2Ptr->classPtr == NULL) {
+	Tcl_DeleteCommandFromToken(interp, o2Ptr->command);
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"cannot copy a class whose class is not a metaclass",
+		TCL_AUTO_LENGTH));
+	OO_ERROR(interp, CLONING_CLASS);
+	return NULL;
+    }
+
+    /*
      * Copy the object-local methods to the new object.
      */
 

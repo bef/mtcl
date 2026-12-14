@@ -6734,6 +6734,17 @@ test oo-54.2 {oo::copy of a class: delegate's copy turns into an object} -body {
     catch {Copy54 destroy}
     unset -nocomplain d msg
 } -result {1 {class or delegate deleted or changed while copying the class} {}}
+test oo-54.3 {oo::copy of a class whose metaclass stopped being one} -setup {
+    oo::class create Meta54 {superclass oo::class}
+} -body {
+    Meta54 create Cls54
+    oo::define Meta54 superclass oo::object
+    list [catch {oo::copy Cls54 Copy54} msg] $msg [info commands Copy54]
+} -cleanup {
+    Meta54 destroy
+    unset -nocomplain msg
+} -result {1 {cannot copy a class whose class is not a metaclass} {}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return
