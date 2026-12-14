@@ -6602,6 +6602,34 @@ test oo-51.3 {oo::singleton's new on a plain object} -setup {
     obj51 destroy
     unset -nocomplain msg
 } -result {1 {object "::obj51" is not a class}}
+test oo-51.4 {metaclass constructor turns the new class into an object} -setup {
+    oo::class create Meta51 {
+	superclass oo::class
+	constructor args {
+	    oo::objdefine [self] class oo::object
+	    next {*}$args
+	}
+    }
+} -body {
+    list [catch {Meta51 create Cls51} msg] $msg [info commands Cls51]
+} -cleanup {
+    Meta51 destroy
+    unset -nocomplain msg
+} -result {1 {object "::Cls51" is not a class} {}}
+test oo-51.5 {the same with oo::configurable} -setup {
+    oo::class create Meta51 {
+	superclass oo::configurable
+	constructor args {
+	    oo::objdefine [self] class oo::object
+	    next {*}$args
+	}
+    }
+} -body {
+    list [catch {Meta51 create Cls51} msg] $msg [info commands Cls51]
+} -cleanup {
+    Meta51 destroy
+    unset -nocomplain msg
+} -result {1 {object "::Cls51" is not a class} {}}
 
 rename bgerrorIntercept {}
 cleanupTests

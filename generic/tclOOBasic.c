@@ -18,6 +18,8 @@
 #include "tclTomMath.h"
 
 static inline Tcl_Object *AddConstructionFinalizer(Tcl_Interp *interp);
+static inline Tcl_Class	ContextClass(Tcl_Interp *interp,
+			    Tcl_ObjectContext context);
 static Tcl_NRPostProc	AfterNRDestructor;
 static Tcl_NRPostProc	PostClassConstructor;
 static Tcl_NRPostProc	FinalizeConstruction;
@@ -253,6 +255,15 @@ TclOO_Class_Constructor(
     if (objc > skip + 1) {
 	Tcl_WrongNumArgs(interp, skip, objv,
 		"?definitionScript?");
+	return TCL_ERROR;
+    }
+
+    /*
+     * A metaclass constructor may have turned the object into a plain
+     * object before calling [next].
+     */
+
+    if (ContextClass(interp, context) == NULL) {
 	return TCL_ERROR;
     }
 
@@ -660,6 +671,9 @@ TclOO_Configurable_Constructor(
     Tcl_Size skip = Tcl_ObjectContextSkippedArgs(context);
     if (objc != skip && objc != skip + 1) {
 	Tcl_WrongNumArgs(interp, skip, objv, "?definitionScript?");
+	return TCL_ERROR;
+    }
+    if (ContextClass(interp, context) == NULL) {
 	return TCL_ERROR;
     }
     Tcl_Obj *cfgSupportName = Tcl_NewStringObj(
