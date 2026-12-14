@@ -323,6 +323,47 @@ HasMixin(
 /*
  * ----------------------------------------------------------------------
  *
+ * ClassInTeardown --
+ *
+ *	Whether a class, or an object or class that depends on it, is being
+ *	deleted. Such a teardown goes on using the class structure, which must
+ *	therefore not be freed by turning the class into a plain object.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+static bool
+ClassInTeardown(
+    Class *clsPtr)
+{
+    Tcl_Size i;
+    Object *instPtr;
+    Class *subPtr;
+
+    if (clsPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	return true;
+    }
+    FOREACH(instPtr, clsPtr->instances) {
+	if (instPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    FOREACH(subPtr, clsPtr->subclasses) {
+	if (subPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    FOREACH(subPtr, clsPtr->mixinSubs) {
+	if (subPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    return false;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
  * ReportAbuse --
  *
  *	Generate a message about a user doing something weird. If this was
@@ -1813,6 +1854,14 @@ TclOODefineClassObjCmd(
 
     bool wasClass = (oPtr->classPtr != NULL);
     bool willBeClass = TclOOIsReachable(fPtr->classCls, clsPtr);
+
+    if (wasClass && !willBeClass && ClassInTeardown(oPtr->classPtr)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"may not turn a class into an object while it or one of its"
+		" instances or subclasses is being deleted", TCL_AUTO_LENGTH));
+	OO_ERROR(interp, MONKEY_BUSINESS);
+	return TCL_ERROR;
+    }
 
     if (oPtr->selfCls != clsPtr) {
 	/*

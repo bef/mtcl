@@ -6563,6 +6563,36 @@ test oo-50.2 {an object keeps a class it mixes in when it changes its class} -se
     unset -nocomplain r
 } -result {::obj ::obj {}}
 
+test oo-51.1 {turning a class into an object while an instance is deleted} -setup {
+    set result {}
+    oo::class create Decl51 {
+	destructor {
+	    lappend ::result [catch {oo::objdefine Decl51 class oo::object} msg]
+	    lappend ::result $msg
+	}
+    }
+} -body {
+    Decl51 create inst
+    rename inst {}
+    list $result [info object isa class Decl51]
+} -cleanup {
+    Decl51 destroy
+    unset -nocomplain result msg
+} -result {{1 {may not turn a class into an object while it or one of its instances or subclasses is being deleted}} 1}
+test oo-51.2 {the same with a singleton} -setup {
+    set result {}
+    oo::singleton create Decl51 {
+	destructor {
+	    lappend ::result [catch {oo::objdefine Decl51 class oo::object} msg]
+	}
+    }
+} -body {
+    rename [Decl51 new] {}
+    list $result [info object isa class Decl51]
+} -cleanup {
+    Decl51 destroy
+    unset -nocomplain result msg
+} -result {1 1}
 rename bgerrorIntercept {}
 cleanupTests
 return
