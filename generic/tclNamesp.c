@@ -1235,8 +1235,8 @@ TclDeleteNamespaceChildren(
 	    if (!(children[i]->flags & NS_DYING)) {
 		unchecked = true;
 		Tcl_DeleteNamespace((Tcl_Namespace *) children[i]);
-		TclNsDecrRefCount(children[i]);
 	    }
+	    TclNsDecrRefCount(children[i]);
 	}
 	TclStackFree(interp, children);
     }
