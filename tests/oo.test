@@ -6379,6 +6379,30 @@ test oo-47.6 {no new mixin of a class that is being deleted} -setup {
     unset -nocomplain result msg
 } -result {{1 {class "::Cls47" is being deleted}} {} 1}
 
+test oo-48.3 {calling an object without a method name and without unknown} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	oo::define oo::object deletemethod unknown
+	oo::object create obj
+	list [catch {obj} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {wrong # args: should be "obj method ?arg ...?"}}
+test oo-48.4 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	oo::define oo::object deletemethod unknown
+	oo::object create obj
+	list [catch {obj} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {wrong # args: should be "obj method ?arg ...?"}}
 test oo-48.5 {next into a built-in method after the object is gone} -setup {
     oo::class create Next48 {
 	method varname v {

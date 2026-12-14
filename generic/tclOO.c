@@ -3128,7 +3128,14 @@ TclOOObjectCmdCore(
 	contextPtr = TclOOGetCallContext(oPtr, methodNamePtr,
 		flags | (oPtr->flags & FILTER_HANDLING), callerObjPtr,
 		callerClsPtr, NULL);
-	if (contextPtr == NULL) {
+	if (contextPtr == NULL && methodNamePtr == NULL) {
+	    /*
+	     * No method name and no unknown method to complain about it.
+	     */
+
+	    Tcl_WrongNumArgs(interp, 1, objv, "method ?arg ...?");
+	    return TCL_ERROR;
+	} else if (contextPtr == NULL) {
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "impossible to invoke method \"%s\": no defined method or"
 		    " unknown method", TclGetString(methodNamePtr)));
