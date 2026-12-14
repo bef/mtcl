@@ -1088,19 +1088,26 @@ MyDeleted(
 				 * squelched. */
 {
     Object *oPtr = (Object *) clientData;
+    Tcl_Obj *linkedCmdsList = oPtr->linkedCmdsList;
 
-    if (oPtr->linkedCmdsList) {
+    /*
+     * Detach the list first: deleting a linked command runs its delete
+     * traces, which must not add to the list while we walk it ([link]
+     * refuses once [my] is gone).
+     */
+
+    oPtr->linkedCmdsList = NULL;
+    oPtr->myCommand = NULL;
+    if (linkedCmdsList) {
 	Tcl_Size linkc, i;
 	Tcl_Obj **linkv;
-	TclListObjGetElements(NULL, oPtr->linkedCmdsList, &linkc, &linkv);
+	TclListObjGetElements(NULL, linkedCmdsList, &linkc, &linkv);
 	for (i=0 ; i<linkc ; i++) {
 	    Tcl_Obj *link = linkv[i];
 	    (void) Tcl_DeleteCommand(oPtr->fPtr->interp, TclGetString(link));
 	}
-	Tcl_DecrRefCount(oPtr->linkedCmdsList);
-	oPtr->linkedCmdsList = NULL;
+	Tcl_DecrRefCount(linkedCmdsList);
     }
-    oPtr->myCommand = NULL;
 }
 
 static void

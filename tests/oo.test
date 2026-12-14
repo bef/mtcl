@@ -6480,6 +6480,27 @@ test oo-48.7 {next into a procedure method after the object is gone} -setup {
     unset -nocomplain msg
 } -result {1 {no next method implementation}}
 
+test oo-49.1 {link from a delete trace of a linked command} -setup {
+    set result {}
+    oo::class create Link49 {
+	method m {} {
+	    link a z
+	    trace add command a delete {apply {args {
+		lappend ::result [catch {
+		    uplevel 1 {link b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12}
+		} msg] $msg
+	    }}}
+	    rename [self] {}
+	}
+    }
+} -body {
+    [Link49 new] m
+    set result
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain result msg
+} -result {1 {cannot link to non-existent callback handle}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return
