@@ -11046,17 +11046,36 @@ StopCopy(
     }
 
     /*
+     * Detach the copy, and hold it, before any driver call: a script run by
+     * one (a reflected channel's blocking or watch handler) can close a
+     * channel, which stops the copy again, here a no-op. A closed channel
+     * keeps its structures (the copy holds it), but not its driver.
+     */
+
+    csPtr->refCount++;
+    if (inStatePtr->csPtrR == csPtr) {
+	inStatePtr->csPtrR = NULL;
+	CopyDecrRefCount(csPtr);
+    }
+    if (outStatePtr->csPtrW == csPtr) {
+	outStatePtr->csPtrW = NULL;
+	CopyDecrRefCount(csPtr);
+    }
+
+    /*
      * Restore the old blocking mode and output buffering mode.
      */
 
     nonBlocking = csPtr->readFlags & CHANNEL_NONBLOCKING;
-    if (nonBlocking != GotFlag(inStatePtr, CHANNEL_NONBLOCKING)) {
+    if (!ChannelGone(csPtr->readPtr)
+	    && nonBlocking != GotFlag(inStatePtr, CHANNEL_NONBLOCKING)) {
 	SetBlockMode(NULL, csPtr->readPtr,
 		nonBlocking ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
     }
     if (csPtr->readPtr != csPtr->writePtr) {
 	nonBlocking = csPtr->writeFlags & CHANNEL_NONBLOCKING;
-	if (nonBlocking != GotFlag(outStatePtr, CHANNEL_NONBLOCKING)) {
+	if (!ChannelGone(csPtr->writePtr)
+		&& nonBlocking != GotFlag(outStatePtr, CHANNEL_NONBLOCKING)) {
 	    SetBlockMode(NULL, csPtr->writePtr,
 		    nonBlocking ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
 	}
@@ -11075,15 +11094,7 @@ StopCopy(
 	TclDecrRefCount(csPtr->cmdPtr);
 	csPtr->cmdPtr = NULL;
     }
-
-    if (inStatePtr->csPtrR == csPtr) {
-	inStatePtr->csPtrR = NULL;
-	CopyDecrRefCount(csPtr);
-    }
-    if (outStatePtr->csPtrW == csPtr) {
-	outStatePtr->csPtrW = NULL;
-	CopyDecrRefCount(csPtr);
-    }
+    CopyDecrRefCount(csPtr);
 }
 
 static void
