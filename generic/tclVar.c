@@ -7108,14 +7108,27 @@ ArrayDefaultCmd(
 		    TclGetString(arrayNameObj), (char *)NULL);
 	    return TCL_ERROR;
 	}
-	if (!TclIsVarArray(varPtr) && !TclIsVarUndefined(varPtr)) {
+	if ((!TclIsVarArray(varPtr) && !TclIsVarUndefined(varPtr))
+		|| TclIsVarArrayElement(varPtr)) {
 	    /*
-	     * Not an array.
+	     * Not an array, or an array element reached through a link: an
+	     * element must not become an array.
 	     */
 
 	    TclObjVarErrMsg(interp, arrayNameObj, NULL, "array default set",
 		    NEEDARRAY, -1);
 	    Tcl_SetErrorCode(interp, "TCL", "WRITE", "ARRAY", (char *)NULL);
+	    return TCL_ERROR;
+	}
+	if (TclIsVarDeadHash(varPtr)) {
+	    /*
+	     * A variable of a deleted namespace, reached through a link.
+	     */
+
+	    TclObjVarErrMsg(interp, arrayNameObj, NULL, "array default set",
+		    DANGLINGVAR, -1);
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "VARNAME",
+		    TclGetString(arrayNameObj), (char *)NULL);
 	    return TCL_ERROR;
 	}
 

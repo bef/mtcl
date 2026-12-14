@@ -2442,6 +2442,74 @@ test var-32.16 {array for: break and error end the search} -body {
 } -cleanup {
     unset -nocomplain a k v s
 } -result s-1-a
+test var-32.17 {array default set: refuses an array element} -body {
+    unset -nocomplain a L
+    set a(x) 1
+    upvar 0 a(y) L
+    list [catch {array default set L 0} msg] $msg [array exists L]
+} -cleanup {
+    unset -nocomplain a L msg
+} -result {1 {can't array default set "L": variable isn't array} 0}
+test var-32.18 {array default set: nested elements outlive the element} -body {
+    unset -nocomplain a L M
+    set a(x) 1
+    upvar 0 a(y) L
+    catch {array default set L 0}
+    catch {set L(k) 1}
+    catch {upvar 0 L(k) M}
+    unset a
+    upvar 0 z L
+    catch {set M 2}
+} -cleanup {
+    unset -nocomplain a L M z
+} -result 0
+test var-32.19 {array default set: refuses a variable of a deleted namespace} -body {
+    namespace eval ::var32ns {variable v}
+    upvar 0 ::var32ns::v L
+    namespace delete ::var32ns
+    list [catch {array default set L 0} msg] $msg
+} -cleanup {
+    unset -nocomplain L msg
+} -result {1 {can't array default set "L": upvar refers to variable in deleted namespace}}
+test var-32.20 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	set res {}
+	foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	    unset -nocomplain a L z
+	    upvar 0 a($y) L
+	    set a(x) 1
+	    trace add variable a(x) unset {upvar 0 z L;#}
+	    unset a
+	    unset -nocomplain a L z
+	    set a(x) 1
+	    upvar 0 a($y) L
+	    set s [array startsearch a]
+	    upvar 0 z L
+	    lappend res [array nextelement a $s] [array nextelement a $s]
+	}
+	array set b {x1 1 x2 2}
+	trace add variable b(x1) unset {unset -nocomplain b;#}
+	trace add variable b(x2) unset {unset -nocomplain b;#}
+	array unset b x*
+	array set c {}
+	trace add variable c write {unset -nocomplain c;#}
+	array set c [list x 1 y 2]
+	trace add variable d write {unset d;#}
+	const d 1
+	array set e {x 1 y 2}
+	catch {array for {k v} e {unset e(y); array startsearch e}}
+	catch {array for {k v} e {unset e}}
+	set f(x) 1
+	upvar 0 f(y) F
+	catch {array default set F 0}
+	lsort -unique $res
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {{} x}
 
 
 catch {namespace delete ns}
