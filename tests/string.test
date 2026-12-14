@@ -2719,6 +2719,27 @@ test string-33.3.$noComp {string map: one key longer than the rest of the source
 } -cleanup {
     unset -nocomplain m
 } -result xxb
+test string-33.4.$noComp {string match: byte array pattern ends in a bracket} -constraints $constraints -body {
+    set p [binary format a2 {[a}]
+    set s [binary format a1 b]
+    run {string match $p $s}
+} -cleanup {
+    unset -nocomplain p s
+} -result 0
+test string-33.5.$noComp {string match: byte array pattern ends after a matching range} -constraints $constraints -body {
+    set p [binary format a4 {[a-c}]
+    set s [binary format a1 b]
+    list [run {string match $p $s}] [run {string match {[a-c} b}]
+} -cleanup {
+    unset -nocomplain p s
+} -result {1 1}
+test string-33.6.$noComp {string match: byte array pattern ends after a matching bracket character} -constraints $constraints -body {
+    set p [binary format a2 {[a}]
+    set s [binary format a1 a]
+    list [run {string match $p $s}] [run {string match {[a} a}]
+} -cleanup {
+    unset -nocomplain p s
+} -result {1 1}
 
 };				# foreach noComp {0 1}
 
