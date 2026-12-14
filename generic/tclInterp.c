@@ -317,7 +317,7 @@ static void		CallScriptLimitCallback(void *clientData,
 			    Tcl_Interp *interp);
 static void		DeleteScriptLimitCallback(void *clientData);
 static void		MakeSafe(Tcl_Interp *interp);
-static void		RunLimitHandlers(LimitHandler *handlerPtr,
+static void		RunLimitHandlers(LimitHandler **listPtr,
 			    Tcl_Interp *interp);
 static void		TimeLimitCallback(void *clientData);
 static int		RunPreInitScript(Tcl_Interp *interp);
@@ -3914,7 +3914,7 @@ Tcl_LimitCheck(
 	    (iPtr->limit.cmdCount < iPtr->cmdCount)) {
 	iPtr->limit.exceeded |= TCL_LIMIT_COMMANDS;
 	Tcl_Preserve(interp);
-	RunLimitHandlers(iPtr->limit.cmdHandlers, interp);
+	RunLimitHandlers(&iPtr->limit.cmdHandlers, interp);
 	if (iPtr->limit.cmdCount >= iPtr->cmdCount) {
 	    iPtr->limit.exceeded &= ~TCL_LIMIT_COMMANDS;
 	} else if (iPtr->limit.exceeded & TCL_LIMIT_COMMANDS) {
@@ -3936,7 +3936,7 @@ Tcl_LimitCheck(
 	if (iPtr->limit.time <= now) {
 	    iPtr->limit.exceeded |= TCL_LIMIT_TIME;
 	    Tcl_Preserve(interp);
-	    RunLimitHandlers(iPtr->limit.timeHandlers, interp);
+	    RunLimitHandlers(&iPtr->limit.timeHandlers, interp);
 	    if (iPtr->limit.time >= now) {
 		iPtr->limit.exceeded &= ~TCL_LIMIT_TIME;
 	    } else if (iPtr->limit.exceeded & TCL_LIMIT_TIME) {
@@ -3973,11 +3973,12 @@ Tcl_LimitCheck(
 
 static void
 RunLimitHandlers(
-    LimitHandler *handlerPtr,
+    LimitHandler **listPtr,	/* The list of handlers to run. */
     Tcl_Interp *interp)
 {
-    LimitHandler *nextPtr;
-    for (; handlerPtr!=NULL ; handlerPtr=nextPtr) {
+    LimitHandler *handlerPtr, *nextPtr;
+
+    for (handlerPtr=*listPtr ; handlerPtr!=NULL ; handlerPtr=nextPtr) {
 	if (handlerPtr->flags & (LIMIT_HANDLER_DELETED|LIMIT_HANDLER_ACTIVE)) {
 	    /*
 	     * Reentrant call or something seriously strange in the delete
@@ -4003,18 +4004,28 @@ RunLimitHandlers(
 	 * of a limit handler. We have to record it here because we might
 	 * delete the structure below, and reading a value out of a deleted
 	 * structure is unsafe (even if actually legal with some
-	 * malloc()/free() implementations.)
+	 * malloc()/free() implementations.) A handler deleted while it ran
+	 * is still in the list, so that this pointer has been kept up to
+	 * date when the handlers after it were deleted.
 	 */
 
 	nextPtr = handlerPtr->nextPtr;
 
 	/*
-	 * If we deleted the current handler while we were executing it, we
-	 * will have spliced it out of the list and set the
-	 * LIMIT_HANDLER_DELETED flag.
+	 * If we deleted the current handler while we were executing it, it
+	 * has the LIMIT_HANDLER_DELETED flag set. Splice it out of the list
+	 * (unless TclLimitRemoveAllHandlers emptied the list) and free it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
+	    if (handlerPtr->prevPtr != NULL) {
+		handlerPtr->prevPtr->nextPtr = nextPtr;
+	    } else if (*listPtr == handlerPtr) {
+		*listPtr = nextPtr;
+	    }
+	    if (nextPtr != NULL) {
+		nextPtr->prevPtr = handlerPtr->prevPtr;
+	    }
 	    if (handlerPtr->deleteProc != NULL) {
 		handlerPtr->deleteProc(handlerPtr->clientData);
 	    }
@@ -4144,13 +4155,25 @@ Tcl_LimitRemoveHandler(
 
 	/*
 	 * We've found the handler to delete; mark it as doomed if not already
-	 * so marked (which shouldn't actually happen).
+	 * so marked. A handler that is already marked is still running and
+	 * stays in the list until it returns; look for another one.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
-	    return;
+	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
+
+	/*
+	 * If the handler is executing, leave it in the list: RunLimitHandlers
+	 * still has to follow its nextPtr, which must not point to a handler
+	 * deleted meanwhile. RunLimitHandlers splices it out and deletes it
+	 * when the handler returns.
+	 */
+
+	if (handlerPtr->flags & LIMIT_HANDLER_ACTIVE) {
+	    return;
+	}
 
 	/*
 	 * Splice the handler out of the doubly-linked list.
@@ -4175,17 +4198,14 @@ Tcl_LimitRemoveHandler(
 	}
 
 	/*
-	 * If nothing is currently executing the handler, delete its client
-	 * data and the overall handler structure now. Otherwise it will all
-	 * go away when the handler returns.
+	 * Nothing is currently executing the handler, so delete its client
+	 * data and the overall handler structure now.
 	 */
 
-	if (!(handlerPtr->flags & LIMIT_HANDLER_ACTIVE)) {
-	    if (handlerPtr->deleteProc != NULL) {
-		handlerPtr->deleteProc(handlerPtr->clientData);
-	    }
-	    Tcl_Free(handlerPtr);
+	if (handlerPtr->deleteProc != NULL) {
+	    handlerPtr->deleteProc(handlerPtr->clientData);
 	}
+	Tcl_Free(handlerPtr);
 	return;
     }
 }
@@ -4222,17 +4242,18 @@ TclLimitRemoveAllHandlers(
     for (handlerPtr=iPtr->limit.cmdHandlers, iPtr->limit.cmdHandlers=NULL;
 	    handlerPtr!=NULL; handlerPtr=nextHandlerPtr) {
 	nextHandlerPtr = handlerPtr->nextPtr;
+	handlerPtr->prevPtr = NULL;
+	handlerPtr->nextPtr = NULL;
 
 	/*
-	 * Do not delete here if it has already been marked for deletion.
+	 * Do not delete here if it has already been marked for deletion: it
+	 * is running and RunLimitHandlers deletes it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
 	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
-	handlerPtr->prevPtr = NULL;
-	handlerPtr->nextPtr = NULL;
 
 	/*
 	 * If nothing is currently executing the handler, delete its client
@@ -4255,17 +4276,18 @@ TclLimitRemoveAllHandlers(
     for (handlerPtr=iPtr->limit.timeHandlers, iPtr->limit.timeHandlers=NULL;
 	    handlerPtr!=NULL; handlerPtr=nextHandlerPtr) {
 	nextHandlerPtr = handlerPtr->nextPtr;
+	handlerPtr->prevPtr = NULL;
+	handlerPtr->nextPtr = NULL;
 
 	/*
-	 * Do not delete here if it has already been marked for deletion.
+	 * Do not delete here if it has already been marked for deletion: it
+	 * is running and RunLimitHandlers deletes it.
 	 */
 
 	if (handlerPtr->flags & LIMIT_HANDLER_DELETED) {
 	    continue;
 	}
 	handlerPtr->flags |= LIMIT_HANDLER_DELETED;
-	handlerPtr->prevPtr = NULL;
-	handlerPtr->nextPtr = NULL;
 
 	/*
 	 * If nothing is currently executing the handler, delete its client
@@ -4859,13 +4881,23 @@ TclRemoveScriptLimitCallbacks(
     Tcl_HashEntry *hashPtr;
     Tcl_HashSearch search;
     ScriptLimitCallbackKey *keyPtr;
+    ScriptLimitCallback *limitCBPtr;
 
     hashPtr = Tcl_FirstHashEntry(&iPtr->limit.callbacks, &search);
     while (hashPtr != NULL) {
 	keyPtr = (ScriptLimitCallbackKey *)
 		Tcl_GetHashKey(&iPtr->limit.callbacks, hashPtr);
+	limitCBPtr = (ScriptLimitCallback *) Tcl_GetHashValue(hashPtr);
+
+	/*
+	 * A callback that is running now is only marked for deletion, and
+	 * DeleteScriptLimitCallback runs when it returns, after the table
+	 * below is gone. It must not delete its entry then.
+	 */
+
+	limitCBPtr->entryPtr = NULL;
 	Tcl_LimitRemoveHandler(keyPtr->interp, (int) keyPtr->type,
-		CallScriptLimitCallback, Tcl_GetHashValue(hashPtr));
+		CallScriptLimitCallback, limitCBPtr);
 	hashPtr = Tcl_NextHashEntry(&search);
     }
     Tcl_DeleteHashTable(&iPtr->limit.callbacks);

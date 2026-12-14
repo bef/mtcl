@@ -4043,6 +4043,46 @@ test interp-40.9 {interp child set} -setup {
     interp delete $i
 }
 
+# Scripts run by deletion traces and limit callbacks that delete
+# interpreters, aliases and limit handlers the core is still using. Each test
+# runs in a safe interpreter, which may do all of this.
+
+test interp-41.1 {limit callback deletes the interpreter that set it} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create G
+	interp eval G {interp create H}
+	interp alias G killme {} interp delete G
+	interp eval G {interp limit H commands -value 5 -command killme}
+	list [catch {interp eval {G H} {while 1 {incr x}}} msg] $msg \
+		[interp exists G]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command count limit exceeded} 0}
+test interp-41.2 {limit callback removes itself and the next handler} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create G
+	G eval {interp create H}
+	G eval {interp limit H commands -value 10 -command {set ::g 1}}
+	interp limit {G H} commands -value 10 -command cb
+	proc cb {} {
+	    interp limit {G H} commands -command {}
+	    interp eval G {interp limit H commands -command {}}
+	}
+	list [catch {interp eval {G H} {
+	    for {set x 0} {$x < 50} {incr x} {}
+	}} msg] $msg [G eval {info exists ::g}] \
+		[interp limit {G H} commands -command] \
+		[G eval {interp limit H commands -command}]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command count limit exceeded} 0 {} {}}
+
 #####################################################################
 # Tests related to post-init callbacks using Tcl_RegisterPostInitProc
 
