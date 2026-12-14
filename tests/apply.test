@@ -340,6 +340,21 @@ test apply-10.1 {Test for precompiled bytecode body} -constraints {
 } -result 42
 
 # Tests for the avoidance of recompilation
+test apply-11.1 {info frame of a lambda whose original value was freed} -body {
+    proc applyTest11 {} {
+	set b {if {$x} {info frame 0}}
+	set L [list x $b]
+	apply $L 0
+	set a $L
+	catch {incr a}
+	unset L
+	dict get [apply $a 1] lambda
+    }
+    applyTest11
+} -cleanup {
+    rename applyTest11 {}
+} -result {x {if {$x} {info frame 0}}}
+
 
 # cleanup
 

@@ -2194,6 +2194,9 @@ TclProcCleanupProc(
 	if (procPtr->cmdPtr->nsPtr) {
 	    TclNsDecrRefCount(procPtr->cmdPtr->nsPtr);
 	}
+	if (procPtr->cmdPtr->objClientData2) {
+	    Tcl_DecrRefCount((Tcl_Obj *) procPtr->cmdPtr->objClientData2);
+	}
 	Tcl_Free(procPtr->cmdPtr);
     }
     Tcl_Free(procPtr);
@@ -2547,7 +2550,15 @@ SetLambdaFromAny(
     memset(cmdPtr, 0, sizeof(*cmdPtr));
     cmdPtr->nsPtr = (Namespace *) nsPtr;
     ((Namespace *)nsPtr)->refCount++;
-    cmdPtr->objClientData2 = objPtr;
+
+    /*
+     * [info frame] reports the lambda term from here. The Proc is shared by
+     * every duplicate of objPtr and outlives objPtr itself: keep a copy of
+     * the text, which can't refer back to the Proc.
+     */
+
+    cmdPtr->objClientData2 = Tcl_NewStringObj(name, objPtr->length);
+    Tcl_IncrRefCount((Tcl_Obj *) cmdPtr->objClientData2);
     cmdPtr->refCount++;
     procPtr->cmdPtr = cmdPtr;
     procPtr->flags = PROC_CMD_OWNED;
