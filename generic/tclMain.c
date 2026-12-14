@@ -63,6 +63,81 @@ NewNativeObj(
     return Tcl_DStringToObj(&ds);
 }
 
+#ifdef TCL_MOD_ENCODING
+/*
+ *----------------------------------------------------------------------
+ *
+ * ReDecodeArgs --
+ *
+ *	Tcl_MainEx decodes the script path, argv0 and argv before it calls
+ *	the application's initialisation. With TCL_MOD_ENCODING a system
+ *	encoding read from a file is set only by Tcl_Init, through the package
+ *	tcl::encoding (tclEncodingCore.c), where Tcl without the module finds
+ *	it before. If the system encoding has changed since, decode them
+ *	again, except those that the application has replaced.
+ *
+ * Side effects:
+ *	May set the startup script, argv0 and argv. Releases the references
+ *	that Tcl_MainEx took on path, appName and argvPtr.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+ReDecodeArgs(
+    Tcl_Interp *interp,
+    TCHAR **argv,		/* The arguments of Tcl_MainEx. */
+    Tcl_Encoding argvEncoding,	/* The system encoding they were decoded
+				 * with. */
+    Tcl_Size scriptArg,		/* Index of the script path in argv, or 0. */
+    Tcl_Size firstArg,		/* Index of the first element of $argv. */
+    Tcl_Obj *path,		/* The startup script then, or NULL. */
+    Tcl_Obj *appName,		/* The value of argv0 then. */
+    Tcl_Obj *argvPtr)		/* The value of argv then. */
+{
+    Tcl_Encoding encoding = Tcl_GetEncoding(NULL, NULL);
+
+    if ((encoding != argvEncoding) && !Tcl_InterpDeleted(interp)) {
+	Tcl_Obj *name = NULL;
+	const char *encodingName;
+	Tcl_Size i, n;
+
+	if (scriptArg) {
+	    name = NewNativeObj(argv[scriptArg]);
+	} else if ((path == NULL) && argv[0]) {
+	    name = NewNativeObj(argv[0]);
+	}
+	if (name != NULL) {
+	    Tcl_IncrRefCount(name);
+	    if (scriptArg && (Tcl_GetStartupScript(&encodingName) == path)) {
+		Tcl_SetStartupScript(name, encodingName);
+	    }
+	    if (Tcl_GetVar2Ex(interp, "argv0", NULL,
+		    TCL_GLOBAL_ONLY) == appName) {
+		Tcl_SetVar2Ex(interp, "argv0", NULL, name, TCL_GLOBAL_ONLY);
+	    }
+	    Tcl_DecrRefCount(name);
+	}
+	if ((Tcl_GetVar2Ex(interp, "argv", NULL, TCL_GLOBAL_ONLY) == argvPtr)
+		&& (Tcl_ListObjLength(NULL, argvPtr, &n) == TCL_OK)) {
+	    Tcl_Obj *listPtr = Tcl_NewListObj(0, NULL);
+
+	    for (i = 0; i < n; i++) {
+		Tcl_ListObjAppendElement(NULL, listPtr,
+			NewNativeObj(argv[firstArg + i]));
+	    }
+	    Tcl_SetVar2Ex(interp, "argv", NULL, listPtr, TCL_GLOBAL_ONLY);
+	}
+    }
+    Tcl_FreeEncoding(encoding);
+    if (path != NULL) {
+	Tcl_DecrRefCount(path);
+    }
+    Tcl_DecrRefCount(appName);
+    Tcl_DecrRefCount(argvPtr);
+}
+#endif
+
 /*
  * Declarations for various library functions and variables (don't want to
  * include tclPort.h here, because people might copy this file out of the Tcl
@@ -302,6 +377,15 @@ Tcl_MainEx(
 #if defined(_WIN32) && defined(UNICODE)
     TCHAR **argv = (TCHAR **)argv1;
 #endif
+#ifdef TCL_MOD_ENCODING
+    /*
+     * The system encoding that argv is decoded with, and where the script
+     * path (0: none) and the arguments are in argv.
+     */
+
+    Tcl_Encoding argvEncoding = Tcl_GetEncoding(NULL, NULL);
+    Tcl_Size scriptArg = 0, firstArg;
+#endif
 
     if (argc > 0) {
 	--argc;			/* consume argv[0] */
@@ -335,10 +419,16 @@ Tcl_MainEx(
 	    Tcl_SetStartupScript(NewNativeObj(argv[3]),
 		    Tcl_GetString(value));
 	    Tcl_DecrRefCount(value);
+#ifdef TCL_MOD_ENCODING
+	    scriptArg = 3;
+#endif
 	    argc -= 3;
 	    i += 3;
 	} else if ((argc >= 1) && ('-' != argv[1][0])) {
 	    Tcl_SetStartupScript(NewNativeObj(argv[1]), NULL);
+#ifdef TCL_MOD_ENCODING
+	    scriptArg = 1;
+#endif
 	    argc--;
 	    i++;
 	}
@@ -356,6 +446,9 @@ Tcl_MainEx(
 
     Tcl_SetVar2Ex(interp, "argc", NULL, Tcl_NewWideIntObj(argc), TCL_GLOBAL_ONLY);
 
+#ifdef TCL_MOD_ENCODING
+    firstArg = i;
+#endif
     argvPtr = Tcl_NewListObj(0, NULL);
     while (argc--) {
 	Tcl_ListObjAppendElement(NULL, argvPtr, NewNativeObj(argv[i++]));
@@ -374,6 +467,18 @@ Tcl_MainEx(
      * Invoke application-specific initialization.
      */
 
+#ifdef TCL_MOD_ENCODING
+    /*
+     * Held for ReDecodeArgs, which compares them with what the variables
+     * and the startup script are after appInitProc.
+     */
+
+    if (path != NULL) {
+	Tcl_IncrRefCount(path);
+    }
+    Tcl_IncrRefCount(appName);
+    Tcl_IncrRefCount(argvPtr);
+#endif
     Tcl_Preserve(interp);
     if (appInitProc(interp) != TCL_OK) {
 	chan = Tcl_GetStdChannel(TCL_STDERR);
@@ -386,6 +491,11 @@ Tcl_MainEx(
 	    Tcl_WriteChars(chan, "\n", 1);
 	}
     }
+#ifdef TCL_MOD_ENCODING
+    ReDecodeArgs(interp, argv, argvEncoding, scriptArg, firstArg, path,
+	    appName, argvPtr);
+    Tcl_FreeEncoding(argvEncoding);
+#endif
     if (Tcl_InterpDeleted(interp)) {
 	goto done;
     }
