@@ -1917,7 +1917,7 @@ tclSelectNotfy.o: $(UNIX_DIR)/tclSelectNotfy.c $(UNIX_DIR)/tclUnixNotfy.c
 tclUnixPipe.o: $(UNIX_DIR)/tclUnixPipe.c
 	$(CC) -c $(CC_SWITCHES) $(UNIX_DIR)/tclUnixPipe.c
 
-tclUnixSock.o: $(UNIX_DIR)/tclUnixSock.c
+tclUnixSock.o: $(UNIX_DIR)/tclUnixSock.c $(UNIX_DIR)/tclUnixSockCore.c
 	$(CC) -c $(CC_SWITCHES) $(UNIX_DIR)/tclUnixSock.c
 
 tclUnixTest.o: $(UNIX_DIR)/tclUnixTest.c
