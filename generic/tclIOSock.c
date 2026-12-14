@@ -43,6 +43,7 @@ gai_strerror(
 }
 #endif
 
+#ifndef BUILD_socket
 /*
  *---------------------------------------------------------------------------
  *
@@ -153,6 +154,9 @@ TclSockMinimumBuffers(
     return TCL_OK;
 }
 
+#endif /* !BUILD_socket */
+
+#if !defined(TCL_MOD_SOCKET) || defined(BUILD_socket)
 /*
  *----------------------------------------------------------------------
  *
@@ -307,6 +311,9 @@ TclCreateSocketAddress(
     return 1;
 }
 
+#endif /* !TCL_MOD_SOCKET || BUILD_socket */
+
+#ifndef BUILD_socket
 /*
  *----------------------------------------------------------------------
  *
@@ -358,6 +365,7 @@ printaddrinfo(
 }
 #endif
 
+#endif /* !BUILD_socket */
 /*
  * Local Variables:
  * mode: c
