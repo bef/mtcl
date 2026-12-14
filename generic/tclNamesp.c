@@ -1310,6 +1310,23 @@ TclTeardownNamespace(
 	    TclCleanupCommandMacro(cmds[i]);
 	}
 	TclStackFree(interp, cmds);
+
+	/*
+	 * A command that is being renamed is in this table under its old
+	 * name and under its new one; deleting it removes only the new
+	 * entry. Drop entries left for commands deleted by now, so that the
+	 * loop ends.
+	 */
+
+	for (entryPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
+		entryPtr != NULL;
+		entryPtr = Tcl_NextHashEntry(&search)) {
+	    Command *cmdPtr = (Command *) Tcl_GetHashValue(entryPtr);
+
+	    if ((cmdPtr->flags & CMD_DYING) && (cmdPtr->hPtr != entryPtr)) {
+		Tcl_DeleteHashEntry(entryPtr);
+	    }
+	}
     }
     Tcl_DeleteHashTable(&nsPtr->cmdTable);
     Tcl_InitHashTable(&nsPtr->cmdTable, TCL_STRING_KEYS);
