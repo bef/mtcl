@@ -125,10 +125,13 @@ TclEncodingIsKnown(
  * TclEncodingLoadForSystem --
  *
  *	Called by Tcl_Init before it sets the system encoding from the
- *	environment again: loads the package into interp if that encoding
- *	is neither built in nor loaded but has a file, so that setting it
- *	without an interpreter finds the package's table. A failure leaves
- *	the system encoding as it is.
+ *	environment again: loads the package into interp if the first
+ *	attempt (at Tcl_FindExecutable) left the default in place and the
+ *	encoding the environment names is neither built in nor loaded but has
+ *	a file, so that setting it without an interpreter finds the package's
+ *	table. If the first attempt settled on an encoding, Tcl_Init won't
+ *	change it, so nothing is loaded. A failure leaves the system encoding
+ *	as it is.
  *
  *-------------------------------------------------------------------------
  */
@@ -139,12 +142,13 @@ TclEncodingLoadForSystem(
 {
     Tcl_DString ds;
     const char *name = Tcl_GetEncodingNameFromEnvironment(&ds);
-    int loaded;
+    int unset, loaded;
 
     Tcl_MutexLock(&encodingMutex);
+    unset = (systemEncoding == defaultEncoding);
     loaded = (Tcl_FindHashEntry(&encodingTable, name) != NULL);
     Tcl_MutexUnlock(&encodingMutex);
-    if (!loaded && TclEncodingIsKnown(name)
+    if (unset && !loaded && TclEncodingIsKnown(name)
 	    && TclGetModuleHooks(interp, &encodingModule) == NULL) {
 	Tcl_ResetResult(interp);
     }

@@ -839,6 +839,14 @@ Tcl_Init(
     }
 
     result = RunPreInitScript(interp);
+#ifdef TCL_MOD_ENCODING
+    /*
+     * The system encoding may be a file that only the package
+     * tcl::encoding reads; load it now that the library is known.
+     */
+
+    TclEncodingLoadForSystem(interp);
+#endif
     TclpSetInitialEncodings(); /* Even if above failed */
 
 #ifdef TCL_REGISTER_CORE_MODULES
