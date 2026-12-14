@@ -9100,7 +9100,9 @@ Tcl_NRCreateCommand2(
 	    Tcl_CreateObjCommand2(interp, cmdName, proc, clientData,
 		    deleteProc);
 
-    cmdPtr->nreProc2 = nreProc;
+    if (cmdPtr != NULL) {
+	cmdPtr->nreProc2 = nreProc;
+    }
     return (Tcl_Command) cmdPtr;
 }
 
