@@ -3883,7 +3883,7 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
 	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ) \
-	|| defined(TCL_MOD_SOCKET)
+	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -4096,6 +4096,35 @@ typedef struct {
     void (*setCore)(const TclSocketCore *core);
 				/* Set in static and shared builds. */
 } TclSocketHooks;
+#endif
+
+#ifdef TCL_MOD_ENCODING
+/*
+ * Table and escape encodings as the package tcl::encoding
+ * (tclEncodingCore.c): the core keeps the built-in encodings and the search
+ * for encoding files, and hands an open file to the package, which reads it
+ * and creates the encoding. The package's code reaches three statics of the
+ * core through setCore, in static and shared builds alike.
+ */
+typedef struct {
+    void (*freeEncoding)(Tcl_Encoding encoding);
+				/* FreeEncoding: the caller may hold
+				 * encodingMutex. */
+    const int *initializedPtr;	/* &encodingsInitialized: 0 while the
+				 * subsystem is being finalized. */
+    Tcl_EncodingConvertProc *iso88591ToUtf;
+				/* Iso88591ToUtfProc */
+} TclEncodingCore;
+typedef struct {
+    Tcl_Encoding (*loadFile)(Tcl_Interp *interp, const char *name,
+	    Tcl_Channel chan);	/* Reads the open file of encoding "name";
+				 * doesn't close it. NULL (and with interp
+				 * an error) if it is no encoding file. */
+    void (*setCore)(const TclEncodingCore *core);
+				/* Set in static and shared builds. */
+} TclEncodingHooks;
+MODULE_SCOPE int	TclEncodingIsKnown(const char *name);
+MODULE_SCOPE void	TclEncodingLoadForSystem(Tcl_Interp *interp);
 #endif
 
 #ifdef TCL_MOD_REGEXP

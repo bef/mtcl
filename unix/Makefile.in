@@ -1400,7 +1400,7 @@ tclDictObj.o: $(GENERIC_DIR)/tclDictObj.c $(MATHHDRS)
 tclDisassemble.o: $(GENERIC_DIR)/tclDisassemble.c $(COMPILEHDR)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclDisassemble.c
 
-tclEncoding.o: $(GENERIC_DIR)/tclEncoding.c
+tclEncoding.o: $(GENERIC_DIR)/tclEncoding.c $(GENERIC_DIR)/tclEncodingCore.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclEncoding.c
 
 tclEnsemble.o: $(GENERIC_DIR)/tclEnsemble.c $(COMPILEHDR)

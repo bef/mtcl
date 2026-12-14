@@ -12,7 +12,7 @@
 #include "tclInt.h"
 #include "../utf8proc/utf8proc.h" /* Relative path to ignore system include */
 
-#ifdef TCL_MOD_UNICODE
+#if defined(TCL_MOD_UNICODE) && !defined(BUILD_encoding)
 /*
  * utf8proc is the package tcl::unicode in this build: normalization calls it
  * through the table of functions the package registers. TclUtfNormalize
@@ -155,6 +155,8 @@ enum EncodingTypes {
 				 * between them. */
 };
 
+#ifndef BUILD_encoding
+
 /*
  * A list of directories in which Tcl should look for *.enc files. This list
  * is shared by all threads. Access is governed by a mutex lock.
@@ -220,6 +222,7 @@ static const struct TclEncodingProfiles {
     {"strict", TCL_ENCODING_PROFILE_STRICT},
     {"tcl8", TCL_ENCODING_PROFILE_TCL8},
 };
+#endif
 
 #define PROFILE_TCL8(flags_) \
     (ENCODING_PROFILE_GET(flags_) == TCL_ENCODING_PROFILE_TCL8)
@@ -246,27 +249,46 @@ static unsigned short emptyPage[256];
  * Functions used only in this module.
  */
 
+#ifndef BUILD_encoding
 static Tcl_EncodingConvertProc	BinaryProc;
 static Tcl_DupInternalRepProc	DupEncodingInternalRep;
+#endif
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
 static Tcl_EncodingFreeProc	EscapeFreeProc;
 static Tcl_EncodingConvertProc	EscapeFromUtfProc;
 static Tcl_EncodingConvertProc	EscapeToUtfProc;
+#endif
+#ifndef BUILD_encoding
 static void			FillEncodingFileMap(void);
+#endif
 static void			FreeEncoding(Tcl_Encoding encoding);
+#ifndef BUILD_encoding
 static Tcl_FreeInternalRepProc	FreeEncodingInternalRep;
+#endif
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
 static Encoding *		GetTableEncoding(EscapeEncodingData *dataPtr,
 				    int state);
+#endif
+#ifndef BUILD_encoding
 static Tcl_Encoding		LoadEncodingFile(Tcl_Interp *interp,
 				    const char *name);
+#endif
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
 static Tcl_Encoding		LoadTableEncoding(const char *name, int type,
 				    Tcl_Channel chan);
 static Tcl_Encoding		LoadEscapeEncoding(const char *name,
 				    Tcl_Channel chan);
+#endif
+#ifndef BUILD_encoding
 static Tcl_Channel		OpenEncodingFileChannel(Tcl_Interp *interp,
 				    const char *name);
+#endif
 static Tcl_EncodingFreeProc	TableFreeProc;
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
 static Tcl_EncodingConvertProc	TableFromUtfProc;
 static Tcl_EncodingConvertProc	TableToUtfProc;
+#endif
+#ifndef BUILD_encoding
 static size_t		unilen(const char *src);
 static size_t		unilen4(const char *src);
 static Tcl_EncodingConvertProc	Utf32ToUtfProc;
@@ -279,6 +301,9 @@ static Tcl_EncodingConvertProc	UtfToCesu8Proc;
 static Tcl_EncodingConvertProc	Cesu8ToUtfProc;
 static Tcl_EncodingConvertProc	Iso88591FromUtfProc;
 static Tcl_EncodingConvertProc	Iso88591ToUtfProc;
+#endif
+
+#ifndef BUILD_encoding
 
 /*
  * A Tcl_ObjType for holding a cached Tcl_Encoding in the twoPtrValue.ptr1
@@ -2413,6 +2438,10 @@ OpenEncodingFileChannel(
     return chan;
 }
 
+#endif
+
+#if !defined(TCL_MOD_ENCODING) && !defined(BUILD_encoding)
+
 /*
  *---------------------------------------------------------------------------
  *
@@ -2486,6 +2515,10 @@ LoadEncodingFile(
     return encoding;
 }
 
+#endif
+
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -2918,6 +2951,10 @@ LoadEscapeEncoding(
     return Tcl_CreateEncoding(&type);
 }
 
+#endif
+
+#ifndef BUILD_encoding
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -4253,6 +4290,10 @@ UtfToUcs2Proc(
     return result;
 }
 
+#endif
+
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -4496,6 +4537,10 @@ TableFromUtfProc(
     return result;
 }
 
+#endif
+
+#ifndef BUILD_encoding
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -4674,6 +4719,8 @@ Iso88591FromUtfProc(
     return result;
 }
 
+#endif
+
 /*
  *---------------------------------------------------------------------------
  *
@@ -4709,6 +4756,8 @@ TableFreeProc(
     Tcl_Free(dataPtr);
 }
 
+#if !defined(TCL_MOD_ENCODING) || defined(BUILD_encoding)
+
 /*
  *-------------------------------------------------------------------------
  *
@@ -5259,6 +5308,10 @@ GetTableEncoding(
     return encodingPtr;
 }
 
+#endif
+
+#ifndef BUILD_encoding
+
 /*
  *---------------------------------------------------------------------------
  *
@@ -5801,6 +5854,11 @@ TclAddEncodingSubdir(
     return TCL_OK;
 }
 
+#ifdef TCL_MOD_ENCODING
+#include "tclEncodingCore.c"
+#endif
+#endif /* !BUILD_encoding */
+
 /*
  * Local Variables:
  * mode: c

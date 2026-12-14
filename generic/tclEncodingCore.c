@@ -1,0 +1,160 @@
+/*
+ * tclEncodingCore.c --
+ *
+ *	The core's part of the encodings that are read from files, when the
+ *	table and escape encodings are the package tcl::encoding
+ *	(TCL_MOD_ENCODING): included by tclEncoding.c. The core keeps the
+ *	built-in encodings and the search for <name>.enc on the encoding
+ *	search path, so a name without a file fails with the usual "unknown
+ *	encoding" error and never loads the package. For a file it found, it
+ *	calls the package through its table of functions (TclGetModuleHooks),
+ *	which loads it on first use; without an interpreter it uses the table
+ *	only once some interpreter has loaded the package, and the lookup
+ *	fails before that. Tcl_Init loads the package when the encoding the
+ *	environment names is such a file (TclEncodingLoadForSystem), so that
+ *	the system encoding can be set.
+ *
+ * Copyright © 2026 The Tcl Core Team.
+ *
+ * See the file "license.terms" for information on usage and redistribution of
+ * this file, and for a DISCLAIMER OF ALL WARRANTIES.
+ */
+
+static const void *encodingHooks = NULL;
+
+/*
+ * The statics of the core the package's code uses (escape encodings free
+ * their sub-tables with encodingMutex held, and check for the built-in
+ * iso8859-1 table). Even a package linked into the core's program gets
+ * them through this table.
+ */
+
+static const TclEncodingCore encodingCore = {
+    FreeEncoding, &encodingsInitialized, Iso88591ToUtfProc
+};
+
+static void
+EncodingHooksFound(
+    const void *hooks)
+{
+    ((const TclEncodingHooks *)hooks)->setCore(&encodingCore);
+}
+
+static const TclModule encodingModule = {
+    "tcl::encoding", "Encoding", &encodingHooks, EncodingHooksFound
+};
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * LoadEncodingFile --
+ *
+ *	Finds the file of an encoding that is neither built in nor loaded,
+ *	and has the package read it.
+ *
+ * Results:
+ *	The new encoding, or NULL: no such file ("unknown encoding"), the
+ *	package can't be loaded (with interp NULL: not loaded yet), or the
+ *	file is no encoding. With interp, an error message is left in it.
+ *
+ * Side effects:
+ *	May load the package tcl::encoding.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static Tcl_Encoding
+LoadEncodingFile(
+    Tcl_Interp *interp,		/* Interp for error reporting, if not NULL. */
+    const char *name)		/* The name of both the encoding file
+				 * and the new encoding. */
+{
+    Tcl_Channel chan = OpenEncodingFileChannel(interp, name);
+    const TclEncodingHooks *hooks;
+    Tcl_Encoding encoding = NULL;
+
+    if (chan == NULL) {
+	return NULL;
+    }
+    Tcl_SetChannelOption(NULL, chan, "-encoding", "utf-8");
+    hooks = (const TclEncodingHooks *)
+	    TclGetModuleHooks(interp, &encodingModule);
+    if (hooks != NULL) {
+	encoding = hooks->loadFile(interp, name, chan);
+    }
+    Tcl_CloseEx(NULL, chan, 0);
+    return encoding;
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * TclEncodingIsKnown --
+ *
+ *	Whether name is an encoding: built in, loaded, or with a file on the
+ *	encoding search path. The same answer whether the package is loaded
+ *	or not; doesn't load it.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+int
+TclEncodingIsKnown(
+    const char *name)
+{
+    Tcl_Channel chan;
+    int known;
+
+    Tcl_MutexLock(&encodingMutex);
+    known = (Tcl_FindHashEntry(&encodingTable, name) != NULL);
+    Tcl_MutexUnlock(&encodingMutex);
+    if (known) {
+	return 1;
+    }
+    chan = OpenEncodingFileChannel(NULL, name);
+    if (chan == NULL) {
+	return 0;
+    }
+    Tcl_CloseEx(NULL, chan, 0);
+    return 1;
+}
+
+/*
+ *-------------------------------------------------------------------------
+ *
+ * TclEncodingLoadForSystem --
+ *
+ *	Called by Tcl_Init before it sets the system encoding from the
+ *	environment again: loads the package into interp if that encoding
+ *	is neither built in nor loaded but has a file, so that setting it
+ *	without an interpreter finds the package's table. A failure leaves
+ *	the system encoding as it is.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+void
+TclEncodingLoadForSystem(
+    Tcl_Interp *interp)
+{
+    Tcl_DString ds;
+    const char *name = Tcl_GetEncodingNameFromEnvironment(&ds);
+    int loaded;
+
+    Tcl_MutexLock(&encodingMutex);
+    loaded = (Tcl_FindHashEntry(&encodingTable, name) != NULL);
+    Tcl_MutexUnlock(&encodingMutex);
+    if (!loaded && TclEncodingIsKnown(name)
+	    && TclGetModuleHooks(interp, &encodingModule) == NULL) {
+	Tcl_ResetResult(interp);
+    }
+    Tcl_DStringFree(&ds);
+}
+
+/*
+ * Local Variables:
+ * mode: c
+ * c-basic-offset: 4
+ * fill-column: 78
+ * End:
+ */
