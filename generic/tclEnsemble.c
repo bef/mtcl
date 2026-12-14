@@ -3213,6 +3213,21 @@ TclCompileEnsemble(
     Tcl_IncrRefCount(targetCmdObj);
     newCmdPtr = (Command *) Tcl_GetCommandFromObj(interp, targetCmdObj);
     TclDecrRefCount(targetCmdObj);
+    if (newCmdPtr != NULL) {
+	/*
+	 * As in CompileCommandTokens: an imported command is compiled as the
+	 * command it refers to, whose client data its compiler may read.
+	 */
+
+	Command *origPtr = (Command *)
+		TclGetOriginalCommand((Tcl_Command) newCmdPtr);
+
+	if (origPtr != NULL) {
+	    newCmdPtr->compileProc = origPtr->compileProc;
+	    newCmdPtr = (newCmdPtr->flags & CMD_HAS_EXEC_TRACES)
+		    ? NULL : origPtr;
+	}
+    }
     if (newCmdPtr == NULL || (Tcl_IsSafe(interp) && !cmdPtr->compileProc)
 	    || newCmdPtr->nsPtr->flags & NS_SUPPRESS_COMPILATION
 	    || newCmdPtr->flags & CMD_HAS_EXEC_TRACES

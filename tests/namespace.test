@@ -3741,6 +3741,21 @@ test namespace-58.5 {namespace forget, qualified pattern: delete traces delete o
     namespace delete test_ns_58a test_ns_58b
 } -result {}
 
+test namespace-58.7 {compiled core ensemble mapped to an imported clock command} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace eval ::tcl::clock {namespace export seconds}
+	namespace eval ::x {namespace import ::tcl::clock::seconds}
+	namespace ensemble configure ::string -map [dict replace \
+		[namespace ensemble configure ::string -map] zz ::x::seconds]
+	proc p {} {string zz}
+	string is integer -strict [p]
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result 1
 
 # cleanup
 catch {rename cmd1 {}}
