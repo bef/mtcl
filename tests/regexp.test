@@ -1385,6 +1385,17 @@ test regexp-34.7 {lsearch -regexp: an element is the pattern} -body {
 rename regexp-34-fill {}
 
 # Limits of the regular expression compiler.
+test regexp-35.1 {more than 32767 subexpression nodes} -body {
+    # 101 branches of 130 capturing groups make 65852 nodes in the tree of
+    # subexpressions. Their ids were truncated to short, and matching with
+    # submatches indexed the DFA array with the negative ids of the last
+    # branch.
+    set a [string repeat (a) 130]
+    set p [join [lrepeat 100 $a] |]|[string repeat (b) 130]
+    llength [regexp -inline $p [string repeat b 130]]
+} -cleanup {
+    unset -nocomplain a p
+} -result 13131
 
 # cleanup
 ::tcltest::cleanupTests
