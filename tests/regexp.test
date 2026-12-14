@@ -1396,6 +1396,17 @@ test regexp-35.1 {more than 32767 subexpression nodes} -body {
 } -cleanup {
     unset -nocomplain a p
 } -result 13131
+test regexp-35.2 {no colors left for a bracket range over a whole block} -body {
+    # 32767 distinct characters use up the colors; a range that covers a
+    # whole block of 256 characters then needs one more.
+    set s ""
+    for {set i 0} {$i < 32767} {incr i} {
+	append s [format %c [expr {0x4E00 + $i}]]
+    }
+    list [catch {regexp "$s\[\u0100-\u0200\]" x} msg] $msg
+} -cleanup {
+    unset -nocomplain s i msg
+} -result {1 {cannot compile regular expression pattern: too many colors}}
 
 # cleanup
 ::tcltest::cleanupTests

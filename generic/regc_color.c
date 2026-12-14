@@ -537,6 +537,9 @@ subblock(
 	 */
 
 	sco = newsub(cm, co);
+	if (CISERR()) {
+	    return;		/* no colors left: sco is COLORLESS */
+	}
 	t = cm->cd[sco].block;
 	if (t == NULL) {	/* must set it up */
 	    t = (union tree *) MALLOC(sizeof(struct colors));
@@ -569,6 +572,9 @@ subblock(
     while (i < BYTTAB) {
 	co = t->tcolor[i];
 	sco = newsub(cm, co);
+	if (CISERR()) {
+	    return;		/* no colors left: sco is COLORLESS */
+	}
 	newarc(v->nfa, PLAIN, sco, lp, rp);
 	previ = i;
 	do {
