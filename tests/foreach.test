@@ -288,6 +288,21 @@ test foreach-11.2 {error then dereference loop var (dev bug)} {
   set a
 } 1
 
+test foreach-12.1 {foreach: variable list with a length but no elements} -body {
+    # A series longer than the longest list has a length but can't give its
+    # elements. On 64 bits 2^61+1 is more than that, on 32 bits 0x7fffffff.
+    set n [expr {$::tcl_platform(pointerSize) == 8 ? 2305843009213693953 : 0x7fffffff}]
+    foreach [lseq $n] {1 2} {}
+} -cleanup {
+    unset -nocomplain n
+} -returnCodes error -result {max length of a Tcl list exceeded}
+test foreach-12.2 {lmap: variable list with a length but no elements} -body {
+    set n [expr {$::tcl_platform(pointerSize) == 8 ? 2305843009213693953 : 0x7fffffff}]
+    lmap [lseq $n] {1 2} {}
+} -cleanup {
+    unset -nocomplain n
+} -returnCodes error -result {max length of a Tcl list exceeded}
+
 # cleanup
 catch {unset a}
 catch {unset x}

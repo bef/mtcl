@@ -2844,8 +2844,11 @@ EachloopCmd(
 	    result = TCL_ERROR;
 	    goto done;
 	}
-	TclListObjGetElements(NULL, statePtr->vCopyList[i],
+	result = TclListObjGetElements(interp, statePtr->vCopyList[i],
 		&statePtr->varcList[i], &statePtr->varvList[i]);
+	if (result != TCL_OK) {
+	    goto done;
+	}
 
 	/* Values */
 	if (TclObjTypeHasProc(objv[2+i*2],indexProc)) {
