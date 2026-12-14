@@ -4819,16 +4819,34 @@ TEBCresume(
 	NEXT_INST_F(1, 0, 1);
 
     case INST_TCLOO_NEXT_CLASS_LIST:
+	valuePtr = OBJ_AT_TOS;
 	if (TclListObjGetElements(NULL, valuePtr, &numArgs, &objv) != TCL_OK) {
 	    Tcl_Panic("ill-formed call to [nextto]");
 	}
-	if (numArgs < 2) {
+	if (numArgs < 1) {
 	    Tcl_Panic("insufficient words to [nextto]");
 	}
 	cleanup = 1;
 	pcAdjustment = 1;
-	valuePtr = objv[1];
 	TRACE("=> ");
+	if (numArgs < 2) {
+	    /*
+	     * An expansion gave no class: fail as the uncompiled command
+	     * does.
+	     */
+
+	    DECACHE_STACK_INFO();
+	    contextPtr = TclOOGetContextFromCurrentStackFrame(interp,
+		    TclGetString(objv[0]));
+	    if (!contextPtr) {
+		goto tclooFrameRequired;
+	    }
+	    Tcl_WrongNumArgs(interp, 1, objv, "class ?arg...?");
+	    TRACE_APPEND("ERROR: no class\n");
+	    CACHE_STACK_INFO();
+	    goto gotError;
+	}
+	valuePtr = objv[1];
 	goto invokeNextClass;
 #ifndef REMOVE_DEPRECATED_OPCODES
     case INST_TCLOO_NEXT_CLASS1:
