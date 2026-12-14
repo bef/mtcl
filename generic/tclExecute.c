@@ -4299,14 +4299,32 @@ TEBCresume(
 	    varPtr->value.objPtr = objPtr;
 	    Tcl_IncrRefCount(objPtr);
 	} else {
+	    /*
+	     * A write trace may unset the variable: hold it, and flag it
+	     * only if it still has a value.
+	     */
+
+	    if (TclIsVarInHash(varPtr)) {
+		VarHashRefCount(varPtr)++;
+	    }
 	    DECACHE_STACK_INFO();
 	    Tcl_Obj *resPtr = TclPtrSetVarIdx(interp, varPtr, arrayPtr,
 		    part1Ptr, NULL, objPtr, TCL_LEAVE_ERR_MSG, varIdx);
 	    CACHE_STACK_INFO();
+	    if (resPtr != NULL && TclIsVarScalar(varPtr)
+		    && !TclIsVarUndefined(varPtr)) {
+		TclSetVarConstant(varPtr);
+	    }
+	    if (TclIsVarInHash(varPtr)) {
+		VarHashRefCount(varPtr)--;
+		TclCleanupVar(varPtr, arrayPtr);
+	    }
 	    if (resPtr == NULL) {
 		TRACE_ERROR(interp);
 		goto gotError;
 	    }
+	    TRACE_APPEND("OK\n");
+	    NEXT_INST_V(pcAdjustment, cleanup, 0);
 	}
 	TclSetVarConstant(varPtr);
 	TRACE_APPEND("OK\n");

@@ -4120,6 +4120,10 @@ ArraySetCmd(
 
     /*
      * Install the contents of the dictionary or list into the array.
+     *
+     * A write trace may unset the array. TclPtrSetVarIdx then still returns
+     * a value, so hold the array variable while setting its elements: the
+     * next element lookup creates the array again, or fails.
      */
 
     arrayElemObj = objv[2];
@@ -4146,6 +4150,10 @@ ArraySetCmd(
 	 * successfully used a dictionary operation on the same object.
 	 */
 
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)++;
+	}
+	result = TCL_OK;
 	for (Tcl_DictObjFirst(interp, arrayElemObj, &search,
 		&keyPtr, &valuePtr, &done) ; !done ;
 		Tcl_DictObjNext(&search, &keyPtr, &valuePtr, &done)) {
@@ -4161,10 +4169,15 @@ ArraySetCmd(
 		    (TclPtrSetVarIdx(interp, elemVarPtr, varPtr, arrayNameObj,
 		    keyPtr, valuePtr, TCL_LEAVE_ERR_MSG, -1) == NULL)) {
 		Tcl_DictObjDone(&search);
-		return TCL_ERROR;
+		result = TCL_ERROR;
+		break;
 	    }
 	}
-	return TCL_OK;
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)--;
+	    CleanupVar(varPtr, NULL);
+	}
+	return result;
     } else {
 	/*
 	 * Not a dictionary, so assume (and convert to, for backward-
@@ -4194,15 +4207,12 @@ ArraySetCmd(
 	    return result;
 	}
 
-	/*
-	 * We needn't worry about traces invalidating arrayPtr: should that be
-	 * the case, TclPtrSetVarIdx will return NULL so that we break out of
-	 * the loop and return an error.
-	 */
-
 	copyListObj = TclListObjCopy(NULL, arrayElemObj);
 	if (!copyListObj) {
 	    return TCL_ERROR;
+	}
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)++;
 	}
 	for (i=0 ; i<elemLen ; i+=2) {
 	    Var *elemVarPtr = TclLookupArrayElement(interp, arrayNameObj,
@@ -4215,6 +4225,10 @@ ArraySetCmd(
 		result = TCL_ERROR;
 		break;
 	    }
+	}
+	if (TclIsVarInHash(varPtr)) {
+	    VarHashRefCount(varPtr)--;
+	    CleanupVar(varPtr, NULL);
 	}
 	Tcl_DecrRefCount(copyListObj);
 	return result;
@@ -4936,6 +4950,7 @@ Tcl_ConstObjCmd(
 {
     Var *varPtr, *arrayPtr;
     Tcl_Obj *part1Ptr;
+    int result = TCL_OK;
 
     if (objc != 3) {
 	Tcl_WrongNumArgs(interp, 1, objv, "varName value");
@@ -4975,17 +4990,24 @@ Tcl_ConstObjCmd(
     }
 
     /*
-     * Make the variable and flag it as a constant.
+     * Make the variable and flag it as a constant. A write trace may unset
+     * the variable, so hold it; flag it only if it still has a value.
      */
+
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)++;
+    }
     if (TclPtrSetVar(interp, (Tcl_Var) varPtr, NULL, objv[1], NULL,
 	    objv[2], TCL_LEAVE_ERR_MSG) == NULL) {
-	if (TclIsVarUndefined(varPtr)) {
-	    CleanupVar(varPtr, arrayPtr);
-	}
-	return TCL_ERROR;
+	result = TCL_ERROR;
+    } else if (TclIsVarScalar(varPtr) && !TclIsVarUndefined(varPtr)) {
+	TclSetVarConstant(varPtr);
     }
-    TclSetVarConstant(varPtr);
-    return TCL_OK;
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)--;
+	CleanupVar(varPtr, arrayPtr);
+    }
+    return result;
 }
 
 /*

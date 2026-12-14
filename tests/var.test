@@ -2347,6 +2347,47 @@ test var-32.5 {array unset with a pattern: element trace unsets the array in a p
 	info exists a
     }}
 } -result 0
+test var-32.6 {array set: write trace unsets the array} -body {
+    unset -nocomplain a
+    array set a {}
+    trace add variable a write {unset -nocomplain a;#}
+    array set a [list x 1 y 2 z 3]
+    lsort [array names a]
+} -cleanup {
+    unset -nocomplain a
+} -result {y z}
+test var-32.7 {array set: write trace unsets the array, dict value} -body {
+    unset -nocomplain a
+    array set a {}
+    trace add variable a write {unset -nocomplain a;#}
+    array set a [dict create x 1 y 2 z 3]
+    lsort [array names a]
+} -cleanup {
+    unset -nocomplain a
+} -result {y z}
+test var-32.8 {const: write trace unsets the variable (compiled)} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c;#}
+    const c 1
+    list [info exists c] [info constant c]
+} -cleanup {
+    unset -nocomplain c
+} -result {0 0}
+test var-32.9 {const: write trace unsets the variable} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c;#}
+    [string cat const] c 1
+    list [info exists c] [info constant c]
+} -cleanup {
+    unset -nocomplain c
+} -result {0 0}
+test var-32.10 {const: write trace unsets the variable and fails} -body {
+    unset -nocomplain c
+    trace add variable c write {unset c; error bad;#}
+    list [catch {[string cat const] c 1} msg] $msg [info exists c]
+} -cleanup {
+    unset -nocomplain c msg
+} -result {1 {can't set "c": bad} 0}
 
 
 catch {namespace delete ns}
