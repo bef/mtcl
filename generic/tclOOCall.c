@@ -325,6 +325,20 @@ TclOOInvokeContext(
 	    contextPtr->callPtr->chain[contextPtr->index].isFilter;
 
     /*
+     * Once the object is gone (e.g., after [my destroy] and [next]), only
+     * procedure-like methods may run: they skip to the next implementation.
+     * The others would use the object's namespace and lists.
+     */
+
+    if (TclOOObjectDestroyed(contextPtr->oPtr)
+	    && TclOOGetProcFromMethod(mPtr) == NULL) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"cannot call a method of a deleted object", TCL_AUTO_LENGTH));
+	OO_ERROR(interp, OBJECT_DELETED);
+	return TCL_ERROR;
+    }
+
+    /*
      * If this is the first step along the chain, we preserve the method
      * entries in the chain so that they do not get deleted out from under our
      * feet.

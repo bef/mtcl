@@ -1983,6 +1983,8 @@ ExecGetObjectFromObj(
 	(TclOOGetHooks((interp), 0)->objectName((interp), (oPtr)))
 #define TclOOContextTypeName(contextPtr) \
 	(TclOOGetHooks(interp, 0)->contextTypeName(contextPtr))
+#define TclOOGetProcFromMethod(mPtr) \
+	(TclOOGetHooks(interp, 0)->getProcFromMethod(mPtr))
 #endif /* TCL_MOD_OO */
 
 /*
@@ -4970,6 +4972,17 @@ TEBCresume(
 
 	    // Call the selected next method non-recursively
 	    const Method *mPtr = contextPtr->callPtr->chain[newDepth].mPtr;
+
+	    // Once the object is gone, only procedure-like methods may run,
+	    // as in TclOOInvokeContext
+	    if (oPtr->namespacePtr == NULL
+		    && TclOOGetProcFromMethod((Method *) mPtr) == NULL) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"cannot call a method of a deleted object",
+			TCL_AUTO_LENGTH));
+		OO_ERROR(interp, OBJECT_DELETED);
+		return TCL_ERROR;
+	    }
 #ifndef TCL_NO_DEPRECATED
 	    if (mPtr->typePtr->version == TCL_OO_METHOD_VERSION_1) {
 		if (objc > INT_MAX) {

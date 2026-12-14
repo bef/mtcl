@@ -6379,6 +6379,51 @@ test oo-47.6 {no new mixin of a class that is being deleted} -setup {
     unset -nocomplain result msg
 } -result {{1 {class "::Cls47" is being deleted}} {} 1}
 
+test oo-48.5 {next into a built-in method after the object is gone} -setup {
+    oo::class create Next48 {
+	method varname v {
+	    my destroy
+	    next $v
+	}
+    }
+} -body {
+    list [catch {[Next48 new] varname x} msg] $msg
+} -cleanup {
+    Next48 destroy
+    unset -nocomplain msg
+} -result {1 {cannot call a method of a deleted object}}
+test oo-48.6 {the same, not compiled} -setup {
+    oo::class create Next48 {
+	method varname v {
+	    my destroy
+	    set next next
+	    $next $v
+	}
+    }
+} -body {
+    list [catch {[Next48 new] varname x} msg] $msg
+} -cleanup {
+    Next48 destroy
+    unset -nocomplain msg
+} -result {1 {cannot call a method of a deleted object}}
+test oo-48.7 {next into a procedure method after the object is gone} -setup {
+    oo::class create Base48 {
+	method m {} {return base}
+    }
+    oo::class create Next48 {
+	superclass Base48
+	method m {} {
+	    my destroy
+	    next
+	}
+    }
+} -body {
+    list [catch {[Next48 new] m} msg] $msg
+} -cleanup {
+    Base48 destroy
+    unset -nocomplain msg
+} -result {1 {no next method implementation}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return
