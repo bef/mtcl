@@ -1338,6 +1338,9 @@ test zlib-20.2 {zlib gunzip -headerVar: file name that fills its buffer} -constr
 } -cleanup {
     unset -nocomplain d h n
 } -result {abc 1 {}}
+test zlib-20.3 {zlib gzip -header: bad type} -constraints zlib -body {
+    zlib gzip abc -header {type foo}
+} -returnCodes error -result {bad type "foo": must be binary or text}
 rename zlib20member {}
 
 ::tcltest::cleanupTests

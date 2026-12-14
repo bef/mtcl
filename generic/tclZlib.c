@@ -478,7 +478,7 @@ GenerateHeader(
     const char *valueStr;
     Tcl_Encoding latin1enc = Latin1();
     static const char *const types[] = {
-	"binary", "text"
+	"binary", "text", NULL
     };
 
     if (TclDictGet(interp, dictObj, "comment", &value) != TCL_OK) {
