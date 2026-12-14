@@ -960,6 +960,101 @@ test event-14.8 {Tcl_WaitForFile procedure, waiting indefinitely, big fd} -setup
     foreach chan $chanList {close $chan}
 } -result {{} readable}
 
+# vwait must remove what it registered, whatever names resolve to by the time
+# it returns. More than 32 names put its records on the heap, where ASan sees
+# a callback that outlives them.
+proc event15names {} {
+    lmap i [lrepeat 40 {}] {return -level 0 ::event15w[incr ::event15n]}
+}
+test event-15.1 {vwait: variable link re-pointed while waiting} -setup {
+    unset -nocomplain ::event15real ::event15other ::event15z
+} -body {
+    upvar #0 ::event15real b
+    after 0 {upvar #0 ::event15other b; set ::event15z 1}
+    vwait b ::event15z {*}[event15names]
+    set ::event15real 1
+    set ::event15other 2
+    return ok
+} -cleanup {
+    unset -nocomplain b ::event15real ::event15other ::event15z
+} -result ok
+test event-15.2 {vwait: channel transferred while waiting} -setup {
+    lassign [chan pipe] r w
+    set child [interp create]
+} -body {
+    after 0 [list interp transfer {} $r $child]
+    after 0 {set ::event15z 1}
+    vwait -readable $r ::event15z {*}[event15names]
+    puts $w x
+    flush $w
+    after 100 {set ::event15y 1}
+    vwait ::event15y
+    return ok
+} -cleanup {
+    interp delete $child
+    close $w
+    unset -nocomplain ::event15z ::event15y
+} -result ok
+test event-15.3 {vwait: transform pushed onto the channel while waiting} -setup {
+    lassign [chan pipe] r w
+    proc event15tr {cmd handle args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize read}}
+	    read {return [lindex $args 0]}
+	}
+    }
+} -body {
+    after 0 [list chan push $r event15tr]
+    after 0 {set ::event15z 1}
+    vwait -readable $r ::event15z {*}[event15names]
+    chan pop $r
+    puts $w x
+    flush $w
+    after 100 {set ::event15y 1}
+    vwait ::event15y
+    return ok
+} -cleanup {
+    close $r
+    close $w
+    rename event15tr {}
+    unset -nocomplain ::event15z ::event15y
+} -result ok
+test event-15.4 {vwait: channel closed while waiting} -setup {
+    lassign [chan pipe] r w
+} -body {
+    after 0 [list close $r]
+    after 0 {set ::event15z 1}
+    vwait -readable $r ::event15z {*}[event15names]
+} -cleanup {
+    close $w
+    unset -nocomplain ::event15z
+} -result {}
+test event-15.5 {vwait: variable unset and set again while waiting} -setup {
+    set ::event15v 1
+} -body {
+    after 0 {unset ::event15v; set ::event15v 2}
+    vwait -extended ::event15v {*}[event15names]
+    set ::event15v 3
+} -cleanup {
+    unset -nocomplain ::event15v
+} -result 3
+test event-15.6 {vwait: re-pointed link in a safe interpreter} -setup {
+    set child [interp create -safe]
+} -body {
+    interp eval $child {
+	set names [lmap i [lrepeat 40 {}] {return -level 0 ::w[incr n]}]
+	upvar #0 real b
+	after 0 {upvar #0 other b; set ::z 1}
+	vwait b z {*}$names
+	set real 1
+	return ok
+    }
+} -cleanup {
+    interp delete $child
+} -result ok
+rename event15names {}
+unset -nocomplain ::event15n
+
 # cleanup
 foreach i [after info] {
     after cancel $i
