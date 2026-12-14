@@ -209,6 +209,11 @@ ReadProperty(
 	GetImplNamesForProperty(propName)->readerName
     };
 
+    /*
+     * The getter may change the properties, which releases the name.
+     */
+
+    Tcl_IncrRefCount(propName);
     Tcl_IncrRefCount(args[0]);
     Tcl_IncrRefCount(args[1]);
     int code = TclOOPrivateObjectCmd(oPtr, interp, 2, args);
@@ -220,15 +225,19 @@ ReadProperty(
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"property getter for %s did a break",
 		TclGetString(propName)));
-	return TCL_ERROR;
+	code = TCL_ERROR;
+	break;
     case TCL_CONTINUE:
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"property getter for %s did a continue",
 		TclGetString(propName)));
-	return TCL_ERROR;
+	code = TCL_ERROR;
+	break;
     default:
-	return code;
+	break;
     }
+    Tcl_DecrRefCount(propName);
+    return code;
 }
 
 // Helper: call the property write method implementation
@@ -245,6 +254,11 @@ WriteProperty(
 	valueObj
     };
 
+    /*
+     * The setter may change the properties, which releases the name.
+     */
+
+    Tcl_IncrRefCount(propName);
     Tcl_IncrRefCount(args[0]);
     Tcl_IncrRefCount(args[1]);
     Tcl_IncrRefCount(args[2]);
@@ -258,15 +272,19 @@ WriteProperty(
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"property setter for %s did a break",
 		TclGetString(propName)));
-	return TCL_ERROR;
+	code = TCL_ERROR;
+	break;
     case TCL_CONTINUE:
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"property setter for %s did a continue",
 		TclGetString(propName)));
-	return TCL_ERROR;
+	code = TCL_ERROR;
+	break;
     default:
-	return code;
+	break;
     }
+    Tcl_DecrRefCount(propName);
+    return code;
 }
 
 /* Look up a property full name. */
@@ -341,6 +359,14 @@ GetPropertyName(
     if (result != TCL_OK) {
 	return NULL;
     }
+    if (cachePtr) {
+	/*
+	 * The index is into the cached table, which may be longer than the
+	 * current list after a setter changed the properties.
+	 */
+
+	TclListObjGetElements(NULL, (*cachePtr)->listPtr, &objc, &objv);
+    }
     return objv[index];
 }
 
@@ -391,7 +417,13 @@ TclOO_Configurable_Configure(
 	 * Read all properties.
 	 */
 
-	Tcl_Obj *listPtr = GetAllObjectProperties(oPtr, false);
+	/*
+	 * A getter can reach the cached list itself (e.g., through [info
+	 * object properties]) and change its representation: walk a copy.
+	 */
+
+	Tcl_Obj *listPtr = TclListObjCopy(NULL,
+		GetAllObjectProperties(oPtr, false));
 	Tcl_Obj *resultPtr = Tcl_NewObj(), **namev;
 
 	Tcl_IncrRefCount(listPtr);
