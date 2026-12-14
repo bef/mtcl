@@ -1074,6 +1074,18 @@ GetClassInOuterContext(
 		TclGetString(className), (char *)NULL);
 	return NULL;
     }
+
+    /*
+     * A class being deleted has already deleted its subclasses and
+     * instances; nothing may be linked to it any more.
+     */
+
+    if (oPtr->flags & OBJECT_DESTRUCTING) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"class \"%s\" is being deleted", TclGetString(className)));
+	OO_ERROR(interp, CLASS_DELETED);
+	return NULL;
+    }
     return oPtr->classPtr;
 }
 

@@ -6322,6 +6322,62 @@ test oo-47.3 {info vars in a method whose class is gone} -body {
     }
     [Meth47 new] m
 } -result {}
+test oo-47.4 {no new instance of a class that is being deleted} -setup {
+    set result {}
+    oo::class create Meta47 {
+	superclass oo::class
+	destructor {
+	    lappend ::result [catch {my create ::inst47} msg] $msg
+	}
+    }
+} -body {
+    Meta47 create Cls47 {destructor {}}
+    rename Cls47 {}
+    list $result [info commands ::inst47]
+} -cleanup {
+    Meta47 destroy
+    unset -nocomplain result msg
+} -result {{1 {cannot create an instance of a class that is being deleted}} {}}
+test oo-47.5 {no new subclass of a class that is being deleted} -setup {
+    set result {}
+    oo::class create Sub47
+} -body {
+    oo::class create Base47 {destructor {}}
+    oo::class create Mid47 {
+	superclass Base47
+	destructor {
+	    lappend ::result [catch {oo::define Sub47 superclass Base47} msg] \
+		$msg
+	}
+    }
+    Mid47 create inst
+    Base47 destroy
+    Sub47 create obj
+    obj destroy
+    list $result [info class superclasses Sub47]
+} -cleanup {
+    Sub47 destroy
+    unset -nocomplain result msg
+} -result {{1 {class "Base47" is being deleted}} ::oo::object}
+test oo-47.6 {no new mixin of a class that is being deleted} -setup {
+    set result {}
+    oo::object create obj47
+} -body {
+    oo::class create Meta47 {
+	superclass oo::class
+	destructor {
+	    lappend ::result [catch {oo::objdefine obj47 mixin [self]} msg] \
+		$msg
+	}
+    }
+    Meta47 create Cls47 {method x {} {}}
+    rename Cls47 {}
+    list $result [info object mixins obj47] [catch {obj47 x}]
+} -cleanup {
+    obj47 destroy
+    Meta47 destroy
+    unset -nocomplain result msg
+} -result {{1 {class "::Cls47" is being deleted}} {} 1}
 
 rename bgerrorIntercept {}
 cleanupTests

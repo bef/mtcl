@@ -2168,6 +2168,19 @@ TclNewObjectInstanceCommon(
     Namespace *nsPtr = NULL, *dummy;
     Namespace *inNsPtr = (Namespace *) TclGetCurrentNamespace(interp);
 
+    /*
+     * A class being deleted has already deleted its instances; a new one
+     * would outlive the class.
+     */
+
+    if (Destructing(classPtr->thisPtr)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"cannot create an instance of a class that is being deleted",
+		TCL_AUTO_LENGTH));
+	OO_ERROR(interp, CLASS_DELETED);
+	return NULL;
+    }
+
     if (nameStr) {
 	TclGetNamespaceForQualName(interp, nameStr, inNsPtr,
 		TCL_CREATE_NS_IF_UNKNOWN, &nsPtr, &dummy, &dummy, &simpleName);
