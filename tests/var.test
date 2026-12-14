@@ -2288,6 +2288,44 @@ test var-32.1 {DeleteArray: unset trace frees the element visited next} -body {
 } -cleanup {
     unset -nocomplain a L z y order res
 } -result 0
+test var-32.2 {array search: a dropped link frees an element} -body {
+    set res {}
+    foreach y {y0 y1 y2 y3 y4 y5 y6 y7 y8 y9} {
+	unset -nocomplain a L z
+	set a(x) 1
+	upvar 0 a($y) L
+	set s [array startsearch a]
+	upvar 0 z L
+	lappend res [array anymore a $s] [array nextelement a $s] \
+	    [array nextelement a $s] [array anymore a $s]
+	array donesearch a $s
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z y s res
+} -result {{} 0 1 x}
+test var-32.3 {array for: a dropped link frees an element} -body {
+    set res {}
+    for {set i 0} {$i < 40} {incr i} {
+	foreach order {0 1} {
+	    unset -nocomplain a L z
+	    if {$order} {
+		upvar 0 a(y$i) L
+		set a(x) 1
+	    } else {
+		set a(x) 1
+		upvar 0 a(y$i) L
+	    }
+	    array for {k v} a {
+		upvar 0 z L
+		lappend res $k
+	    }
+	}
+    }
+    lsort -unique $res
+} -cleanup {
+    unset -nocomplain a L z i order k v res
+} -result x
 
 
 catch {namespace delete ns}

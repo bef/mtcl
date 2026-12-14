@@ -444,9 +444,17 @@ CleanupVar(
 
 	    Tcl_DecrRefCount(VarHashGetKey(varPtr));
 	    Tcl_Free(varPtr);
-	} else {
+	} else if (!TclIsVarArrayElement(varPtr)
+		|| (TclVarParentArray(varPtr) == NULL)
+		|| !(TclVarParentArray(varPtr)->flags & VAR_SEARCH_ACTIVE)) {
 	    VarHashDeleteEntry(varPtr);
 	}
+
+	/*
+	 * Otherwise an array search may point to the element: leave it in
+	 * the table, undefined, where searches skip it. It goes with the
+	 * array, or when it is used again after the searches are done.
+	 */
     }
     if (arrayPtr != NULL && TclIsVarUndefined(arrayPtr) &&
 	    TclIsVarInHash(arrayPtr) && !TclIsVarTraced(arrayPtr) &&
