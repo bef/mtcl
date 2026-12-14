@@ -68,10 +68,19 @@ typedef struct {
 } ResolvedNsName;
 
 /*
+ * Stack that the deletion of a namespace leaves for the scripts of the
+ * traces it runs, before it deletes the descendants one at a time (see
+ * DeleteDescendantsIteratively).
+ */
+
+#define NAMESPACE_STACK_MARGIN	((size_t) 256 * 1024)
+
+/*
  * Declarations for functions local to this file:
  */
 
 static void		DeleteImportedCmd(void *clientData);
+static void		DeleteDescendantsIteratively(Namespace *nsPtr);
 static bool		ForgetMatches(Command *cmdPtr, const char *pattern,
 			    const char *simplePattern, Namespace *sourceNsPtr);
 static int		DoImport(Tcl_Interp *interp,
@@ -1216,6 +1225,10 @@ TclDeleteNamespaceChildren(
      * Important: leave the hash table itself still live.
      */
 
+    if (TclCStackLow(NAMESPACE_STACK_MARGIN)) {
+	DeleteDescendantsIteratively(nsPtr);
+    }
+
     unchecked = (NumChildEntries(nsPtr) > 0);
     while (NumChildEntries(nsPtr) > 0 && unchecked) {
 	size_t length = NumChildEntries(nsPtr);
@@ -1239,6 +1252,66 @@ TclDeleteNamespaceChildren(
 	    TclNsDecrRefCount(children[i]);
 	}
 	TclStackFree(interp, children);
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DeleteDescendantsIteratively --
+ *
+ *	Deleting a namespace deletes its children, each of which deletes its
+ *	own children: the C stack grows with the depth of the tree, which a
+ *	single [namespace eval a::a::a::...] makes arbitrarily deep. When
+ *	little stack is left, TclDeleteNamespaceChildren first deletes the
+ *	descendants in a loop, each one after its own descendants, so that no
+ *	deletion recurses further.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+DeleteDescendantsIteratively(
+    Namespace *nsPtr)		/* Namespace whose descendants to delete. */
+{
+    Namespace *curPtr = nsPtr;
+
+    while (1) {
+	Tcl_HashSearch search;
+	Tcl_HashEntry *entryPtr;
+	Namespace *childPtr = NULL, *parentPtr;
+
+	for (entryPtr = FirstChildEntry(curPtr, &search); entryPtr != NULL;
+		entryPtr = Tcl_NextHashEntry(&search)) {
+	    Namespace *candPtr = (Namespace *) Tcl_GetHashValue(entryPtr);
+
+	    if (!(candPtr->flags & NS_DYING)) {
+		childPtr = candPtr;
+		break;
+	    }
+	}
+	if (childPtr != NULL) {
+	    curPtr = childPtr;
+	    continue;
+	}
+	if (curPtr == nsPtr) {
+	    return;
+	}
+
+	/*
+	 * curPtr has no children left that aren't being deleted: delete it
+	 * and go on with its parent. The deletion runs scripts, which may
+	 * delete the parent too: then start again from the top.
+	 */
+
+	parentPtr = curPtr->parentPtr;
+	parentPtr->refCount++;
+	curPtr->refCount++;
+	Tcl_DeleteNamespace((Tcl_Namespace *) curPtr);
+	TclNsDecrRefCount(curPtr);
+	curPtr = ((parentPtr == nsPtr) || !(parentPtr->flags & NS_DYING))
+		? parentPtr : nsPtr;
+	TclNsDecrRefCount(parentPtr);
     }
 }
 

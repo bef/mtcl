@@ -17,6 +17,7 @@ if {"::tcltest" ni [namespace children]} {
     namespace import -force ::tcltest::*
 }
 testConstraint memory [llength [info commands memory]]
+testConstraint exec [llength [info commands exec]]
 
 ::tcltest::loadTestedCommands
 catch [list package require -exact tcl::test [info patchlevel]]
@@ -3828,6 +3829,21 @@ test namespace-58.12 {ensemble unknown handler returns a list that can't be conv
     interp delete $i
     unset i
 } -returnCodes error -match glob -result *
+
+test namespace-58.13 {deleting deeply nested namespaces with little C stack} -constraints {
+    unix exec
+} -setup {
+    set script [makeFile {
+	namespace eval ::test_ns_58a::[string repeat x:: 3000] {}
+	namespace delete ::test_ns_58a
+	puts [namespace exists ::test_ns_58a]
+    } namespace-58.13.tcl]
+} -body {
+    exec sh -c {ulimit -s 512 && exec "$0" "$1"} [interpreter] $script
+} -cleanup {
+    removeFile namespace-58.13.tcl
+    unset script
+} -result 0
 
 
 # cleanup
