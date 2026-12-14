@@ -1380,6 +1380,15 @@ test encoding-33.3 {encoding name with a path, safe interpreter} -setup {
     removeDirectory encoding-33
     unset -nocomplain d i
 } -returnCodes error -match glob -result {unknown encoding "*enc33"}
+test encoding-33.4 {strict CESU-8 ending in a high surrogate} -body {
+    encoding convertfrom -profile strict cesu-8 [binary format H* 41eda080]
+} -returnCodes error -result {unexpected byte sequence starting at index 1: '\xED'}
+test encoding-33.5 {strict CESU-8 ending in a high surrogate, -failindex} -body {
+    list [encoding convertfrom -profile strict -failindex i cesu-8 \
+	    [binary format H* 41eda080]] $i
+} -cleanup {
+    unset -nocomplain i
+} -result {A 1}
 
 # cleanup
 namespace delete ::tcl::test::encoding

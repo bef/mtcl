@@ -1241,7 +1241,7 @@ Tcl_ExternalToUtfDStringEx(
     const Encoding *encodingPtr;
     int result;
     Tcl_Size dstLen, soFar;
-    const char *srcStart = src;
+    const char *srcStart = src, *srcEnd;
 
     /* DO FIRST - Must always be initialized before returning */
     Tcl_DStringInit(dstPtr);
@@ -1261,6 +1261,7 @@ Tcl_ExternalToUtfDStringEx(
 	srcLen = encodingPtr->lengthProc(src);
     }
 
+    srcEnd = src + srcLen;
     flags &= ~TCL_ENCODING_END;
     flags |= TCL_ENCODING_START;
     if (encodingPtr->toUtfProc == UtfToUtfProc) {
@@ -1312,10 +1313,21 @@ Tcl_ExternalToUtfDStringEx(
 		    char buf[TCL_INTEGER_SPACE];
 		    snprintf(buf, sizeof(buf), "%" TCL_SIZE_MODIFIER "d",
 			    nBytesProcessed);
-		    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-			    "unexpected byte sequence starting at index %"
-			    TCL_SIZE_MODIFIER "d: '\\x%02X'",
-			    nBytesProcessed, UCHAR(srcStart[nBytesProcessed])));
+		    if (src < srcEnd) {
+			Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+				"unexpected byte sequence starting at index %"
+				TCL_SIZE_MODIFIER "d: '\\x%02X'",
+				nBytesProcessed, UCHAR(*src)));
+		    } else {
+			/*
+			 * The decoder reports the end of the input, which
+			 * holds no byte to show.
+			 */
+
+			Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+				"unexpected end of input at index %"
+				TCL_SIZE_MODIFIER "d", nBytesProcessed));
+		    }
 		    Tcl_SetErrorCode(
 			    interp, "TCL", "ENCODING", "ILLEGALSEQUENCE", buf,
 			    (char *)NULL);
@@ -3275,6 +3287,8 @@ UtfToCesu8Proc(
 {
     const char *srcStart, *srcEnd, *srcClose;
     const char *dstStart, *dstEnd;
+    const char *highSrc = NULL;	/* Start of the high surrogate in *statePtr,
+				 * if it is in this chunk. */
     int result, numChars, charLimit = INT_MAX;
     int ch;
     int profile;
@@ -3516,6 +3530,7 @@ UtfToCesu8Proc(
 		    } else {
 			/* High surrogate saved in *statePtr. Do not output
 			 * anything just yet. */
+			highSrc = saveSrc;
 			--numChars; /* Cancel the increment at end of loop */
 			continue;
 		    }
@@ -3566,6 +3581,15 @@ UtfToCesu8Proc(
 	    if (PROFILE_STRICT(profile)) {
 		result = (flags & ENCODING_INPUT)
 			? TCL_CONVERT_SYNTAX : TCL_CONVERT_UNKNOWN;
+		if (highSrc != NULL) {
+		    /*
+		     * Report the error at the surrogate, as for one that is
+		     * followed by something else, not past the input.
+		     */
+
+		    src = highSrc;
+		    *statePtr = 0;
+		}
 	    } else {
 		if (PROFILE_REPLACE(profile)) {
 		    ch = UNICODE_REPLACE_CHAR;
