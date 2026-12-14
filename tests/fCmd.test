@@ -2958,6 +2958,26 @@ test fCmd-32.17.1 {Tcl_FSTildeExpand ~USER does not mirror HOME} -setup {
     string tolower [testfstildeexpand ~$::tcl_platform(user)]
 } -match glob -result [gethomedirglob $::tcl_platform(user)]
 
+test fCmd-33.1 {file delete -force: a failed delete restores the directory's permissions} -constraints {
+    unix notRoot
+} -setup {
+    set d [makeDirectory fCmd-33.1]
+    file mkdir [file join $d top sub]
+    close [open [file join $d top sub f] w]
+    file attributes [file join $d top sub f] -permissions 0600
+    file attributes [file join $d top sub] -permissions 0555
+    file attributes [file join $d top] -permissions 0550
+} -body {
+    list [catch {file delete -force [file join $d top]}] \
+	[file attributes [file join $d top sub f] -permissions] \
+	[file attributes [file join $d top] -permissions]
+} -cleanup {
+    file attributes [file join $d top] -permissions 0755
+    file attributes [file join $d top sub] -permissions 0755
+    removeDirectory fCmd-33.1
+    unset -nocomplain d
+} -result {1 0o600 0o40550}
+
 
 # cleanup
 cleanup
