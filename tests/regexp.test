@@ -1334,6 +1334,38 @@ test regexp-34.2 {regexp: subject is the pattern, compiled} -body {
 	regexp -- $x $x
     }}
 } -result 1
+test regexp-34.3 {regsub -command: the callback frees the expression} -setup {
+    set p [string cat (a) "+"]
+    proc regexp-34.3-cb {args} {
+	llength $::p
+	regexp-34-fill
+	return <[join $args ,]>
+    }
+} -body {
+    regsub -all -command $p xaxaay regexp-34.3-cb
+} -cleanup {
+    rename regexp-34.3-cb {}
+    unset -nocomplain p
+} -result x<a,a>x<aa,a>y
+test regexp-34.4 {regsub -command: the subject is the command prefix} -body {
+    set s [string cat list " " abc]
+    regsub -command {(b)} $s $s
+} -cleanup {
+    unset -nocomplain s
+} -result {list aabc b bc}
+test regexp-34.5 {regsub -command: the callback converts the command prefix} -setup {
+    set cmd [string range "xp" 1 end]
+    proc p {args} {
+	global cmd
+	regexp $cmd x
+	error boom
+    }
+} -body {
+    list [catch {regsub -command a abc $cmd} msg] $msg
+} -cleanup {
+    rename p {}
+    unset -nocomplain cmd msg
+} -result {1 boom}
 test regexp-34.6 {lsearch -regexp: the list is the pattern} -body {
     set x [string cat a "+"]
     lsearch -regexp b $x

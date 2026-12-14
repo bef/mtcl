@@ -592,6 +592,7 @@ Tcl_RegsubObjCmd(
     Tcl_RegExp regExpr;
     Tcl_RegExpInfo info;
     Tcl_Obj *resultPtr, *subPtr, *objPtr, *startIndex = NULL;
+    Tcl_Obj *cmdPtr = NULL, *holdPtr = NULL;
     Tcl_UniChar ch, *wsrc, *wfirstChar, *wstring, *wsubspec = 0, *wend;
 
     static const char *const options[] = {
@@ -770,12 +771,22 @@ Tcl_RegsubObjCmd(
     if (command) {
 	/*
 	 * In command-prefix mode, we require that the third non-option
-	 * argument be a list, so we enforce that here. Afterwards, we fetch
-	 * the RE compilation again in case objv[0] and objv[2] are the same
-	 * object. (If they aren't, that's cheap to do.)
+	 * argument be a list, so we enforce that here. The callback gets the
+	 * words of a private copy of that list: the callback may convert the
+	 * argument to another type, and so may the conversion of the subject
+	 * when the two are the same object, which would free the words of
+	 * its list representation. Afterwards, we fetch the RE compilation
+	 * again in case objv[0] and objv[2] are the same object. (If they
+	 * aren't, that's cheap to do.)
 	 */
 
-	if (TclListObjLength(interp, objv[2], &numParts) != TCL_OK) {
+	cmdPtr = TclListObjCopy(interp, objv[2]);
+	if (cmdPtr == NULL) {
+	    return TCL_ERROR;
+	}
+	Tcl_IncrRefCount(cmdPtr);
+	if (TclListObjLength(interp, cmdPtr, &numParts) != TCL_OK) {
+	    Tcl_DecrRefCount(cmdPtr);
 	    return TCL_ERROR;
 	}
 	if (numParts < 1) {
@@ -784,10 +795,22 @@ Tcl_RegsubObjCmd(
 		    -1));
 	    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "REGSUB",
 		    "CMDEMPTY", (char *)NULL);
+	    Tcl_DecrRefCount(cmdPtr);
 	    return TCL_ERROR;
 	}
 	regExpr = Tcl_GetRegExpFromObj(interp, objv[0], cflags);
+	if (regExpr == NULL) {
+	    Tcl_DecrRefCount(cmdPtr);
+	    return TCL_ERROR;
+	}
     }
+
+    /*
+     * The callback may free the expression (the pattern converted, the
+     * cache full).
+     */
+
+    holdPtr = TclRegExpHold(objv[0]);
 
     /*
      * Make sure to avoid problems where the objects are shared. This can
@@ -900,7 +923,7 @@ Tcl_RegsubObjCmd(
 	    Tcl_Obj **args = NULL, **parts;
 	    Tcl_Size numArgs;
 
-	    if (TclListObjGetElements(interp, subPtr, &numParts, &parts)
+	    if (TclListObjGetElements(interp, cmdPtr, &numParts, &parts)
 		    != TCL_OK) {
 		result = TCL_ERROR;
 		goto done;
@@ -924,12 +947,12 @@ Tcl_RegsubObjCmd(
 	    /*
 	     * At this point, we're locally holding the references to the
 	     * argument words we added for this time round the loop, and the
-	     * subPtr is holding the references to the words that the user
-	     * supplied directly. None are zero-refcount, which is important
-	     * because Tcl_EvalObjv is "hairy monster" in terms of refcount
-	     * handling, being able to optionally add references to any of its
-	     * argument words. We'll drop the local refs immediately
-	     * afterwards; subPtr is handled in the main exit stanza.
+	     * private copy cmdPtr is holding the references to the words that
+	     * the user supplied directly. None are zero-refcount, which is
+	     * important because Tcl_EvalObjv is "hairy monster" in terms of
+	     * refcount handling, being able to optionally add references to any
+	     * of its argument words. We'll drop the local refs immediately
+	     * afterwards; cmdPtr is handled in the main exit stanza.
 	     */
 
 	    result = Tcl_EvalObjv(interp, numArgs, args, 0);
@@ -1107,6 +1130,12 @@ Tcl_RegsubObjCmd(
     }
     if (resultPtr) {
 	Tcl_DecrRefCount(resultPtr);
+    }
+    if (cmdPtr) {
+	Tcl_DecrRefCount(cmdPtr);
+    }
+    if (holdPtr) {
+	Tcl_DecrRefCount(holdPtr);
     }
     return result;
 }
