@@ -6707,6 +6707,33 @@ test oo-53.2 {the same after the class became an object} -body {
     unset -nocomplain msg
 } -result {1 {the class that declared the filter has been deleted}}
 
+test oo-54.1 {oo::copy of a class: delegate's <cloned> destroys the original} -body {
+    oo::class create Cls54
+    set d "[info object namespace Cls54]:: oo ::delegate"
+    oo::objdefine $d method <cloned> {o} {
+	next $o
+	$o destroy
+    }
+    list [catch {oo::copy Cls54 Copy54} msg] $msg \
+	[info commands Cls54] [info commands Copy54]
+} -cleanup {
+    catch {Cls54 destroy}
+    catch {Copy54 destroy}
+    unset -nocomplain d msg
+} -result {1 {object deleted in post-copy callback} {} {}}
+test oo-54.2 {oo::copy of a class: delegate's copy turns into an object} -body {
+    oo::class create Cls54
+    set d "[info object namespace Cls54]:: oo ::delegate"
+    oo::objdefine $d method <cloned> {o} {
+	oo::objdefine [self] class oo::object
+	next $o
+    }
+    list [catch {oo::copy Cls54 Copy54} msg] $msg [info commands Copy54]
+} -cleanup {
+    Cls54 destroy
+    catch {Copy54 destroy}
+    unset -nocomplain d msg
+} -result {1 {class or delegate deleted or changed while copying the class} {}}
 rename bgerrorIntercept {}
 cleanupTests
 return

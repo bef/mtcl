@@ -615,13 +615,29 @@ UpdateClassDelegatesAfterClone(
 	    goto noOriginDelegate;
 	}
 
-	// Create the cloned target delegate.
+	// Create the cloned target delegate. That runs the <cloned> method
+	// of the copy, which may delete either class (and with the target
+	// class, the delegate name) or turn the copy into a plain object.
 
 	Tcl_Obj *targetName = TclOOGetClassDelegateName(targetPtr);
+	Tcl_IncrRefCount(targetName);
+	AddRef(originDelegate);
 	Object *targetDelegate = (Object *) Tcl_CopyObjectInstance(interp,
 		(Tcl_Object) originDelegate, Tcl_GetString(targetName), NULL);
-	Tcl_BounceRefCount(targetName);
+	Tcl_DecrRefCount(targetName);
 	if (targetDelegate == NULL) {
+	    TclOODecrRefCount(originDelegate);
+	    result = TCL_ERROR;
+	    goto noOriginDelegate;
+	}
+	if ((targetPtr->flags & OBJECT_DESTRUCTING) || !targetPtr->classPtr
+		|| (originDelegate->flags & OBJECT_DESTRUCTING)
+		|| !originDelegate->classPtr || !targetDelegate->classPtr) {
+	    TclOODecrRefCount(originDelegate);
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "class or delegate deleted or changed while copying the"
+		    " class", TCL_AUTO_LENGTH));
+	    OO_ERROR(interp, DELEGATE);
 	    result = TCL_ERROR;
 	    goto noOriginDelegate;
 	}
@@ -643,6 +659,7 @@ UpdateClassDelegatesAfterClone(
 		break;
 	    }
 	}
+	TclOODecrRefCount(originDelegate);
     }
   noOriginDelegate:
     TclOODecrRefCount(originPtr);
