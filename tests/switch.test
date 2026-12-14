@@ -866,6 +866,43 @@ test switch-19.7 {switch -integer: compiled, splitlist} -returnCodes error -body
     switch -integer -- gorp {0 {error body}}
 } -result {expected integer but got "gorp"}
 
+test switch-20.1 {switch -regexp: the subject is the list of patterns and bodies} -body {
+    # Matching converts the subject, which freed the list's elements.
+    set x [string cat "(q)" " {return ok} c d"]
+    switch -regexp $x $x
+} -cleanup {
+    unset -nocomplain x
+} -result ok
+test switch-20.2 {switch: the body converts the list of patterns and bodies} -body {
+    set b [list (a) {regexp {(x)} $::b; error e} c d]
+    list [catch {switch -regexp -- a $b} msg] $msg $::errorInfo
+} -cleanup {
+    unset -nocomplain b msg
+} -match glob -result {1 e {e
+    while executing
+"error e"
+    ("(a)" arm line 1)
+    *}}
+test switch-20.3 {switch -matchvar: a trace converts the list of patterns and bodies} -setup {
+    set b [list (a) {return [list ok $m]} (b) {return no}]
+    trace add variable m write {apply {args {regexp {(x)} $::b}}}
+} -body {
+    switch -regexp -matchvar m -- ab $b
+} -cleanup {
+    unset -nocomplain b m
+} -result {ok {a a}}
+test switch-20.4 {switch -regexp: the subject is a pattern} -body {
+    # Matching converts the pattern's object, which frees its compiled
+    # expression once the cache has dropped it.
+    set x [string cat a "+" (b?)]
+    regexp $x b
+    for {set i 0} {$i < 40} {incr i} {
+	regexp "b${i}c+" x
+    }
+    switch -regexp -matchvar m -- $x $x {set m}
+} -cleanup {
+    unset -nocomplain x i m
+} -result {a {}}
 test switch-20.5 {switch -integer: compiled with an odd list} -body {
     apply {{} {switch -integer -- 1 {1 a 2}}}
 } -returnCodes error -result {extra switch pattern with no body}

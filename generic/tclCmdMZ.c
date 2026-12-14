@@ -3570,6 +3570,10 @@ TclNRSwitchObjCmd(
     int pc = 0;
     Tcl_Size bidx = 0;		/* Index of body argument. */
     Tcl_Obj *blist = NULL;	/* List obj which is the body */
+    Tcl_Obj *copyPtr = NULL;	/* Private copy of blist, whose elements
+				 * we use */
+    Tcl_Obj *holdPtr = NULL;	/* Holds regExpr while it is used */
+    int result = TCL_ERROR;
     CmdFrame *ctxPtr;		/* Copy of the topmost cmdframe, to allow us
 				 * to mess with the line information */
 
@@ -3732,7 +3736,22 @@ TclNRSwitchObjCmd(
 		    "?-option ...? string {?pattern body ...? ?default body?}");
 	    return TCL_ERROR;
 	}
-	if (TclListObjGetElements(interp, objv[0], &listc, &listv) != TCL_OK) {
+
+	/*
+	 * Use the elements of a private copy: the subject, a body or a
+	 * trace on a match variable may convert the list argument to
+	 * another type, which would free the elements of its list
+	 * representation while we use them. The copy lives until
+	 * SwitchPostProc.
+	 */
+
+	copyPtr = TclListObjCopy(interp, objv[0]);
+	if (copyPtr == NULL) {
+	    return TCL_ERROR;
+	}
+	Tcl_IncrRefCount(copyPtr);
+	if (TclListObjGetElements(interp, copyPtr, &listc, &listv) != TCL_OK) {
+	    Tcl_DecrRefCount(copyPtr);
 	    return TCL_ERROR;
 	}
 	objc = listc;
@@ -3774,7 +3793,7 @@ TclNRSwitchObjCmd(
 	    }
 	}
 
-	return TCL_ERROR;
+	goto done;
     }
 
     /*
@@ -3788,12 +3807,12 @@ TclNRSwitchObjCmd(
 		TclGetString(objv[objc-2])));
 	Tcl_SetErrorCode(interp, "TCL", "OPERATION", "SWITCH", "BADARM",
 		"FALLTHROUGH", (char *)NULL);
-	return TCL_ERROR;
+	goto done;
     }
 
     if (mode == OPT_INTEGER) {
 	if (Tcl_GetWideIntFromObj(interp, valueObj, &intValue) != TCL_OK) {
-	    return TCL_ERROR;
+	    goto done;
 	}
     }
 
@@ -3819,7 +3838,7 @@ TclNRSwitchObjCmd(
 		TclNewObj(emptyObj);
 		if (Tcl_ObjSetVar2(interp, indexVarObj, NULL, emptyObj,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    goto done;
 		}
 	    }
 	    if (matchVarObj != NULL) {
@@ -3828,7 +3847,7 @@ TclNRSwitchObjCmd(
 		}
 		if (Tcl_ObjSetVar2(interp, matchVarObj, NULL, emptyObj,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    goto done;
 		}
 	    }
 	    goto matchFound;
@@ -3849,13 +3868,26 @@ TclNRSwitchObjCmd(
 	    regExpr = Tcl_GetRegExpFromObj(interp, objv[i],
 		    TCL_REG_ADVANCED | (noCase ? TCL_REG_NOCASE : 0));
 	    if (regExpr == NULL) {
-		return TCL_ERROR;
+		goto done;
 	    } else {
-		int matched = Tcl_RegExpExecObj(interp, regExpr, valueObj, 0,
+		int matched;
+
+		if (valueObj == objv[i]) {
+		    /*
+		     * Matching converts the pattern, which frees the
+		     * expression unless something holds it.
+		     */
+
+		    if (holdPtr != NULL) {
+			Tcl_DecrRefCount(holdPtr);
+		    }
+		    holdPtr = TclRegExpHold(objv[i]);
+		}
+		matched = Tcl_RegExpExecObj(interp, regExpr, valueObj, 0,
 			numMatchesSaved, 0);
 
 		if (matched < 0) {
-		    return TCL_ERROR;
+		    goto done;
 		} else if (matched) {
 		    goto matchFoundRegexp;
 		}
@@ -3863,7 +3895,7 @@ TclNRSwitchObjCmd(
 	    break;
 	case OPT_INTEGER:
 	    if (Tcl_GetWideIntFromObj(interp, objv[i], &armValue) != TCL_OK) {
-		return TCL_ERROR;
+		goto done;
 	    } else if (intValue == armValue) {
 		goto matchFound;
 	    }
@@ -3872,7 +3904,8 @@ TclNRSwitchObjCmd(
 	    TCL_UNREACHABLE();
 	}
     }
-    return TCL_OK;
+    result = TCL_OK;
+    goto done;
 
   matchFoundRegexp:
     /*
@@ -3947,7 +3980,7 @@ TclNRSwitchObjCmd(
 		if (matchesObj != NULL) {
 		    Tcl_DecrRefCount(matchesObj);
 		}
-		return TCL_ERROR;
+		goto done;
 	    }
 	}
 	if (matchVarObj != NULL) {
@@ -3959,7 +3992,7 @@ TclNRSwitchObjCmd(
 		 * not be leaked.
 		 */
 
-		return TCL_ERROR;
+		goto done;
 	    }
 	}
     }
@@ -3970,6 +4003,10 @@ TclNRSwitchObjCmd(
      */
 
   matchFound:
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+	holdPtr = NULL;
+    }
     ctxPtr = (CmdFrame *)TclStackAlloc(interp, sizeof(CmdFrame));
     *ctxPtr = *iPtr->cmdFramePtr;
 
@@ -4040,9 +4077,18 @@ TclNRSwitchObjCmd(
      * TIP #280: Make invoking context available to switch branch.
      */
 
-    TclNRAddCallback(interp, SwitchPostProc, INT2PTR(splitObjs), ctxPtr,
+    TclNRAddCallback(interp, SwitchPostProc, copyPtr, ctxPtr,
 	    INT2PTR(pc), pattern);
     return TclNREvalObjEx(interp, objv[j], 0, ctxPtr, splitObjs ? j : bidx+j);
+
+  done:
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+    }
+    if (copyPtr != NULL) {
+	Tcl_DecrRefCount(copyPtr);
+    }
+    return result;
 }
 
 static int
@@ -4053,7 +4099,8 @@ SwitchPostProc(
 {
     /* Unpack the preserved data */
 
-    int splitObjs = PTR2INT(data[0]) != 0;
+    Tcl_Obj *copyPtr = (Tcl_Obj *)data[0];
+    int splitObjs = (copyPtr != NULL);	/* The bodies came in one list */
     CmdFrame *ctxPtr = (CmdFrame *)data[1];
     Tcl_Size pc = PTR2INT(data[2]);
     const char *pattern = (const char *)data[3];
@@ -4088,6 +4135,13 @@ SwitchPostProc(
 		(overflow ? "..." : ""), Tcl_GetErrorLine(interp)));
     }
     TclStackFree(interp, ctxPtr);
+    if (copyPtr != NULL) {
+	/*
+	 * Only now: pattern points into an element of the copy.
+	 */
+
+	Tcl_DecrRefCount(copyPtr);
+    }
     return result;
 }
 
