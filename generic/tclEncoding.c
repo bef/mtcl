@@ -2355,6 +2355,22 @@ OpenEncodingFileChannel(
     const char *name)		/* The name of the encoding file on disk and
 				 * also the name for new encoding. */
 {
+    /*
+     * The name is a file name inside the encoding directories: one with a
+     * directory part or a volume (an absolute path, "../x", "C:x") would
+     * reach files elsewhere.
+     */
+
+    if (strpbrk(name, "/\\:") != NULL) {
+	if (interp != NULL) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "unknown encoding \"%s\"", name));
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "ENCODING", name,
+		    (char *)NULL);
+	}
+	return NULL;
+    }
+
     Tcl_Obj *fileNameObj = Tcl_NewStringObj(name, TCL_AUTO_LENGTH);
     Tcl_AppendToObj(fileNameObj, ".enc", TCL_AUTO_LENGTH);
     Tcl_Obj *searchPath = Tcl_DuplicateObj(Tcl_GetEncodingSearchPath());
