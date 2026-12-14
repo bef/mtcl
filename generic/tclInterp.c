@@ -5107,7 +5107,13 @@ InheritLimitsFromParent(
     }
     if (parentPtr->limit.active & TCL_LIMIT_TIME) {
 	childPtr->limit.active |= TCL_LIMIT_TIME;
-	childPtr->limit.time = parentPtr->limit.time;
+
+	/*
+	 * Also arms the timer that enforces the limit while the child waits
+	 * for events.
+	 */
+
+	Tcl_LimitSetTime2(childInterp, parentPtr->limit.time);
 	childPtr->limit.timeGranularity = parentPtr->limit.timeGranularity;
     }
 }
@@ -5282,6 +5288,23 @@ ChildCommandLimitCmd(
 	    default:
 		TCL_UNREACHABLE();
 	    }
+	}
+
+	/*
+	 * A limited interpreter may not give a child more commands than it
+	 * has left itself, or it could hand its work off to the child.
+	 */
+
+	if (limitObj != NULL
+		&& Tcl_LimitTypeEnabled(interp, TCL_LIMIT_COMMANDS)
+		&& (limitLen == 0 || limit - ((Interp *) childInterp)->cmdCount
+			> iPtr->limit.cmdCount - iPtr->cmdCount)) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "command limit may not exceed the limit of the current "
+		    "interpreter", -1));
+	    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "INTERP",
+		    "BADVALUE", (char *)NULL);
+	    return TCL_ERROR;
 	}
 	if (scriptObj != NULL) {
 	    SetScriptLimitCallback(interp, TCL_LIMIT_COMMANDS, childInterp,
@@ -5535,6 +5558,21 @@ ChildTimeLimitCmd(
 		}
 	    }
 
+	    /*
+	     * A limited interpreter may not give a child more time than it
+	     * has itself, or it could hand its work off to the child.
+	     */
+
+	    if (Tcl_LimitTypeEnabled(interp, TCL_LIMIT_TIME)
+		    && ((milliLen == 0 && secLen == 0)
+		    || limitMoment > Tcl_LimitGetTime2(interp))) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"time limit may not exceed the limit of the current "
+			"interpreter", -1));
+		Tcl_SetErrorCode(interp, "TCL", "OPERATION", "INTERP",
+			"BADVALUE", (char *)NULL);
+		return TCL_ERROR;
+	    }
 	    if (milliLen > 0 || secLen > 0) {
 		Tcl_LimitSetTime2(childInterp, limitMoment);
 		Tcl_LimitTypeSet(childInterp, TCL_LIMIT_TIME);

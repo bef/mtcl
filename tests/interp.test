@@ -4296,6 +4296,50 @@ test interp-41.16 {alias loop closed later through a namespace path} -constraint
 } -cleanup {
     unset -nocomplain ::interp41 f id
 } -result {1 {cannot define or rename alias "c": would create a loop}}
+test interp-41.17 {limited interpreter may not lift its child's command limit} -setup {
+    set i [interp create -safe]
+} -body {
+    interp limit $i commands -value [expr {[interp eval $i info cmdcount] + 100}]
+    $i eval {
+	interp create G
+	list [catch {interp limit G commands -value {}} m] $m \
+		[catch {interp limit G commands -value 1000000} m] $m \
+		[catch {interp limit G commands -value 10} m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {command limit may not exceed the limit of the current interpreter} 1 {command limit may not exceed the limit of the current interpreter} 0 {}}
+test interp-41.18 {limited interpreter may not lift its child's time limit} -setup {
+    set i [interp create -safe]
+} -body {
+    set t [expr {[clock seconds] + 100}]
+    interp limit $i time -seconds $t
+    $i eval [list set t $t]
+    $i eval {
+	interp create G
+	list [catch {interp limit G time -seconds {}} m] $m \
+		[catch {interp limit G time -seconds [expr {$t + 1}]} m] $m \
+		[catch {interp limit G time -seconds [expr {$t - 10}]} m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {time limit may not exceed the limit of the current interpreter} 1 {time limit may not exceed the limit of the current interpreter} 0 {}}
+test interp-41.19 {child inherits an armed time limit} -setup {
+    set i [interp create -safe]
+} -body {
+    # The child's [vwait] must end at the inherited limit, not when the
+    # [after] event fires.
+    interp limit $i time -seconds [expr {[clock seconds] + 1}]
+    set t [clock milliseconds]
+    catch {$i eval {
+	interp create G
+	interp eval G {after 4000 {set ::done 1}; vwait ::done}
+    }}
+    expr {[clock milliseconds] - $t < 3000}
+} -cleanup {
+    interp delete $i
+    unset -nocomplain t
+} -result 1
 test interp-41.20 {alias delete trace deletes the alias's target} -setup {
     set i [interp create -safe]
 } -body {
