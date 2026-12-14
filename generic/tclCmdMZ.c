@@ -2218,6 +2218,8 @@ StringMapCmd(
 	    for (; ustring1 < end; ustring1++) {
 		if (((*ustring1 == *ustring2) ||
 			(nocase&&Tcl_UniCharToLower(*ustring1)==u2lc)) &&
+			/* Restrict max compare length. */
+			((end-ustring1) >= length2) &&
 			(length2==1 || strCmpFn(ustring1, ustring2,
 				length2) == 0)) {
 		    if (p != ustring1) {

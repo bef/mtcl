@@ -2713,6 +2713,12 @@ test string-33.2.$noComp {string wordend: string is the index} -constraints $con
 } -cleanup {
     unset -nocomplain s
 } -result 4
+test string-33.3.$noComp {string map: one key longer than the rest of the source} -constraints $constraints -body {
+    set m [list [string cat b \0 Z] Q]
+    run {string map $m xxb}
+} -cleanup {
+    unset -nocomplain m
+} -result xxb
 
 };				# foreach noComp {0 1}
 
