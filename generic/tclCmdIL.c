@@ -4380,7 +4380,7 @@ Tcl_LsortObjCmd(
     Tcl_Size j, idx, groupOffset, length, indexc;
     Tcl_WideInt wide, groupSize;
     Tcl_Obj *resultPtr, *cmdPtr, **listObjPtrs, *listObj, *indexPtr;
-    Tcl_Size i, elmArrSize;
+    Tcl_Size i, elmArrSize, numKeys = 0;
     SortElement *elementArray = NULL, *elementPtr;
     SortInfo sortInfo;		/* Information about this sort that needs to
 				 * be passed to the comparison function. */
@@ -4763,7 +4763,14 @@ Tcl_LsortObjCmd(
 	    }
 	    elementArray[i].collationKey.doubleValue = a;
 	} else {
+	    /*
+	     * The key goes to the compare command, which may free the
+	     * sublist it came from, so it is held until the sort is done.
+	     */
+
+	    Tcl_IncrRefCount(indexPtr);
 	    elementArray[i].collationKey.objValuePtr = indexPtr;
+	    numKeys = i + 1;
 	}
 
 	/*
@@ -4860,6 +4867,9 @@ Tcl_LsortObjCmd(
 	TclStackFree(interp, sortInfo.indexv);
     }
     if (elementArray) {
+	for (i = 0; i < numKeys; i++) {
+	    Tcl_DecrRefCount(elementArray[i].collationKey.objValuePtr);
+	}
 	if (elmArrSize <= MAXCALLOC) {
 	    Tcl_Free(elementArray);
 	} else {
