@@ -1593,15 +1593,24 @@ MethodName(
  */
 static inline Object *
 Declarer(
+    Tcl_Interp *interp,
     Method *mPtr)
 {
     if (mPtr->declaringClassPtr != NULL) {
 	return mPtr->declaringClassPtr->thisPtr;
     } else if (mPtr->declaringObjectPtr != NULL) {
 	return mPtr->declaringObjectPtr;
-    } else {
-	TCL_UNREACHABLE();
     }
+
+    /*
+     * The declaring class or object was deleted while the method runs.
+     */
+
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+	    "the class or object that declared the method has been deleted",
+	    TCL_AUTO_LENGTH));
+    OO_ERROR(interp, DECLARER_DELETED);
+    return NULL;
 }
 
 /*
@@ -1745,8 +1754,12 @@ TclOOSelfObjCmd(
 	    CallContext *callerPtr = (CallContext *)
 		    framePtr->callerVarPtr->clientData;
 	    Method *mPtr = CurrentlyInvoked(callerPtr).mPtr;
+	    Object *declarerPtr = Declarer(interp, mPtr);
 
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = TclOOObjectName(interp, callerPtr->oPtr);
 	    result[2] = MethodName(fPtr, callerPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(3, result));
@@ -1756,8 +1769,12 @@ TclOOSelfObjCmd(
 	if (contextPtr->index < contextPtr->callPtr->numChain - 1) {
 	    Method *mPtr =
 		    contextPtr->callPtr->chain[contextPtr->index + 1].mPtr;
+	    Object *declarerPtr = Declarer(interp, mPtr);
 
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = MethodName(fPtr, contextPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(2, result));
 	}
@@ -1781,7 +1798,12 @@ TclOOSelfObjCmd(
 		Tcl_Panic("filtering call chain without terminal non-filter");
 	    }
 	    mPtr = contextPtr->callPtr->chain[i].mPtr;
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    Object *declarerPtr = Declarer(interp, mPtr);
+
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = MethodName(fPtr, contextPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(2, result));
 	    return TCL_OK;

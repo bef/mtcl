@@ -6770,12 +6770,77 @@ test oo-55.2 {oo::configurable: support class replaced by a configurable} -setup
     interp delete $i
     unset i
 } -result {1 {may not mix a class into itself}}
+test oo-55.3 {self caller after the caller's class is gone} -setup {
+    oo::class create Callee55 {
+	method x {} {
+	    Caller55 destroy
+	    list [catch {self caller} msg] $msg
+	}
+    }
+    oo::class create Caller55 {
+	method m {} {
+	    obj55 x
+	}
+    }
+    Callee55 create obj55
+} -body {
+    [Caller55 new] m
+} -cleanup {
+    Callee55 destroy
+    unset -nocomplain msg
+} -result {1 {the class or object that declared the method has been deleted}}
+test oo-55.4 {self next after the next method's class is gone} -setup {
+    oo::class create Base55 {
+	method m {} {}
+    }
+    oo::class create Sub55 {
+	superclass Base55
+	method m {} {
+	    oo::define Base55 deletemethod m
+	    Base55 destroy
+	    list [catch {self next} msg] $msg
+	}
+    }
+} -body {
+    [Sub55 new] m
+} -cleanup {
+    catch {Sub55 destroy}
+    unset -nocomplain msg
+} -result {1 {the class or object that declared the method has been deleted}}
 test oo-55.5 {info class and object methods with an unknown -scope} -body {
     list [catch {info class methods oo::object -scope x} msg] $msg \
 	[catch {info object methods oo::object -scope call} msg] $msg
 } -cleanup {
     unset -nocomplain msg
 } -result {1 {bad scope "x": must be private, public, or unexported} 1 {bad scope "call": must be private, public, or unexported}}
+test oo-55.6 {self class in a deleted method after its class is gone} -body {
+    oo::class create Del55 {
+	method m {} {
+	    oo::define Del55 deletemethod m
+	    Del55 destroy
+	    list [catch {self class} msg] $msg
+	}
+    }
+    [Del55 new] m
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 {method not defined by a class}}
+test oo-55.7 {self class in a replaced destructor after its class is gone} -setup {
+    set result {}
+} -body {
+    oo::class create Del55 {
+	destructor {
+	    oo::define Del55 destructor {}
+	    Del55 destroy
+	    lappend ::result [catch {self class} msg] $msg
+	}
+    }
+    [Del55 new] destroy
+    set result
+} -cleanup {
+    unset -nocomplain msg result
+} -result {1 {method not defined by a class}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

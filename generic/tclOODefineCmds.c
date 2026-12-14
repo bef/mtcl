@@ -296,6 +296,103 @@ RecomputeClassCacheFlag(
 /*
  * ----------------------------------------------------------------------
  *
+ * DetachClassMethod --
+ *
+ *	Called before a class drops its reference to one of its methods
+ *	(deleted, or a constructor or destructor replaced). A call of the
+ *	method may still be running and read the method's declaring class.
+ *	TclOOReleaseClassContents clears that field in the methods the class
+ *	still has; for such a detached method, the class keeps a reference in
+ *	its metadata until it is torn down, when the field is cleared too.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+typedef struct {
+    Class *clsPtr;		/* The class the methods were taken from. */
+    Tcl_Size num;		/* Number of methods in the list. */
+    Method **list;		/* The detached methods, each referenced. */
+} DetachedMethods;
+
+static void
+DeleteDetachedMethods(
+    void *clientData)
+{
+    DetachedMethods *dmPtr = (DetachedMethods *) clientData;
+    Tcl_Size i;
+
+    for (i = 0; i < dmPtr->num; i++) {
+	Method *mPtr = dmPtr->list[i];
+
+	if (mPtr->declaringClassPtr == dmPtr->clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	TclOODelMethodRef(mPtr);
+    }
+    Tcl_Free(dmPtr->list);
+    Tcl_Free(dmPtr);
+}
+
+static int
+CloneDetachedMethods(
+    TCL_UNUSED(Tcl_Interp *),
+    TCL_UNUSED(void *),
+    void **dstPtr)
+{
+    *dstPtr = NULL;		/* A copy of the class has none. */
+    return TCL_OK;
+}
+
+static const Tcl_ObjectMetadataType detachedMethodsType = {
+    TCL_OO_METADATA_VERSION_CURRENT,
+    "TclOO detached methods",
+    DeleteDetachedMethods,
+    CloneDetachedMethods
+};
+
+static void
+DetachClassMethod(
+    Class *clsPtr,
+    Method *mPtr)
+{
+    DetachedMethods *dmPtr;
+    Tcl_Size i, j;
+
+    if (mPtr == NULL || mPtr->refCount <= 1
+	    || mPtr->declaringClassPtr != clsPtr) {
+	return;
+    }
+    dmPtr = (DetachedMethods *) Tcl_ClassGetMetadata((Tcl_Class) clsPtr,
+	    &detachedMethodsType);
+    if (dmPtr == NULL) {
+	dmPtr = (DetachedMethods *) Tcl_Alloc(sizeof(DetachedMethods));
+	dmPtr->clsPtr = clsPtr;
+	dmPtr->num = 0;
+	dmPtr->list = NULL;
+	Tcl_ClassSetMetadata((Tcl_Class) clsPtr, &detachedMethodsType, dmPtr);
+    }
+
+    /*
+     * Let go of the methods whose calls have finished.
+     */
+
+    for (i = j = 0; i < dmPtr->num; i++) {
+	if (dmPtr->list[i]->refCount > 1) {
+	    dmPtr->list[j++] = dmPtr->list[i];
+	} else {
+	    TclOODelMethodRef(dmPtr->list[i]);
+	}
+    }
+    dmPtr->list = (Method **) Tcl_Realloc(dmPtr->list,
+	    sizeof(Method *) * (j + 1));
+    dmPtr->list[j++] = mPtr;
+    dmPtr->num = j;
+    mPtr->refCount++;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
  * HasMixin --
  *
  *	Whether an object mixes in a class. Such an object is in the class's
@@ -869,6 +966,8 @@ RenameDeleteMethod(
     } else {
 	if (!useClass) {
 	    RecomputeClassCacheFlag(oPtr);
+	} else {
+	    DetachClassMethod(oPtr->classPtr, mPtr);
 	}
 	TclOODelMethodRef(mPtr);
     }
@@ -2624,6 +2723,7 @@ Tcl_ClassSetConstructor(
     Class *clsPtr = (Class *) clazz;
 
     if (method != (Tcl_Method) clsPtr->constructorPtr) {
+	DetachClassMethod(clsPtr, clsPtr->constructorPtr);
 	TclOODelMethodRef(clsPtr->constructorPtr);
 	clsPtr->constructorPtr = (Method *) method;
 
@@ -2649,6 +2749,7 @@ Tcl_ClassSetDestructor(
     Class *clsPtr = (Class *) clazz;
 
     if (method != (Tcl_Method) clsPtr->destructorPtr) {
+	DetachClassMethod(clsPtr, clsPtr->destructorPtr);
 	TclOODelMethodRef(clsPtr->destructorPtr);
 	clsPtr->destructorPtr = (Method *) method;
 	if (clsPtr->destructorChainPtr) {
