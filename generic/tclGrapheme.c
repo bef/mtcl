@@ -416,8 +416,7 @@ GraphemeNextCmd(
     }
 
     Tcl_Size strIndex = 0;
-    Tcl_Size uniLen;
-    Tcl_UniChar *uniStartPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
+    Tcl_Size uniLen = Tcl_GetCharLength(objv[1]);
     Tcl_Obj *indexObj = Tcl_ObjGetVar2(interp, objv[2], NULL, 0);
 
     if (indexObj) {
@@ -428,6 +427,13 @@ GraphemeNextCmd(
 	    strIndex = 0;
 	}
     }
+
+    /*
+     * Only now: a read trace on the variable or the index conversion of
+     * the same value may have freed the string's Unicode representation.
+     */
+
+    Tcl_UniChar *uniStartPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
 
     Tcl_Size grWidth = 0;
     if (strIndex < uniLen) {
@@ -471,8 +477,7 @@ GraphemePrevCmd(
 	return TCL_ERROR;
     }
 
-    Tcl_Size uniLen;
-    const Tcl_UniChar *uniStartPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
+    Tcl_Size uniLen = Tcl_GetCharLength(objv[1]);
     Tcl_Size strIndex = uniLen;
 
     Tcl_Obj *indexObj = Tcl_ObjGetVar2(interp, objv[2], NULL, 0);
@@ -481,6 +486,13 @@ GraphemePrevCmd(
 	    return TCL_ERROR;
 	}
     }
+
+    /*
+     * Only now: a read trace on the variable or the index conversion of
+     * the same value may have freed the string's Unicode representation.
+     */
+
+    const Tcl_UniChar *uniStartPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
     if (strIndex < 0) {
 	strIndex = 0;
     } else if (strIndex > uniLen) {
@@ -597,6 +609,13 @@ GraphemeIndexCmd(
     if (grIndex < 0 || grIndex >= grLen) {
 	return TCL_OK;
     }
+
+    /*
+     * The index may be the same value: its conversion freed the Unicode
+     * representation uniPtr pointed into.
+     */
+
+    uniPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
     Tcl_Size grWidth;
     const Tcl_UniChar *grPtr = GraphemeIndex(uniPtr, uniLen, grIndex, &grWidth);
     assert(grPtr);	/* Since we already checked length above */
@@ -644,6 +663,9 @@ GraphemeOffsetCmd(
 	Tcl_SetObjResult(interp, Tcl_NewIntObj(-1));
     } else {
 	const Tcl_UniChar *grPtr;
+
+	/* The index conversion may have freed the Unicode representation. */
+	uniPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
 	grPtr = GraphemeIndex(uniPtr, uniLen, grIndex, NULL);
 	assert(grPtr); /* Since we already checked length above */
 	Tcl_SetObjResult(interp, Tcl_NewWideIntObj(grPtr - uniPtr));
@@ -697,6 +719,13 @@ GraphemeRangeCmd(
     if (grFirst >= grLen || grLast < grFirst) {
 	return TCL_OK;		/* Empty result */
     }
+
+    /*
+     * An index may be the same value: its conversion freed the Unicode
+     * representation uniPtr pointed into.
+     */
+
+    uniPtr = Tcl_GetUnicodeFromObj(objv[1], &uniLen);
 
     const Tcl_UniChar *rangeFirstPtr;
     const Tcl_UniChar *rangeLastPtr;
