@@ -6631,6 +6631,54 @@ test oo-51.5 {the same with oo::configurable} -setup {
     unset -nocomplain msg
 } -result {1 {object "::Cls51" is not a class} {}}
 
+test oo-52.1 {forward redefined by its target} -setup {
+    oo::class create Fwd52
+    proc fwd52a args {
+	oo::define Fwd52 forward f [format %s fwd52b]
+	info level 0
+    }
+    proc fwd52b args {}
+} -body {
+    oo::define Fwd52 forward f {*}[split "fwd52a y"]
+    Fwd52 create obj
+    obj f z
+} -cleanup {
+    Fwd52 destroy
+    rename fwd52a {}
+    rename fwd52b {}
+} -result {fwd52a y z}
+test oo-52.2 {property redefined by a write trace on its variable} -setup {
+    oo::configurable create Prop52 {
+	property {*}[split a]
+    }
+} -body {
+    Prop52 create obj
+    trace add variable [info object namespace obj]::a write {apply {args {
+	oo::define Prop52 property {*}[split a]
+	error x
+    }}}
+    list [catch {obj configure -a 1} msg] $msg
+} -cleanup {
+    Prop52 destroy
+    unset -nocomplain msg
+} -result {1 {can't set "a": x}}
+test oo-52.3 {property redefined by a read trace on its variable} -setup {
+    oo::configurable create Prop52 {
+	property {*}[split a]
+    }
+} -body {
+    Prop52 create obj
+    set [info object namespace obj]::a 1
+    trace add variable [info object namespace obj]::a read {apply {args {
+	oo::define Prop52 property {*}[split a]
+	error x
+    }}}
+    list [catch {obj configure -a} msg] $msg
+} -cleanup {
+    Prop52 destroy
+    unset -nocomplain msg
+} -result {1 {can't read "a": x}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

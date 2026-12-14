@@ -504,8 +504,14 @@ Configurable_Getter(
 	return TCL_ERROR;
     }
 
+    /*
+     * A read trace may redefine the property, which releases the name.
+     */
+
+    Tcl_IncrRefCount(propNamePtr);
     valuePtr = TclPtrGetVar(interp, varPtr, aryVar, propNamePtr, NULL,
 	    TCL_NAMESPACE_ONLY | TCL_LEAVE_ERR_MSG);
+    Tcl_DecrRefCount(propNamePtr);
     if (valuePtr == NULL) {
 	return TCL_ERROR;
     }
@@ -539,10 +545,17 @@ Configurable_Setter(
 	return TCL_ERROR;
     }
 
+    /*
+     * A write trace may redefine the property, which releases the name.
+     */
+
+    Tcl_IncrRefCount(propNamePtr);
     if (TclPtrSetVar(interp, varPtr, aryVar, propNamePtr, NULL,
 	    objv[objc - 1], TCL_NAMESPACE_ONLY | TCL_LEAVE_ERR_MSG) == NULL) {
+	Tcl_DecrRefCount(propNamePtr);
 	return TCL_ERROR;
     }
+    Tcl_DecrRefCount(propNamePtr);
     return TCL_OK;
 }
 
