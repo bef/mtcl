@@ -6838,7 +6838,7 @@ AppendLocals(
 			    privatePtr->variableObj);
 		}
 	    }
-	} else {
+	} else if (mPtr->declaringClassPtr) {
 	    Class *clsPtr = mPtr->declaringClassPtr;
 
 	    FOREACH(objNamePtr, clsPtr->variables) {

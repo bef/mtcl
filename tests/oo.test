@@ -6286,6 +6286,43 @@ test oo-46.4 {the same in a safe interpreter} -setup {
     unset i
 } -result {0 1 {namespace deleted while copying variables}}
 
+test oo-47.1 {destructor destroys its own class, then asks for it} -setup {
+    set result {}
+} -body {
+    oo::class create Dtor47 {
+	destructor {
+	    Dtor47 destroy
+	    lappend ::result [catch {self class} msg] $msg
+	}
+    }
+    [Dtor47 new] destroy
+    list $result [info commands Dtor47]
+} -cleanup {
+    unset -nocomplain result msg
+} -result {{1 {method not defined by a class}} {}}
+test oo-47.2 {destructor destroys its own class, then fails} -body {
+    oo::class create Dtor47 {
+	destructor {
+	    Dtor47 destroy
+	    error boom
+	}
+    }
+    list [catch {[Dtor47 new] destroy} msg] $msg \
+	[string match {*"unknown or deleted" destructor*} $::errorInfo]
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 boom 1}
+test oo-47.3 {info vars in a method whose class is gone} -body {
+    oo::class create Meth47 {
+	variable x
+	method m {} {
+	    Meth47 destroy
+	    info vars
+	}
+    }
+    [Meth47 new] m
+} -result {}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

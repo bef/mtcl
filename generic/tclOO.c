@@ -1395,8 +1395,27 @@ TclOOReleaseClassContents(
 	TclOODelMethodRef(mPtr);
     }
     Tcl_DeleteHashTable(&clsPtr->classMethods);
-    TclOODelMethodRef(clsPtr->constructorPtr);
-    TclOODelMethodRef(clsPtr->destructorPtr);
+
+    /*
+     * A running constructor or destructor outlives the class as well.
+     */
+
+    if (clsPtr->constructorPtr) {
+	mPtr = clsPtr->constructorPtr;
+	if (mPtr->refCount > 1 && mPtr->declaringClassPtr == clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	clsPtr->constructorPtr = NULL;
+	TclOODelMethodRef(mPtr);
+    }
+    if (clsPtr->destructorPtr) {
+	mPtr = clsPtr->destructorPtr;
+	if (mPtr->refCount > 1 && mPtr->declaringClassPtr == clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	clsPtr->destructorPtr = NULL;
+	TclOODelMethodRef(mPtr);
+    }
 
     FOREACH(variableObj, clsPtr->variables) {
 	TclDecrRefCount(variableObj);
