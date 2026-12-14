@@ -26,6 +26,9 @@ if test $# -ne 2; then
     echo "usage: $0 <library dir> '<pattern> ...'" >&2
     exit 2
 fi
+# An exported CDPATH would make cd print the directory it changed to,
+# which $(cd ... && pwd -P) below would then capture.
+unset CDPATH
 cd "$1"
 patterns=$2
 
@@ -38,7 +41,9 @@ unlinkdir() {
 	mkdir "$1"
 	set +f
 	for f in "$target"/*; do
-	    ln -s "$f" "$1/"
+	    if test -e "$f" || test -L "$f"; then
+		ln -s "$f" "$1/"
+	    fi
 	done
 	set -f
     fi

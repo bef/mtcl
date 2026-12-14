@@ -837,16 +837,21 @@ ${TCL_ZIP_FILE}: ${ZIP_INSTALL_OBJS} ${TCL_LIBRARY_FILES}
 	    echo "excluding from ${TCL_VFS_PATH}: ${ZIP_EXCLUDE}"; \
 	    $(SHELL) $(UNIX_DIR)/zipExclude.sh ${TCL_VFS_PATH} '${ZIP_EXCLUDE}'; \
 	fi
-	@for d in ${ZIP_OVERLAY}; do \
+	@unset CDPATH; for d in ${ZIP_OVERLAY}; do \
 	    echo "copying $$d over ${TCL_VFS_PATH}"; \
 	    for f in "$$d"/*; do \
+		test -e "$$f" || test -L "$$f" || continue; \
 		t="${TCL_VFS_PATH}/`basename "$$f"`"; \
 		if test -d "$$f" && test -d "$$t"; then \
 		    if test -L "$$t"; then \
 			s=`cd "$$t" && pwd -P` && rm -f "$$t" && mkdir "$$t" || exit 1; \
-			for g in "$$s"/*; do ln -s "$$g" "$$t"/ || exit 1; done; \
+			for g in "$$s"/*; do \
+			    test -e "$$g" || test -L "$$g" || continue; \
+			    ln -s "$$g" "$$t"/ || exit 1; \
+			done; \
 		    fi; \
 		    for g in "$$f"/*; do \
+			test -e "$$g" || test -L "$$g" || continue; \
 			rm -rf "$$t/`basename "$$g"`" && cp -R "$$g" "$$t"/ || exit 1; \
 		    done; \
 		else \
