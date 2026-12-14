@@ -1999,10 +1999,10 @@ TclCompileSwitchCmd(
 			// it's an error, and we fallback to interpreted.
 			Tcl_Obj *objPtr = Tcl_NewStringObj(arm->valueToken->start,
 				arm->valueToken->size);
-			result = Tcl_GetWideIntFromObj(interp, objPtr,
+			int parsed = Tcl_GetWideIntFromObj(NULL, objPtr,
 				&arm->valueInt);
 			Tcl_BounceRefCount(objPtr);
-			if (result != TCL_OK) {
+			if (parsed != TCL_OK) {
 			    goto freeTemporaries;
 			}
 		    }
@@ -2090,10 +2090,10 @@ TclCompileSwitchCmd(
 			// it's an error, and we fallback to interpreted.
 			Tcl_Obj *objPtr = Tcl_NewStringObj(arm->valueToken->start,
 				arm->valueToken->size);
-			result = Tcl_GetWideIntFromObj(interp, objPtr,
+			int parsed = Tcl_GetWideIntFromObj(NULL, objPtr,
 				&arm->valueInt);
 			Tcl_BounceRefCount(objPtr);
-			if (result != TCL_OK) {
+			if (parsed != TCL_OK) {
 			    goto freeTemporaries;
 			}
 		    }

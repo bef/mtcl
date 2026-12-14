@@ -866,6 +866,16 @@ test switch-19.7 {switch -integer: compiled, splitlist} -returnCodes error -body
     switch -integer -- gorp {0 {error body}}
 } -result {expected integer but got "gorp"}
 
+test switch-20.5 {switch -integer: compiled with an odd list} -body {
+    apply {{} {switch -integer -- 1 {1 a 2}}}
+} -returnCodes error -result {extra switch pattern with no body}
+test switch-20.6 {switch -integer: compiled with a fall-through last body} -body {
+    apply {{} {switch -integer -- 1 1 -}}
+} -returnCodes error -result {no body specified for pattern "1"}
+test switch-20.7 {switch -integer: compiled with a fall-through last body in a list} -body {
+    apply {{} {switch -integer -- 1 {1 -}}}
+} -returnCodes error -result {no body specified for pattern "1"}
+
 # cleanup
 catch {rename foo {}}
 ::tcltest::cleanupTests
