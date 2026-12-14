@@ -1348,6 +1348,20 @@ TclOOLinkObjCmd(
 	    return TCL_ERROR;
 	}
 
+	// The alias replaced a command whose delete trace may have deleted
+	// [my], which has deleted the links made so far: drop this one too
+	if (!oPtr->myCommand) {
+	    Tcl_IncrRefCount(src);
+	    Tcl_IncrRefCount(myCmd);
+	    (void) Tcl_DeleteCommand(interp, TclGetString(src));
+	    Tcl_DecrRefCount(src);
+	    Tcl_DecrRefCount(myCmd);
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "cannot link to non-existent callback handle"));
+	    OO_ERROR(interp, MY_GONE);
+	    return TCL_ERROR;
+	}
+
 	// Remember the alias for cleanup if necessary
 	Tcl_ListObjAppendElement(NULL, oPtr->linkedCmdsList, src);
     }

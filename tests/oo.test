@@ -6500,6 +6500,35 @@ test oo-49.1 {link from a delete trace of a linked command} -setup {
     Link49 destroy
     unset -nocomplain result msg
 } -result {1 {cannot link to non-existent callback handle}}
+test oo-49.2 {link replaces a command whose delete trace deletes my} -setup {
+    proc ::link49 {} {}
+    trace add command ::link49 delete {rename my {};#}
+    oo::class create Link49 {
+	method m {} {
+	    list [catch {link {::link49 a}} msg] $msg [info commands ::link49]
+	}
+    }
+} -body {
+    [Link49 new] m
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain msg
+} -result {1 {cannot link to non-existent callback handle} {}}
+test oo-49.3 {link replaces a command whose delete trace deletes the object} -setup {
+    proc ::link49 {} {}
+    trace add command ::link49 delete {my destroy;#}
+    oo::class create Link49 {
+	method m {} {
+	    list [catch {link {::link49 a} {::link49b b}} msg] $msg \
+		[info commands ::link49*]
+	}
+    }
+} -body {
+    [Link49 new] m
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain msg
+} -result {1 {cannot link to non-existent callback handle} {}}
 
 rename bgerrorIntercept {}
 cleanupTests
