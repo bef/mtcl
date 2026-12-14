@@ -1285,6 +1285,7 @@ NRInterpCmd(
 	return ChildDebugCmd(interp, childInterp, objc - 3, objv + 3);
     case OPT_DELETE: {
 	InterpInfo *iiPtr;
+	Tcl_Interp *parentInterp;
 
 	for (i = 2; i < objc; i++) {
 	    childInterp = GetInterp(interp, objv[i]);
@@ -1298,8 +1299,16 @@ NRInterpCmd(
 		return TCL_ERROR;
 	    }
 	    iiPtr = INTERP_INFO(childInterp);
-	    Tcl_DeleteCommandFromToken(iiPtr->child.parentInterp,
-		    iiPtr->child.interpCmd);
+	    parentInterp = iiPtr->child.parentInterp;
+
+	    /*
+	     * The delete traces of the child's command can delete its
+	     * parent; keep the parent until the child is gone.
+	     */
+
+	    Tcl_Preserve(parentInterp);
+	    Tcl_DeleteCommandFromToken(parentInterp, iiPtr->child.interpCmd);
+	    Tcl_Release(parentInterp);
 	}
 	return TCL_OK;
     }
@@ -2077,7 +2086,15 @@ AliasDelete(
 	return TCL_ERROR;
     }
     aliasPtr = (Alias *) Tcl_GetHashValue(hPtr);
+
+    /*
+     * The delete traces of the alias can delete the interpreter it is in;
+     * keep it until the alias is gone.
+     */
+
+    Tcl_Preserve(childInterp);
     Tcl_DeleteCommandFromToken(childInterp, aliasPtr->childCmd);
+    Tcl_Release(childInterp);
     return TCL_OK;
 }
 
@@ -2817,7 +2834,7 @@ ChildCreate(
     Tcl_Obj *pathPtr,		/* Path (name) of child to create. */
     int safe)			/* Should we make it "safe"? */
 {
-    Tcl_Interp *parentInterp, *childInterp;
+    Tcl_Interp *parentInterp, *childInterp = NULL;
     Child *childPtr;
     InterpInfo *parentInfoPtr;
     Tcl_HashEntry *hPtr;
@@ -2847,6 +2864,17 @@ ChildCreate(
 	safe = Tcl_IsSafe(parentInterp);
     }
 
+    /*
+     * Creating the child's command deletes a command of the same name, whose
+     * delete traces can run scripts that delete the parent. Keep the parent
+     * until the child is complete.
+     */
+
+    if (Tcl_InterpDeleted(parentInterp)) {
+	goto parentDeleted;
+    }
+    Tcl_Preserve(parentInterp);
+
     parentInfoPtr = INTERP_INFO(parentInterp);
     hPtr = Tcl_CreateHashEntry(&parentInfoPtr->parent.childTable, path,
 	    &isNew);
@@ -2854,18 +2882,28 @@ ChildCreate(
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"interpreter named \"%s\" already exists, cannot create",
 		path));
+	Tcl_Release(parentInterp);
 	return NULL;
     }
+
+    /*
+     * Those delete traces can also look for the child: its record must be
+     * in the table before the command is created.
+     */
 
     childInterp = Tcl_CreateInterp();
     childPtr = &INTERP_INFO(childInterp)->child;
     childPtr->parentInterp = parentInterp;
     childPtr->childEntryPtr = hPtr;
     childPtr->childInterp = childInterp;
-    childPtr->interpCmd = Tcl_NRCreateCommand2(parentInterp, path,
-	    TclChildObjCmd, NRChildCmd, childInterp, ChildObjCmdDeleteProc);
     Tcl_InitHashTable(&childPtr->aliasTable, TCL_STRING_KEYS);
     Tcl_SetHashValue(hPtr, childPtr);
+    childPtr->interpCmd = Tcl_NRCreateCommand2(parentInterp, path,
+	    TclChildObjCmd, NRChildCmd, childInterp, ChildObjCmdDeleteProc);
+    if (Tcl_InterpDeleted(parentInterp)) {
+	Tcl_DeleteCommandFromToken(parentInterp, childPtr->interpCmd);
+	goto parentDeleted;
+    }
     Tcl_SetVar2(childInterp, "tcl_interactive", NULL, "0", TCL_GLOBAL_ONLY);
 
     /*
@@ -2916,13 +2954,25 @@ ChildCreate(
 	}
     }
 
+    Tcl_Release(parentInterp);
     return childInterp;
 
   error:
     Tcl_TransferResult(childInterp, TCL_ERROR, interp);
   error2:
     Tcl_DeleteInterp(childInterp);
+    Tcl_Release(parentInterp);
 
+    return NULL;
+
+  parentDeleted:
+    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+	    "cannot create interpreter \"%s\": parent interpreter deleted",
+	    TclGetString(pathPtr)));
+    Tcl_SetErrorCode(interp, "TCL", "IDELETE", (char *)NULL);
+    if (childInterp != NULL) {
+	Tcl_Release(parentInterp);
+    }
     return NULL;
 }
 
