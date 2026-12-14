@@ -2689,6 +2689,30 @@ test iocmd-33.1 {fcopy -size 0 -command: the input is closed before the callback
     close $w
     unset -nocomplain r w ::res
 } -result {}
+test iocmd-33.2 {fcopy: the input's blocking handler closes the output} -setup {
+    set n 0
+    proc h {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read blocking}}
+	    blocking {
+		if {[incr ::n] == 1} {
+		    close $::out
+		}
+	    }
+	    read {return ""}
+	}
+    }
+    set in [chan create read h]
+    lassign [chan pipe] rd out
+} -body {
+    list [catch {fcopy $in $out -command list} msg] $msg \
+	[fconfigure $in -blocking]
+} -cleanup {
+    close $in
+    close $rd
+    rename h {}
+    unset -nocomplain n in rd out msg
+} -result {1 {channel was closed while the copy was set up} 1}
 
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and

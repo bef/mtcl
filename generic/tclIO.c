@@ -9828,6 +9828,19 @@ ZeroTransferTimerProc(
 }
 
 /*
+ * True once the driver of a channel is gone. A script run by a driver call
+ * (a reflected channel's blocking handler) can close a channel of a copy;
+ * the copy holds its channels, so their structures stay, but not the driver.
+ */
+
+static inline bool
+ChannelGone(
+    Channel *chanPtr)
+{
+    return chanPtr->typePtr == NULL;
+}
+
+/*
  *----------------------------------------------------------------------
  *
  * TclCopyChannel --
@@ -9886,6 +9899,15 @@ TclCopyChannel(
     writeFlags = outStatePtr->flags;
 
     /*
+     * The blocking mode calls below can run scripts (a reflected channel's
+     * blocking handler) that close either channel or start a copy on it:
+     * hold both channels from here on, and check them afterwards.
+     */
+
+    TclChannelPreserve(inChan);
+    TclChannelPreserve(outChan);
+
+    /*
      * Set up the blocking mode appropriately. Background copies need
      * non-blocking channels. Foreground copies need blocking channels. If
      * there is an error, restore the old blocking mode.
@@ -9894,16 +9916,47 @@ TclCopyChannel(
     if (nonBlocking != (readFlags & CHANNEL_NONBLOCKING)) {
 	if (SetBlockMode(interp, inPtr, nonBlocking ?
 		TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING) != TCL_OK) {
-	    return TCL_ERROR;
+	    goto error;
 	}
     }
     if ((inPtr!=outPtr) && (nonBlocking!=(writeFlags&CHANNEL_NONBLOCKING)) &&
-	    (SetBlockMode(NULL, outPtr, nonBlocking ?
+	    !ChannelGone(outPtr) && (SetBlockMode(NULL, outPtr, nonBlocking ?
 		    TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING) != TCL_OK) &&
 	    (nonBlocking != (readFlags & CHANNEL_NONBLOCKING))) {
-	SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
-		? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
-	return TCL_ERROR;
+	if (!ChannelGone(inPtr)) {
+	    SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	goto error;
+    }
+    if (ChannelGone(inPtr) || GotFlag(inStatePtr, CHANNEL_CLOSED)
+	    || ChannelGone(outPtr) || GotFlag(outStatePtr, CHANNEL_CLOSED)) {
+	if (!ChannelGone(inPtr) && ((readFlags & CHANNEL_NONBLOCKING)
+		!= GotFlag(inStatePtr, CHANNEL_NONBLOCKING))) {
+	    SetBlockMode(NULL, inPtr, (readFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	if ((inPtr != outPtr) && !ChannelGone(outPtr)
+		&& ((writeFlags & CHANNEL_NONBLOCKING)
+		!= GotFlag(outStatePtr, CHANNEL_NONBLOCKING))) {
+	    SetBlockMode(NULL, outPtr, (writeFlags & CHANNEL_NONBLOCKING)
+		    ? TCL_MODE_NONBLOCKING : TCL_MODE_BLOCKING);
+	}
+	if (interp) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "channel was closed while the copy was set up",
+		    TCL_AUTO_LENGTH));
+	}
+	goto error;
+    }
+    if (BUSY_STATE(inStatePtr, TCL_READABLE)
+	    || BUSY_STATE(outStatePtr, TCL_WRITABLE)) {
+	if (interp) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf("channel \"%s\" is busy",
+		    Tcl_GetChannelName(BUSY_STATE(inStatePtr, TCL_READABLE)
+		    ? inChan : outChan)));
+	}
+	goto error;
     }
 
     /*
@@ -9938,9 +9991,6 @@ TclCopyChannel(
     csPtr->cmdPtr = cmdPtr;
     csPtr->timer = NULL;
 
-    TclChannelPreserve(inChan);
-    TclChannelPreserve(outChan);
-
     inStatePtr->csPtrR = csPtr;
     outStatePtr->csPtrW = csPtr;
 
@@ -9964,6 +10014,11 @@ TclCopyChannel(
      */
 
     return CopyData(csPtr, 0);
+
+  error:
+    TclChannelRelease(inChan);
+    TclChannelRelease(outChan);
+    return TCL_ERROR;
 }
 
 /*
