@@ -1723,6 +1723,28 @@ test fileName-21.2 {glob -tails -types d, empty pattern} -setup {
 } -cleanup {
     removeDirectory fileName-21.2
 } -result .
+test fileName-21.3 {glob: pattern ending in one backslash} -setup {
+    set d [makeDirectory fileName-21.3]
+} -body {
+    glob -nocomplain -directory $d "\\"
+} -cleanup {
+    removeDirectory fileName-21.3
+} -result {}
+test fileName-21.4 {glob: component ending in one backslash} -setup {
+    set d [makeDirectory fileName-21.4]
+} -body {
+    glob -nocomplain -directory $d "a\\"
+} -cleanup {
+    removeDirectory fileName-21.4
+} -result {}
+test fileName-21.9 {glob: Windows drive prefix ending in one backslash} -constraints {
+    testsetplatform
+} -body {
+    testsetplatform windows
+    glob -nocomplain "c:\\"
+} -cleanup {
+    testsetplatform $platform
+} -result {}
 
 apply [list {} {
     test fileName-6d4e9d1af5bf5b7d {

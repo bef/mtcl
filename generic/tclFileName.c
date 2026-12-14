@@ -1679,7 +1679,7 @@ TclGlob(
 	    while (*p != '\0') {
 		char c = p[1];
 		if (*p == '\\') {
-		    if (strchr(separators, c) != NULL) {
+		    if ((c != '\0') && (strchr(separators, c) != NULL)) {
 			if (c == '\\') {
 			    c = '/';
 			}
@@ -2050,7 +2050,8 @@ DoGlob(
 	     * escaping character and a directory separator.
 	     */
 
-	    if (strchr(separators, pattern[1]) != NULL) {
+	    if ((pattern[1] != '\0')
+		    && (strchr(separators, pattern[1]) != NULL)) {
 		pattern++;
 	    } else {
 		break;
@@ -2073,7 +2074,7 @@ DoGlob(
 
 	} else if (*p == '\\') {
 	    quoted = 1;
-	    if (strchr(separators, p[1]) != NULL) {
+	    if ((p[1] != '\0') && (strchr(separators, p[1]) != NULL)) {
 		/*
 		 * Quoted directory separator.
 		 */
