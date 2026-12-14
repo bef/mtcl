@@ -103,6 +103,8 @@ typedef struct CopyState {
     Tcl_WideInt total;		/* Total bytes transferred (written). */
     Tcl_Interp *interp;		/* Interp that started the copy. */
     Tcl_Obj *cmdPtr;		/* Command to be invoked at completion. */
+    Tcl_TimerToken timer;	/* Timer that starts a -size 0 copy, or
+				 * NULL. */
     Tcl_Size bufSize;		/* Size of appended buffer. */
     char buffer[TCLFLEXARRAY];	/* Copy buffer, this must be the last
 				 * field. */
@@ -9816,10 +9818,13 @@ static void
 ZeroTransferTimerProc(
     void *clientData)
 {
+    CopyState *csPtr = (CopyState *)clientData;
+
     /* calling CopyData with mask==0 still implies immediate invocation of the
      *  -command callback, and completion of the fcopy.
      */
-    CopyData((CopyState *)clientData, 0);
+    csPtr->timer = NULL;
+    CopyData(csPtr, 0);
 }
 
 /*
@@ -9931,6 +9936,7 @@ TclCopyChannel(
 	Tcl_IncrRefCount(cmdPtr);
     }
     csPtr->cmdPtr = cmdPtr;
+    csPtr->timer = NULL;
 
     TclChannelPreserve(inChan);
     TclChannelPreserve(outChan);
@@ -9948,7 +9954,8 @@ TclCopyChannel(
      */
 
     if ((nonBlocking == CHANNEL_NONBLOCKING) && (toRead == 0)) {
-	Tcl_CreateTimerHandler(0, ZeroTransferTimerProc, csPtr);
+	csPtr->timer = Tcl_CreateTimerHandler(0, ZeroTransferTimerProc,
+		csPtr);
 	return TCL_OK;
     }
 
@@ -10971,6 +10978,16 @@ StopCopy(
 
     if (inStatePtr->csPtrR != csPtr && outStatePtr->csPtrW != csPtr) {
 	return;
+    }
+
+    /*
+     * A -size 0 copy that is stopped before its timer fires (by closing a
+     * channel) is freed below: the timer must not run.
+     */
+
+    if (csPtr->timer) {
+	Tcl_DeleteTimerHandler(csPtr->timer);
+	csPtr->timer = NULL;
     }
 
     /*

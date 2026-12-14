@@ -2673,6 +2673,23 @@ foreach {n translation} {9 auto 10 binary} {
     } -result {1 {channel was closed during the copy}}
 }
 
+# --- === *** ###########################
+# Background copies (fcopy -command) whose channels are closed, or whose
+# interpreter is deleted, while the copy is set up, runs or is stopped.
+
+test iocmd-33.1 {fcopy -size 0 -command: the input is closed before the callback} -setup {
+    lassign [chan pipe] r w
+    set ::res {}
+} -body {
+    fcopy $r $w -size 0 -command [list lappend ::res cb]
+    close $r
+    update
+    set ::res
+} -cleanup {
+    close $w
+    unset -nocomplain r w ::res
+} -result {}
+
 # ### ### ### ######### ######### #########
 ## Same tests as above, but exercising the code forwarding and
 ## receiving driver operations to the originator thread.
