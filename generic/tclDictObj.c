@@ -3551,11 +3551,13 @@ FinalizeDictUpdate(
     Tcl_Interp *interp,
     int result)
 {
-    Tcl_Obj *dictPtr, *objPtr, **objv;
+    Tcl_Obj *dictPtr, *objPtr, **objv, **valv;
     Tcl_InterpState state;
     Tcl_Size i, objc;
     Tcl_Obj *varName = (Tcl_Obj *)data[0];
     Tcl_Obj *argsObj = (Tcl_Obj *)data[1];
+    Var *varPtr, *arrayPtr;
+    int held;
 
     /*
      * ErrorInfo handling.
@@ -3588,8 +3590,44 @@ FinalizeDictUpdate(
 	return TCL_ERROR;
     }
 
+    /*
+     * Read the variables before changing the dictionary: their read traces
+     * may change or unset the dictionary variable, which would free the
+     * dictionary. Hold it meanwhile.
+     */
+
+    Tcl_IncrRefCount(dictPtr);
+    TclListObjGetElements(NULL, argsObj, &objc, &objv);
+    valv = (Tcl_Obj **)Tcl_Alloc((objc/2 + 1) * sizeof(Tcl_Obj *));
+    for (i=0 ; i<objc ; i+=2) {
+	valv[i/2] = Tcl_ObjGetVar2(interp, objv[i+1], NULL, 0);
+	if (valv[i/2] != NULL) {
+	    Tcl_IncrRefCount(valv[i/2]);
+	}
+    }
+
+    /*
+     * Change the dictionary in place if nothing but the variable (and us)
+     * holds it.
+     */
+
+    held = 1;
+    varPtr = TclObjLookupVarEx(interp, varName, NULL, 0, NULL, 0, 0,
+	    &arrayPtr);
+    if (varPtr != NULL && TclIsVarScalar(varPtr)
+	    && varPtr->value.objPtr == dictPtr && dictPtr->refCount > 1) {
+	TclDecrRefCount(dictPtr);
+	held = 0;
+    }
     if (Tcl_IsShared(dictPtr)) {
-	dictPtr = Tcl_DuplicateObj(dictPtr);
+	Tcl_Obj *dupPtr = Tcl_DuplicateObj(dictPtr);
+
+	if (held) {
+	    TclDecrRefCount(dictPtr);
+	}
+	dictPtr = dupPtr;
+	Tcl_IncrRefCount(dictPtr);
+	held = 1;
     }
 
     /*
@@ -3597,9 +3635,8 @@ FinalizeDictUpdate(
      * an instruction to remove the key.
      */
 
-    TclListObjGetElements(NULL, argsObj, &objc, &objv);
     for (i=0 ; i<objc ; i+=2) {
-	objPtr = Tcl_ObjGetVar2(interp, objv[i+1], NULL, 0);
+	objPtr = valv[i/2];
 	if (objPtr == NULL) {
 	    Tcl_DictObjRemove(NULL, dictPtr, objv[i]);
 	} else if (objPtr == dictPtr) {
@@ -3614,14 +3651,24 @@ FinalizeDictUpdate(
 	    Tcl_DictObjPut(NULL, dictPtr, objv[i], objPtr);
 	}
     }
+    for (i=0 ; i<objc ; i+=2) {
+	if (valv[i/2] != NULL) {
+	    TclDecrRefCount(valv[i/2]);
+	}
+    }
+    Tcl_Free(valv);
     TclDecrRefCount(argsObj);
 
     /*
      * Write the dictionary back to its variable.
      */
 
-    if (Tcl_ObjSetVar2(interp, varName, NULL, dictPtr,
-	    TCL_LEAVE_ERR_MSG) == NULL) {
+    objPtr = Tcl_ObjSetVar2(interp, varName, NULL, dictPtr,
+	    TCL_LEAVE_ERR_MSG);
+    if (held) {
+	TclDecrRefCount(dictPtr);
+    }
+    if (objPtr == NULL) {
 	Tcl_DiscardInterpState(state);
 	TclDecrRefCount(varName);
 	return TCL_ERROR;
@@ -3673,7 +3720,16 @@ DictWithCmd(
 	return TCL_ERROR;
     }
 
+    /*
+     * Hold the dictionary while its values are assigned: write traces on the
+     * variables may change the dictionary variable, which must not change
+     * the dictionary being iterated, as the compiled form keeps it on the
+     * stack.
+     */
+
+    Tcl_IncrRefCount(dictPtr);
     keysPtr = TclDictWithInit(interp, dictPtr, objc-3, objv+2);
+    TclDecrRefCount(dictPtr);
     if (keysPtr == NULL) {
 	return TCL_ERROR;
     }
@@ -3866,9 +3922,10 @@ TclDictWithFinish(
     Tcl_Obj *keysPtr)		/* List of keys to be synchronized. This is
 				 * the result value from TclDictWithInit. */
 {
-    Tcl_Obj *dictPtr, *leafPtr, *valPtr;
-    Tcl_Size i, allocdict, keyc;
+    Tcl_Obj *dictPtr, *leafPtr, *valPtr, **valv;
+    Tcl_Size i, keyc;
     Tcl_Obj **keyv;
+    int held, result = TCL_OK;
 
     /*
      * If the dictionary variable doesn't exist, drop everything silently.
@@ -3888,11 +3945,52 @@ TclDictWithFinish(
 	return TCL_ERROR;
     }
 
+    /*
+     * Read the variables before changing the dictionary: their read traces
+     * may change or unset the dictionary variable, which would free the
+     * dictionary, and the variable too if nothing else holds it. Hold both
+     * meanwhile.
+     */
+
+    Tcl_IncrRefCount(dictPtr);
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)++;
+    }
+    if (arrayPtr && TclIsVarInHash(arrayPtr)) {
+	VarHashRefCount(arrayPtr)++;
+    }
+    TclListObjGetElements(NULL, keysPtr, &keyc, &keyv);
+    valv = (Tcl_Obj **)Tcl_Alloc((keyc + 1) * sizeof(Tcl_Obj *));
+    for (i=0 ; i<keyc ; i++) {
+	valv[i] = Tcl_ObjGetVar2(interp, keyv[i], NULL, 0);
+	if (valv[i] != NULL) {
+	    Tcl_IncrRefCount(valv[i]);
+	}
+    }
+
+    /*
+     * A trace that linked the variable elsewhere leaves nothing to write
+     * back into. Otherwise change the dictionary in place if nothing but
+     * the variable (and us) holds it.
+     */
+
+    held = 1;
+    if (TclIsVarLink(varPtr)) {
+	goto done;
+    }
+    if (varPtr->value.objPtr == dictPtr && dictPtr->refCount > 1) {
+	TclDecrRefCount(dictPtr);
+	held = 0;
+    }
     if (Tcl_IsShared(dictPtr)) {
-	dictPtr = Tcl_DuplicateObj(dictPtr);
-	allocdict = 1;
-    } else {
-	allocdict = 0;
+	Tcl_Obj *dupPtr = Tcl_DuplicateObj(dictPtr);
+
+	if (held) {
+	    TclDecrRefCount(dictPtr);
+	}
+	dictPtr = dupPtr;
+	Tcl_IncrRefCount(dictPtr);
+	held = 1;
     }
 
     if (pathc > 0) {
@@ -3908,16 +4006,11 @@ TclDictWithFinish(
 	leafPtr = TclTraceDictPath(interp, dictPtr, pathc, pathv,
 		DICT_PATH_EXISTS | DICT_PATH_UPDATE);
 	if (leafPtr == NULL) {
-	    if (allocdict) {
-		TclDecrRefCount(dictPtr);
-	    }
-	    return TCL_ERROR;
+	    result = TCL_ERROR;
+	    goto done;
 	}
 	if (leafPtr == DICT_PATH_NON_EXISTENT) {
-	    if (allocdict) {
-		TclDecrRefCount(dictPtr);
-	    }
-	    return TCL_OK;
+	    goto done;
 	}
     } else {
 	leafPtr = dictPtr;
@@ -3927,9 +4020,8 @@ TclDictWithFinish(
      * Now process our updates on the leaf dictionary.
      */
 
-    TclListObjGetElements(NULL, keysPtr, &keyc, &keyv);
     for (i=0 ; i<keyc ; i++) {
-	valPtr = Tcl_ObjGetVar2(interp, keyv[i], NULL, 0);
+	valPtr = valv[i];
 	if (valPtr == NULL) {
 	    Tcl_DictObjRemove(NULL, leafPtr, keyv[i]);
 	} else if (leafPtr == valPtr) {
@@ -3959,12 +4051,27 @@ TclDictWithFinish(
 
     if (TclPtrSetVarIdx(interp, varPtr, arrayPtr, part1Ptr, part2Ptr,
 	    dictPtr, TCL_LEAVE_ERR_MSG, index) == NULL) {
-	if (allocdict) {
-	    TclDecrRefCount(dictPtr);
-	}
-	return TCL_ERROR;
+	result = TCL_ERROR;
     }
-    return TCL_OK;
+
+  done:
+    if (held) {
+	TclDecrRefCount(dictPtr);
+    }
+    for (i=0 ; i<keyc ; i++) {
+	if (valv[i] != NULL) {
+	    TclDecrRefCount(valv[i]);
+	}
+    }
+    Tcl_Free(valv);
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)--;
+    }
+    if (arrayPtr && TclIsVarInHash(arrayPtr)) {
+	VarHashRefCount(arrayPtr)--;
+    }
+    TclCleanupVar(varPtr, arrayPtr);
+    return result;
 }
 
 /*

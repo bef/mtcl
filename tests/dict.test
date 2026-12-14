@@ -2188,6 +2188,99 @@ test dict-27.16 {dict getwithdefault command} -returnCodes error -body {
 test dict-27.17 {dict getdef command} -returnCodes error -body {
     $dict getwithdefault {a b c} d e
 } -result {missing value to go with key}
+
+test dict-28.1 {dict with: read trace on a key unsets the dict} -body {
+    unset -nocomplain d a
+    set d [dict create a [string cat x y]]
+    dict with d {trace add variable a read {unset d;#}}
+    info exists d
+} -cleanup {
+    unset -nocomplain d a
+} -result 1
+test dict-28.2 {dict update: read trace on a variable unsets the dict} -body {
+    unset -nocomplain d x
+    set d [dict create a [string cat x y]]
+    dict update d a x {trace add variable x read {unset d;#}}
+    info exists d
+} -cleanup {
+    unset -nocomplain d x
+} -result 1
+test dict-28.3 {dict update (compiled): read trace on a variable unsets the dict} -body {
+    apply {{} {
+	set d [dict create a [string cat x y]]
+	dict update d a x {trace add variable x read {unset d;#}}
+	info exists d
+    }}
+} -result 1
+test dict-28.4 {dict with (compiled): read trace on a key unsets the dict} -body {
+    apply {{} {
+	set d [dict create a [string cat x y]]
+	dict with d {trace add variable a read {unset d;#}}
+	info exists d
+    }}
+} -result 1
+test dict-28.5 {dict with: read trace on a key unsets the global dict} -body {
+    unset -nocomplain d a
+    set d [dict create a [string cat x y] b 2]
+    apply {{} {
+	global d
+	dict with d {trace add variable a read {unset ::d;#}}
+    }}
+    info exists d
+} -cleanup {
+    unset -nocomplain d a b
+} -result 1
+test dict-28.6 {dict with: read trace on a key changes the dict} -body {
+    unset -nocomplain d a b
+    set d [dict create a 1 b 2]
+    dict with d {
+	trace add variable a read {dict set d c 3;#}
+	set b 5
+    }
+    dict get $d
+} -cleanup {
+    unset -nocomplain d a b
+} -result {a 1 b 5}
+test dict-28.7 {dict update (compiled): read trace relinks the dict variable} -body {
+    unset -nocomplain other
+    set other {}
+    list [apply {{} {
+	set d [dict create a [string cat x y]]
+	dict update d a x {
+	    trace add variable x read {unset d; upvar #0 other d;#}
+	}
+	set d
+    }}] $other
+} -cleanup {
+    unset -nocomplain other
+} -result {{} {}}
+test dict-28.8 {dict with: write trace on a key changes the dict} -body {
+    unset -nocomplain d a b z
+    set d [dict create a [string cat 1] b 2]
+    trace add variable a write {dict set d c 3;#}
+    dict with d {set z 1}
+    dict get $d
+} -cleanup {
+    unset -nocomplain d a b z
+} -result {a 1 b 2 c 3}
+test dict-28.9 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	set d [dict create a [string cat x y]]
+	dict with d {trace add variable a read {unset d;#}}
+	set d [dict create a [string cat x y]]
+	dict update d a x {trace add variable x read {unset d;#}}
+	set d [dict create a [string cat 1] b 2]
+	trace add variable b write {dict set d c 3;#}
+	dict with d {set z 1}
+	dict get $d
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {a 1 b 2 c 3}
+
 
 # cleanup
 ::tcltest::cleanupTests
