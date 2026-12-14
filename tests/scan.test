@@ -927,6 +927,17 @@ test scan-15.1 {scan %g overflow for small numbers and big mantissa bug 42d14c49
 } {}
 
 # TODO - also need to scan NaN's
+
+test scan-16.1 {character set of a leading and a trailing dash} -body {
+    list [scan - {%[--]} v] $v [scan a {%[--]} w] [info exists w]
+} -cleanup {
+    unset -nocomplain v w
+} -result {1 - 0 0}
+test scan-16.2 {character set of a leading bracket and a trailing dash} -body {
+    list [scan {]-} {%[]-]} v] $v [scan {-]} {%[^]-]} w] [info exists w]
+} -cleanup {
+    unset -nocomplain v w
+} -result {1 \]- 0 0}
 
 catch {rename int_range {}}
 
