@@ -7410,10 +7410,20 @@ TclCopyNamespaceVariables(
 {
     Var *srcVarPtr;
     Tcl_HashSearch search;
+    int result = TCL_OK;
 
     if (targetNs == originNs) {
 	Tcl_Panic("cannot copy namespace variables to itself");
     }
+
+    /*
+     * Traces on the source variables may delete either namespace. Keep both
+     * structures and stop once one of them is going away: its variable
+     * table is gone or about to go.
+     */
+
+    originNs->refCount++;
+    targetNs->refCount++;
 
   restartScan:
     for (srcVarPtr=VarHashFirstVar(&originNs->varTable, &search);
@@ -7435,11 +7445,15 @@ TclCopyNamespaceVariables(
 	}
 	switch (srcVarPtr->flags & VAR_TYPE) {
 	case VAR_ARRAY:
-	    if (srcVarPtr->flags & VAR_ALL_TRACES) {
-		restart = 1;
-	    }
+	    /*
+	     * Traces on the array or on its elements may change the source
+	     * table under the scan: always rescan.
+	     */
+
+	    restart = 1;
 	    if (CopyNSArray(interp, srcVarPtr, tgtVarPtr, nameObj) != TCL_OK) {
-		return TCL_ERROR;
+		result = TCL_ERROR;
+		goto done;
 	    }
 	    break;
 	case VAR_LINK:
@@ -7457,24 +7471,52 @@ TclCopyNamespaceVariables(
 	    if (srcVarPtr->flags & VAR_ALL_TRACES) {
 		restart = 1;
 	    }
+
+	    /*
+	     * The read may run traces that unset or delete the target
+	     * variable: hold it, and set it only if it is still the
+	     * undefined namespace variable made above. One that a trace
+	     * unset stays in the table, so the rescan skips it.
+	     */
+
+	    VarHashRefCount(tgtVarPtr)++;
 	    valueObj = TclPtrGetVarIdx(interp, srcVarPtr, NULL, nameObj, NULL,
 		    TCL_LEAVE_ERR_MSG, TCL_INDEX_NONE);
-	    if (!valueObj) {
-		return TCL_ERROR;
+	    VarHashRefCount(tgtVarPtr)--;
+	    if (TclIsVarDeadHash(tgtVarPtr)) {
+		CleanupVar(tgtVarPtr, NULL);
+	    } else if (valueObj && TclIsVarUndefined(tgtVarPtr)
+		    && TclIsVarNamespaceVar(tgtVarPtr)) {
+		tgtVarPtr->value.objPtr = valueObj;
+		Tcl_IncrRefCount(valueObj);
+		if (srcVarPtr->flags & VAR_CONSTANT) {
+		    tgtVarPtr->flags |= VAR_CONSTANT;
+		}
 	    }
-	    tgtVarPtr->value.objPtr = valueObj;
-	    Tcl_IncrRefCount(valueObj);
-	    if (srcVarPtr->flags & VAR_CONSTANT) {
-		tgtVarPtr->flags |= VAR_CONSTANT;
+	    if (!valueObj) {
+		result = TCL_ERROR;
+		goto done;
 	    }
 	    break;
 	}
 	if (restart) {
 	    // A trace existed on a variable we touched, so we must rescan
+	    if ((originNs->flags | targetNs->flags) & NS_DYING) {
+		Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			"namespace deleted while copying variables", -1));
+		Tcl_SetErrorCode(interp, "TCL", "OO", "COPY_DELETED",
+			(char *)NULL);
+		result = TCL_ERROR;
+		goto done;
+	    }
 	    goto restartScan;
 	}
     }
-    return TCL_OK;
+
+  done:
+    TclNsDecrRefCount(originNs);
+    TclNsDecrRefCount(targetNs);
+    return result;
 }
 
 /*

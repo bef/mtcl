@@ -2572,20 +2572,36 @@ Tcl_CopyObjectInstance(
 	Tcl_IncrRefCount(args[0]);
 	Tcl_IncrRefCount(args[1]);
 	Tcl_IncrRefCount(args[2]);
+
+	/*
+	 * The callback may delete the copy: hold it, and fail if it is gone.
+	 */
+
+	AddRef(o2Ptr);
 	result = Tcl_NRCallObjProc2(interp, TclOOInvokeContext, contextPtr, 3,
 		args);
 	TclDecrRefCount(args[0]);
 	TclDecrRefCount(args[1]);
 	TclDecrRefCount(args[2]);
 	TclOODeleteContext(contextPtr);
+	if (result == TCL_OK && Destructing(o2Ptr)) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "object deleted in post-copy callback", TCL_AUTO_LENGTH));
+	    OO_ERROR(interp, STILLBORN);
+	    result = TCL_ERROR;
+	}
 	if (result == TCL_ERROR) {
 	    Tcl_AddErrorInfo(interp,
 		    "\n    (while performing post-copy callback)");
 	}
 	if (result != TCL_OK) {
-	    Tcl_DeleteCommandFromToken(interp, o2Ptr->command);
+	    if (!Destructing(o2Ptr)) {
+		Tcl_DeleteCommandFromToken(interp, o2Ptr->command);
+	    }
+	    TclOODecrRefCount(o2Ptr);
 	    return NULL;
 	}
+	TclOODecrRefCount(o2Ptr);
     }
 
     return (Tcl_Object) o2Ptr;
