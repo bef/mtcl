@@ -6530,6 +6530,39 @@ test oo-49.3 {link replaces a command whose delete trace deletes the object} -se
     unset -nocomplain msg
 } -result {1 {cannot link to non-existent callback handle} {}}
 
+test oo-50.1 {mixing an object's own class into it again and again} -setup {
+    oo::class create Mix50 {
+	method x {} {return x}
+    }
+} -body {
+    Mix50 create obj
+    for {set n 0} {$n < 8} {incr n} {
+	oo::objdefine obj mixin Mix50
+    }
+    oo::objdefine obj mixin
+    Mix50 create obj2
+    list [info object class obj] [obj x] [lsort [info class instances Mix50]]
+} -cleanup {
+    Mix50 destroy
+    unset -nocomplain n
+} -result {::Mix50 x {::obj ::obj2}}
+test oo-50.2 {an object keeps a class it mixes in when it changes its class} -setup {
+    oo::class create Mix50 {
+	method x {} {return x}
+    }
+    oo::class create Other50
+} -body {
+    Mix50 create obj
+    oo::objdefine obj mixin Mix50
+    oo::objdefine obj class Other50
+    set r [list [info class instances Mix50] [info class instances Other50]]
+    Mix50 destroy
+    lappend r [info commands obj]
+} -cleanup {
+    Other50 destroy
+    unset -nocomplain r
+} -result {::obj ::obj {}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

@@ -296,6 +296,33 @@ RecomputeClassCacheFlag(
 /*
  * ----------------------------------------------------------------------
  *
+ * HasMixin --
+ *
+ *	Whether an object mixes in a class. Such an object is in the class's
+ *	instance list through the mixin, even if the class is also its class.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+static inline bool
+HasMixin(
+    Object *oPtr,
+    Class *clsPtr)
+{
+    Tcl_Size i;
+    Class *mixinPtr;
+
+    FOREACH(mixinPtr, oPtr->mixins) {
+	if (mixinPtr == clsPtr) {
+	    return true;
+	}
+    }
+    return false;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
  * ReportAbuse --
  *
  *	Generate a message about a user doing something weird. If this was
@@ -489,10 +516,17 @@ TclOOObjectSetMixins(
     Class *mixinPtr;
     Tcl_Size i;
 
+    /*
+     * Every mixin holds a reference to its class. The object is in the
+     * instance list of its class once, also when it mixes that class in.
+     */
+
     if (numMixins == 0) {
 	if (oPtr->mixins.num != 0) {
 	    FOREACH(mixinPtr, oPtr->mixins) {
-		TclOORemoveFromInstances(oPtr, mixinPtr);
+		if (mixinPtr != oPtr->selfCls) {
+		    TclOORemoveFromInstances(oPtr, mixinPtr);
+		}
 		TclOODecrRefCount(mixinPtr->thisPtr);
 	    }
 	    Tcl_Free(oPtr->mixins.list);
@@ -519,13 +553,13 @@ TclOOObjectSetMixins(
 	FOREACH(mixinPtr, oPtr->mixins) {
 	    if (mixinPtr != oPtr->selfCls) {
 		TclOOAddToInstances(oPtr, mixinPtr);
-
-		/*
-		 * For the new copy created by memcpy().
-		 */
-
-		AddRef(mixinPtr->thisPtr);
 	    }
+
+	    /*
+	     * For the new copy created by memcpy().
+	     */
+
+	    AddRef(mixinPtr->thisPtr);
 	}
     }
     BumpInstanceEpoch(oPtr);
@@ -1781,11 +1815,20 @@ TclOODefineClassObjCmd(
     bool willBeClass = TclOOIsReachable(fPtr->classCls, clsPtr);
 
     if (oPtr->selfCls != clsPtr) {
-	TclOORemoveFromInstances(oPtr, oPtr->selfCls);
+	/*
+	 * The object stays in the instance list of a class it mixes in, and
+	 * is there once only.
+	 */
+
+	if (!HasMixin(oPtr, oPtr->selfCls)) {
+	    TclOORemoveFromInstances(oPtr, oPtr->selfCls);
+	}
 	TclOODecrRefCount(oPtr->selfCls->thisPtr);
 	oPtr->selfCls = clsPtr;
 	AddRef(oPtr->selfCls->thisPtr);
-	TclOOAddToInstances(oPtr, oPtr->selfCls);
+	if (!HasMixin(oPtr, oPtr->selfCls)) {
+	    TclOOAddToInstances(oPtr, oPtr->selfCls);
+	}
 
 	/*
 	 * Create or delete the class guts if necessary.
