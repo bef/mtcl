@@ -4260,6 +4260,42 @@ test interp-41.15 {half-created child seen from a delete trace} -setup {
 } -cleanup {
     interp delete $i
 } -result {0 1}
+test interp-41.16 {alias loop closed later through a namespace path} -constraints {
+    stdio unix
+} -body {
+    # Without the loop check ending, the alias creation spins forever in C:
+    # run it in a separate process and kill that after a timeout.
+    set f [open |[list [interpreter]] r+]
+    fconfigure $f -buffering line -blocking 0
+    puts $f {
+	interp create S -safe
+	puts [S eval {
+	    interp alias {} a {} b
+	    interp alias {} ::foo::b {} a
+	    namespace eval :: {namespace path ::foo}
+	    list [catch {interp alias {} c {} a} m] $m
+	}]
+	exit
+    }
+    set ::interp41 {}
+    fileevent $f readable [list apply {{f} {
+	if {[gets $f line] >= 0} {
+	    set ::interp41 $line
+	} elseif {[eof $f]} {
+	    set ::interp41 eof
+	}
+    }} $f]
+    set id [after 10000 {set ::interp41 timeout}]
+    vwait ::interp41
+    after cancel $id
+    if {$::interp41 eq "timeout"} {
+	exec kill -9 [pid $f]
+    }
+    catch {close $f}
+    set ::interp41
+} -cleanup {
+    unset -nocomplain ::interp41 f id
+} -result {1 {cannot define or rename alias "c": would create a loop}}
 test interp-41.20 {alias delete trace deletes the alias's target} -setup {
     set i [interp create -safe]
 } -body {

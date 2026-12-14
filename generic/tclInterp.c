@@ -1808,6 +1808,9 @@ TclPreventAliasLoop(
     Alias *aliasPtr, *nextAliasPtr;
     Tcl_Command aliasCmd;
     Command *aliasCmdPtr;
+    Command *markPtr = NULL;	/* For finding a loop that does not pass
+				 * through cmdPtr (Brent's algorithm). */
+    Tcl_Size steps = 0, power = 1;
 
     /*
      * If we are not creating or renaming an alias, then it is always OK to
@@ -1855,7 +1858,15 @@ TclPreventAliasLoop(
 	    return TCL_OK;
 	}
 	aliasCmdPtr = (Command *) aliasCmd;
-	if (aliasCmdPtr == cmdPtr) {
+
+	/*
+	 * Name resolution can change after an alias was checked (e.g. through
+	 * [namespace path]), so the chain can run into a loop that does not
+	 * pass through cmdPtr. Following it would never end; report it as a
+	 * loop too.
+	 */
+
+	if (aliasCmdPtr == cmdPtr || aliasCmdPtr == markPtr) {
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "cannot define or rename alias \"%s\": would create a loop",
 		    Tcl_GetCommandName(cmdInterp, cmd)));
@@ -1873,6 +1884,11 @@ TclPreventAliasLoop(
 	if (aliasCmdPtr->objProc2 != TclAliasObjCmd
 		&& aliasCmdPtr->objProc2 != TclLocalAliasObjCmd) {
 	    return TCL_OK;
+	}
+	if (++steps == power) {
+	    markPtr = aliasCmdPtr;
+	    power *= 2;
+	    steps = 0;
 	}
 	nextAliasPtr = (Alias *)aliasCmdPtr->objClientData2;
     }
