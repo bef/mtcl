@@ -5141,17 +5141,30 @@ TryPostBody(
 	    if (numElems> 0) {
 		Tcl_Obj *varName;
 
+		Tcl_Obj *setPtr;
+
+		/*
+		 * The names are elements of the caller's list, which a write
+		 * trace on the variable may convert to another type and so
+		 * free them: hold each name across the assignment.
+		 */
+
 		Tcl_ListObjIndex(NULL, info[3], 0, &varName);
-		if (Tcl_ObjSetVar2(interp, varName, NULL, resultObj,
-			TCL_LEAVE_ERR_MSG) == NULL) {
-		    Tcl_DecrRefCount(resultObj);
+		Tcl_IncrRefCount(varName);
+		setPtr = Tcl_ObjSetVar2(interp, varName, NULL, resultObj,
+			TCL_LEAVE_ERR_MSG);
+		Tcl_DecrRefCount(varName);
+		Tcl_DecrRefCount(resultObj);
+		if (setPtr == NULL) {
 		    goto handlerFailed;
 		}
-		Tcl_DecrRefCount(resultObj);
 		if (numElems> 1) {
 		    Tcl_ListObjIndex(NULL, info[3], 1, &varName);
-		    if (Tcl_ObjSetVar2(interp, varName, NULL, options,
-			    TCL_LEAVE_ERR_MSG) == NULL) {
+		    Tcl_IncrRefCount(varName);
+		    setPtr = Tcl_ObjSetVar2(interp, varName, NULL, options,
+			    TCL_LEAVE_ERR_MSG);
+		    Tcl_DecrRefCount(varName);
+		    if (setPtr == NULL) {
 			goto handlerFailed;
 		    }
 		}

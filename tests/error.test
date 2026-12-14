@@ -1277,6 +1277,24 @@ test error-22.8 {try trapless + finally + empty} -body {
 # -errorcode but code!=1 doesn't trap
 # throw negative case tests (no args, too many args, etc)
 
+test error-23.1 {try: a write trace converts the list of handler variables} -setup {
+    set name [string repeat a 40]
+    set ::vl [string cat $name " b"]
+    trace add variable $name write {apply {args {string length $::vl; error x}}}
+} -body {
+    list [catch {try {error boom} on error $::vl {}} msg] $msg
+} -cleanup {
+    unset -nocomplain $name name ::vl msg
+} -result [list 1 "can't set \"[string repeat a 40]\": x"]
+test error-23.2 {try: a write trace converts the list of handler variables, second name} -setup {
+    set ::vl [string cat res " " [string repeat o 40]]
+    trace add variable [string repeat o 40] write {apply {args {string length $::vl; error x}}}
+} -body {
+    list [catch {try {error boom} on error $::vl {}} msg] $msg $res
+} -cleanup {
+    unset -nocomplain [string repeat o 40] ::vl msg res
+} -result [list 1 "can't set \"[string repeat o 40]\": x" boom]
+
 }
 namespace delete ::tcl::test::error
 
