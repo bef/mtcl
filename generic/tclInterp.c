@@ -2608,7 +2608,12 @@ TclSetChildCancelFlags(
 	childPtr = (Child *) Tcl_GetHashValue(hPtr);
 	iPtr = (Interp *) childPtr->childInterp;
 
-	if (iPtr == NULL) {
+	/*
+	 * Skip a child whose command is gone: it is being deleted, and its
+	 * own child table may be gone already.
+	 */
+
+	if (iPtr == NULL || childPtr->interpCmd == NULL) {
 	    continue;
 	}
 
@@ -2666,6 +2671,13 @@ Tcl_GetInterpPath(
 	return TCL_ERROR;
     }
     iiPtr = INTERP_INFO(targetInterp);
+    if (iiPtr->child.childEntryPtr == NULL) {
+	/*
+	 * Not a child, or a deleted child that is detached from its parent.
+	 */
+
+	return TCL_ERROR;
+    }
     if (Tcl_GetInterpPath(interp, iiPtr->child.parentInterp) != TCL_OK) {
 	return TCL_ERROR;
     }
@@ -3162,9 +3174,11 @@ ChildObjCmdDeleteProc(
 				/* And for a child interp. */
 
     Tcl_HashEntry *hPtr;
+    Tcl_Interp *parentInterp;
 
     childPtr = &INTERP_INFO(childInterp)->child;
     hPtr = childPtr->childEntryPtr;
+    parentInterp = childPtr->parentInterp;
 
     /*
      * Set to NULL so that when the InterpInfo is cleaned up in the child it
@@ -3174,8 +3188,29 @@ ChildObjCmdDeleteProc(
 
     childPtr->interpCmd = NULL;
 
+    /*
+     * The child's delete callbacks and the delete traces of aliases to it
+     * can run scripts that delete the parent. Keep the parent until the
+     * child is unlinked from it.
+     */
+
+    Tcl_Preserve(parentInterp);
     if (childPtr->childInterp != NULL) {
+	TclHandle handle = TclHandlePreserve(((Interp *) childInterp)->handle);
+
 	Tcl_DeleteInterp(childPtr->childInterp);
+
+	/*
+	 * If the child is still in use, it is freed later, maybe after its
+	 * parent. Detach it now: its parent pointer and its entry in the
+	 * parent's table are not valid any longer.
+	 */
+
+	if (*handle != NULL) {
+	    childPtr->parentInterp = NULL;
+	    childPtr->childEntryPtr = NULL;
+	}
+	TclHandleRelease(handle);
     }
 
     /*
@@ -3185,6 +3220,7 @@ ChildObjCmdDeleteProc(
      */
 
     Tcl_DeleteHashEntry(hPtr);
+    Tcl_Release(parentInterp);
 }
 
 /*

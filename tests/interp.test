@@ -4082,6 +4082,19 @@ test interp-41.2 {limit callback removes itself and the next handler} -setup {
 } -cleanup {
     interp delete $i
 } -result {1 {command count limit exceeded} 0 {} {}}
+test interp-41.3 {alias target of a child deleted while it runs} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create T
+	interp alias {} foo T bar
+	interp alias T killme {} p
+	proc p {} {interp delete T; interp target {} foo}
+	list [catch {interp eval T killme} msg] $msg [interp exists T]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {target interpreter for alias "foo" in path "" is not my descendant} 0}
 test interp-41.4 {alias delete trace deletes another alias to the child} -setup {
     set i [interp create -safe]
 } -body {
@@ -4096,6 +4109,67 @@ test interp-41.4 {alias delete trace deletes another alias to the child} -setup 
 } -cleanup {
     interp delete $i
 } -result {}
+test interp-41.8 {eval in the parent while a child is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	for {set x 0} {$x < 12} {incr x} {
+	    interp create [list P c x$x]
+	}
+	interp alias {} a {P c} set
+	trace add command a delete {interp eval P list ;#}
+	interp delete {P c}
+	interp children P
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.9 {cancel in the parent while a child is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	for {set x 0} {$x < 12} {incr x} {
+	    interp create [list P c x$x]
+	}
+	interp alias {} a {P c} set
+	trace add command a delete {interp cancel P ;#}
+	interp delete {P c}
+	interp children P
+    }
+} -cleanup {
+    interp delete $i
+} -result {}
+test interp-41.10 {alias target of a child whose parent was deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	P eval {interp create G}
+	interp alias {P G} back {} kill
+	interp alias {} A {P G} back
+	proc kill {} {interp delete P; interp target {} A}
+	list [catch A m] $m [interp exists P]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {target interpreter for alias "A" in path "" is not my descendant} 0}
+test interp-41.14 {parent deleted while one of its children is deleted} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	interp create P
+	interp create {P c}
+	interp alias {} a {P c} set
+	trace add command a delete {interp delete P ;#}
+	list [catch {interp delete {P c}} m] $m [interp exists P]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 {} 0}
 test interp-41.20 {alias delete trace deletes the alias's target} -setup {
     set i [interp create -safe]
 } -body {
