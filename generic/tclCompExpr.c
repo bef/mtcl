@@ -2261,9 +2261,10 @@ ExecConstantExprTree(
     Tcl_Size index,
     Tcl_Obj *const **litObjvPtr)
 {
+    Interp *iPtr = (Interp *) interp;
     CompileEnv *envPtr;
     ByteCode *byteCodePtr;
-    int code;
+    int code, limitActive;
     NRE_callback *rootPtr = TOP_CB(interp);
 
     /*
@@ -2280,8 +2281,21 @@ ExecConstantExprTree(
     byteCodePtr = TclInitByteCode(envPtr);
     TclFreeCompileEnv(envPtr);
     TclStackFree(interp, envPtr);
+
+    /*
+     * The bytecode engine checks the interpreter's limits, which runs their
+     * handlers, but no script may run in the middle of a compilation: the
+     * compiler's callers don't hold what a script could delete (the
+     * procedure being compiled, its body, the command being compiled). The
+     * folded expression is short and runs no commands, so suspend the
+     * limits while it runs; they are checked as usual later.
+     */
+
+    limitActive = iPtr->limit.active;
+    iPtr->limit.active = 0;
     TclNRExecuteByteCode(interp, byteCodePtr);
     code = TclNRRunCallbacks(interp, TCL_OK, rootPtr);
+    iPtr->limit.active = limitActive;
     TclReleaseByteCode(byteCodePtr);
     return code;
 }

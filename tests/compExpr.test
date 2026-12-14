@@ -405,6 +405,38 @@ test compExpr-8.4 {TIP 582: expression comments} -setup {} -body {
 	+ $ghi
     }}]
 } -result {loadStk loadStk add}
+test compExpr-9.1 {limit handler during constant folding deletes the procedure} -setup {
+    interp create child
+    child eval {proc p {} {set x [expr {1+2}]; return $x}}
+    proc compExpr9cb {} {
+	interp limit child commands -value {}
+	child eval {rename p {}}
+    }
+} -body {
+    interp limit child commands -value [child eval {info cmdcount}] \
+	-granularity 1 -command compExpr9cb
+    list [catch {child eval p} msg] [child eval {info commands p}]
+} -cleanup {
+    interp delete child
+    rename compExpr9cb {}
+} -match glob -result {* {}}
+test compExpr-9.2 {limit handler during constant folding shimmers the lambda} -setup {
+    interp create child
+    child eval {set L {{} {set x [expr {1+2}]; return $x}}}
+    proc compExpr9cb {} {
+	interp limit child commands -value {}
+	child eval {llength $L}
+    }
+} -body {
+    interp limit child commands -value [child eval {info cmdcount}] \
+	-granularity 1 -command compExpr9cb
+    catch {child eval {apply $L}} msg
+    set msg
+} -cleanup {
+    interp delete child
+    rename compExpr9cb {}
+} -result 3
+
 
 # cleanup
 catch {unset a}

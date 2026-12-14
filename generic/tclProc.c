@@ -1558,10 +1558,34 @@ TclPushProcCallFrame(
 	    goto doCompilation;
 	}
     } else {
+	Tcl_Obj *bodyPtr;
+
     doCompilation:
-	result = TclProcCompileProc(interp, procPtr, procPtr->bodyPtr, nsPtr,
+	/*
+	 * Compiling may run scripts (constant folding in limits handlers,
+	 * loading of compilers), which may delete the procedure or shimmer
+	 * the lambda term: hold both across the compilation, and fail if
+	 * only this reference is left.
+	 */
+
+	procPtr->refCount++;
+	bodyPtr = procPtr->bodyPtr;
+	Tcl_IncrRefCount(bodyPtr);
+	result = TclProcCompileProc(interp, procPtr, bodyPtr, nsPtr,
 		(isLambda ? "body of lambda term" : "body of proc"),
 		TclGetString(objv[isLambda]));
+	Tcl_DecrRefCount(bodyPtr);
+	if (procPtr->refCount-- <= 1) {
+	    TclProcCleanupProc(procPtr);
+	    if (result == TCL_OK) {
+		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+			"%s deleted while it was compiled",
+			(isLambda ? "lambda term" : "procedure")));
+		Tcl_SetErrorCode(interp, "TCL", "OPERATION", "PROC",
+			"DELETED", (char *)NULL);
+	    }
+	    return TCL_ERROR;
+	}
 	if (result != TCL_OK) {
 	    return result;
 	}
