@@ -4389,9 +4389,10 @@ ArrayUnsetCmd(
     Var *varPtr, *varPtr2, *protectedVarPtr;
     Tcl_Obj *varNameObj, *patternObj, *nameObj;
     Tcl_HashSearch search;
+    TclVarHashTable *tablePtr;
     const char *pattern;
     int unsetFlags = 0;		/* Should this be TCL_LEAVE_ERR_MSG? */
-    int isArray;
+    int isArray, result = TCL_OK;
 
     switch (objc) {
     case 2:
@@ -4443,10 +4444,19 @@ ArrayUnsetCmd(
      * in the array will not be scrubbed until we have dealt with it. This
      * stops the overall iterator from ending up pointing into deallocated
      * memory. [Bug 2939073]
+     *
+     * An unset trace may also unset the whole array, which frees its table
+     * and, without a hold, the array variable: hold the variable, and stop
+     * once it no longer has this table (a new table may get the same
+     * address, but not the elements of the old one).
      */
 
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)++;
+    }
+    tablePtr = varPtr->value.tablePtr;
     protectedVarPtr = NULL;
-    for (varPtr2=VarHashFirstVar(varPtr->value.tablePtr, &search);
+    for (varPtr2=VarHashFirstVar(tablePtr, &search);
 	    varPtr2!=NULL ; varPtr2=VarHashNextVar(&search)) {
 	/*
 	 * Drop the extra ref immediately. We don't need to free it at this
@@ -4481,22 +4491,32 @@ ArrayUnsetCmd(
 	}
 
 	nameObj = VarHashGetKey(varPtr2);
-	if (Tcl_StringMatch(TclGetString(nameObj), pattern)
-		&& TclPtrUnsetVarIdx(interp, varPtr2, varPtr, varNameObj,
-			nameObj, unsetFlags, -1) != TCL_OK) {
+	if (!Tcl_StringMatch(TclGetString(nameObj), pattern)) {
+	    continue;
+	}
+	result = TclPtrUnsetVarIdx(interp, varPtr2, varPtr, varNameObj,
+		nameObj, unsetFlags, -1);
+	if (result != TCL_OK || !TclIsVarArray(varPtr)
+		|| (varPtr->value.tablePtr != tablePtr)
+		|| (protectedVarPtr && TclIsVarDeadHash(protectedVarPtr))) {
 	    /*
 	     * If we incremented a refcount, we must decrement it here as we
-	     * will not be coming back properly due to the error.
+	     * will not be coming back properly due to the error or because
+	     * the array is gone.
 	     */
 
 	    if (protectedVarPtr) {
 		VarHashRefCount(protectedVarPtr)--;
-		CleanupVar(protectedVarPtr, varPtr);
+		CleanupVar(protectedVarPtr, NULL);
 	    }
-	    return TCL_ERROR;
+	    break;
 	}
     }
-    return TCL_OK;
+    if (TclIsVarInHash(varPtr)) {
+	VarHashRefCount(varPtr)--;
+	CleanupVar(varPtr, NULL);
+    }
+    return result;
 }
 
 /*

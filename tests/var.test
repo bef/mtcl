@@ -2326,6 +2326,27 @@ test var-32.3 {array for: a dropped link frees an element} -body {
 } -cleanup {
     unset -nocomplain a L z i order k v res
 } -result x
+test var-32.4 {array unset with a pattern: element trace unsets the array} -body {
+    unset -nocomplain a
+    array set a {x1 1 x2 2 x3 3}
+    trace add variable a(x1) unset {unset -nocomplain a;#}
+    trace add variable a(x2) unset {unset -nocomplain a;#}
+    trace add variable a(x3) unset {unset -nocomplain a;#}
+    array unset a x*
+    info exists a
+} -cleanup {
+    unset -nocomplain a
+} -result 0
+test var-32.5 {array unset with a pattern: element trace unsets the array in a proc} -body {
+    apply {{} {
+	array set a {x1 1 x2 2 x3 3}
+	trace add variable a(x1) unset {unset -nocomplain a;#}
+	trace add variable a(x2) unset {unset -nocomplain a;#}
+	trace add variable a(x3) unset {unset -nocomplain a;#}
+	array unset a x*
+	info exists a
+    }}
+} -result 0
 
 
 catch {namespace delete ns}
