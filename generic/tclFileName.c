@@ -1888,7 +1888,13 @@ TclGlob(
 	    const char *oldStr = TclGetStringFromObj(objv[i], &len);
 	    Tcl_Obj *elem;
 
-	    if (len == prefixLen) {
+	    /*
+	     * An element no longer than the prefix (plus the separator that
+	     * prefixLen counts) is the directory itself, for example with an
+	     * empty pattern; there is no tail to slice off.
+	     */
+
+	    if (len <= prefixLen) {
 		if ((pattern[0] == '\0')
 			|| (strchr(separators, pattern[0]) == NULL)) {
 		    TclNewLiteralStringObj(elem, ".");

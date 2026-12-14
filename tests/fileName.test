@@ -1709,6 +1709,21 @@ test fileName-20.11 {glob dir with undecodable file names} -setup {
     lappend result [file exists [lindex [glob *] 0]]
 } -result {1 1}
 
+test fileName-21.1 {glob -tails, empty pattern: the directory itself} -setup {
+    set d [makeDirectory fileName-21.1]
+} -body {
+    glob -directory $d -tails {}
+} -cleanup {
+    removeDirectory fileName-21.1
+} -result .
+test fileName-21.2 {glob -tails -types d, empty pattern} -setup {
+    set d [makeDirectory fileName-21.2]
+} -body {
+    glob -directory $d -tails -types d {}
+} -cleanup {
+    removeDirectory fileName-21.2
+} -result .
+
 apply [list {} {
     test fileName-6d4e9d1af5bf5b7d {
 	memory leak in SetFsPathFromAny
