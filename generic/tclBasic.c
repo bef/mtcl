@@ -3893,7 +3893,7 @@ CallCommandTraces(
 	if (!(tracePtr->flags & flags)) {
 	    continue;
 	}
-	cmdPtr->flags |= tracePtr->flags;
+	cmdPtr->flags |= tracePtr->flags & (TCL_TRACE_RENAME|TCL_TRACE_DELETE);
 	if (oldName == NULL) {
 	    TclNewObj(oldNamePtr);
 	    Tcl_IncrRefCount(oldNamePtr);
@@ -3907,7 +3907,7 @@ CallCommandTraces(
 	}
 	tracePtr->traceProc(tracePtr->clientData, (Tcl_Interp *) iPtr,
 		oldName, newName, flags);
-	cmdPtr->flags &= ~tracePtr->flags;
+	cmdPtr->flags &= ~(tracePtr->flags & (TCL_TRACE_RENAME|TCL_TRACE_DELETE));
 	if (tracePtr->refCount-- <= 1) {
 	    Tcl_Free(tracePtr);
 	}
