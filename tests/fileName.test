@@ -1745,6 +1745,14 @@ test fileName-21.9 {glob: Windows drive prefix ending in one backslash} -constra
 } -cleanup {
     testsetplatform $platform
 } -result {}
+test fileName-21.5 {glob: directory name with a NUL} -constraints unix -setup {
+    set d [makeDirectory fileName-21.5]
+    makeFile {} f21.5 $d
+} -body {
+    glob -nocomplain -directory $d\u0000x *
+} -cleanup {
+    removeDirectory fileName-21.5
+} -result {}
 
 apply [list {} {
     test fileName-6d4e9d1af5bf5b7d {
