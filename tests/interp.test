@@ -3869,6 +3869,39 @@ test interp-38.8 {interp debug basic setup} -body {
 } -returnCodes {
     error
 } -result {wrong # args: should be "interp debug path ?-frame ?bool??"}
+test interp-38.9 {interp debug: a safe interp can't switch on its own frame debugging} -setup {
+    interp create -safe a
+} -body {
+    list [catch {a eval {interp debug {} -frame 1}} msg opts] $msg \
+	[dict get $opts -errorcode] [interp debug a]
+} -cleanup {
+    interp delete a
+} -result {1 {permission denied: safe interpreters cannot change debugging} {TCL OPERATION INTERP UNSAFE} {-frame 0}}
+test interp-38.10 {interp debug: a safe interp can't change its child's debugging} -setup {
+    interp create -safe a
+    a eval {interp create b}
+} -body {
+    list [catch {a eval {interp debug b -frame 1}} msg] $msg \
+	[catch {a eval {b debug -frame 1}} msg] $msg [interp debug {a b}]
+} -cleanup {
+    interp delete a
+} -result {1 {permission denied: safe interpreters cannot change debugging} 1 {permission denied: safe interpreters cannot change debugging} {-frame 0}}
+test interp-38.11 {interp debug: a safe interp can still query} -setup {
+    interp create -safe a
+    a eval {interp create b}
+    interp debug {a b} -frame 1
+} -body {
+    a eval {list [interp debug {}] [interp debug b -frame] [b debug]}
+} -cleanup {
+    interp delete a
+} -result {{-frame 0} 1 {-frame 1}}
+test interp-38.12 {interp debug: a trusted parent can switch on a safe child's debugging} -setup {
+    interp create -safe a
+} -body {
+    list [a debug -frame 1] [a eval {interp debug {}}]
+} -cleanup {
+    interp delete a
+} -result {1 {-frame 1}}
 
 test interp-39.1 {interp set: syntax} -returnCodes error -body {
     interp set {}

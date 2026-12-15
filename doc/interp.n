@@ -248,6 +248,9 @@ execution of all commands.
 Note that once it is on, this flag cannot be switched back off: such
 attempts are silently ignored. This is needed to maintain the
 consistency of the underlying interpreter's state.
+.PP
+A safe interpreter may query the setting but not change it, neither
+its own nor that of its children.
 .RE
 .\" METHOD: delete
 .TP

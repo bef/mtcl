@@ -3352,6 +3352,14 @@ ChildDebugCmd(
 	}
 	if (debugType == DEBUG_TYPE_FRAME) {
 	    if (objc == 2) { /* set */
+		if (Tcl_IsSafe(interp)) {
+		    Tcl_SetObjResult(interp, Tcl_NewStringObj("permission "
+			    "denied: safe interpreters cannot change debugging",
+			    -1));
+		    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "INTERP",
+			    "UNSAFE", (char *)NULL);
+		    return TCL_ERROR;
+		}
 		if (Tcl_GetBooleanFromObj(interp, objv[1], &debugType)
 			!= TCL_OK) {
 		    return TCL_ERROR;
