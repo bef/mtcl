@@ -345,9 +345,9 @@ TclOOGetHooks(
  *	tcl::oo, which provides both. A safe interpreter loads tcl::oo
  *	through its nearest ancestor that is not safe (TclModuleRequire). Any
  *	other interpreter takes the package's own [package ifneeded] entry
- *	from the core modules installed for this build (TclRegisterCoreModules,
- *	with a build ID), or else looks for it with the [package unknown]
- *	handler, as [package require] does, and runs it.
+ *	from the core modules of this build (TclRegisterCoreModules, when it
+ *	finds their directory), or else looks for it with the [package
+ *	unknown] handler, as [package require] does, and runs it.
  *
  * Results:
  *	A standard Tcl result.
@@ -400,7 +400,7 @@ OoLoadObjCmd(
      * for tcl::oo replaces this one, and then no scan is needed.
      */
 
-#ifdef TCL_REGISTER_CORE_MODULES
+#ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp);
     cmdObj = Tcl_NewStringObj(
 	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);

@@ -3921,23 +3921,32 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 #ifdef TCL_HAVE_BUILD_ID
 /*
  * The build ID (modular-tcl's tools/build.sh, tclBuildId.h), kept as
- * interpreter AssocData under this key (tclPkgConfig.c), and the loading of
- * the core modules that tools/install.sh put into core-<build ID>/ of the
- * script library (tclPkg.c).
+ * interpreter AssocData under this key (tclPkgConfig.c).
  */
 
 #define TCL_BUILD_ID_KEY "tcl::buildid"
+#endif
 
+#ifdef TCL_HAVE_CORE_MODULES
 /*
- * Only a script library on a file system (TCL_CORE_MODULE_DIR, which
- * tools/build.sh sets for profiles with --disable-zipfs) can have a
- * core-<build ID>/ directory.
+ * The core modules of this build (modular-tcl's tools/build.sh, which
+ * writes their table to tclCoreModules.h): modules built from the core's
+ * sources, static or shared. The core registers the [package ifneeded]
+ * entries of the shared ones and requires them by their exact version
+ * (tclPkg.c).
  */
 
-#   ifdef TCL_CORE_MODULE_DIR
-#	define TCL_REGISTER_CORE_MODULES 1
+typedef struct {
+    const char *package;	/* Package name, such as "tcl::regexp". */
+    const char *version;	/* Its version, required exactly. */
+    const char *prefix;		/* Prefix of its init functions, for
+				 * [load]. */
+    const char *name;		/* Module name: the directory and file name
+				 * of a shared module. */
+    int isStatic;		/* Linked into the application. */
+} TclCoreModuleInfo;
+MODULE_SCOPE const TclCoreModuleInfo *TclFindCoreModule(const char *package);
 MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
-#   endif
 #endif
 
 #ifdef TCL_MOD_UNICODE

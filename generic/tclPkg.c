@@ -556,6 +556,14 @@ PkgRequireCoreStep2(
     Tcl_Obj **const reqv = (Tcl_Obj **)data[2];
     const char *name = reqPtr->name; /* Name of desired package. */
 
+#ifdef TCL_HAVE_CORE_MODULES
+    /*
+     * The handler may have sourced a pkgIndex.tcl that replaced the entry
+     * of a core module: register the core's own again.
+     */
+
+    TclRegisterCoreModules(interp);
+#endif
     if ((result != TCL_OK) && (result != TCL_ERROR)) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		"bad return code: %d", result));
@@ -2355,22 +2363,195 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
-#ifdef TCL_REGISTER_CORE_MODULES
+#ifdef TCL_HAVE_CORE_MODULES
+/*
+ * The core modules of this build (tclCoreModules.h, written by modular-tcl's
+ * tools/build.sh), ended by an entry without a package.
+ */
+
+#include "tclCoreModules.h"
+
+static const TclCoreModuleInfo coreModules[] = {
+    TCL_CORE_MODULE_TABLE
+    {NULL, NULL, NULL, NULL, 0}
+};
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclFindCoreModule --
+ *
+ *	Looks a package up among the core modules of this build.
+ *
+ * Results:
+ *	Its entry, or NULL if the package is not a core module of this build.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+const TclCoreModuleInfo *
+TclFindCoreModule(
+    const char *package)
+{
+    const TclCoreModuleInfo *infoPtr;
+
+    for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
+	if (strcmp(infoPtr->package, package) == 0) {
+	    return infoPtr;
+	}
+    }
+    return NULL;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ExistingDir --
+ *
+ *	Joins a path and a relative one, if given, and checks that the result
+ *	is a directory.
+ *
+ * Results:
+ *	The directory, with a reference for the caller, or NULL if it is not
+ *	a directory.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static Tcl_Obj *
+ExistingDir(
+    Tcl_Obj *pathObj,
+    Tcl_Obj *relObj)		/* Joined to pathObj; may be NULL. */
+{
+    Tcl_StatBuf buf;
+    Tcl_Obj *dirObj = pathObj;
+
+    if (relObj != NULL) {
+	dirObj = Tcl_FSJoinToPath(pathObj, 1, &relObj);
+    }
+    Tcl_IncrRefCount(dirObj);
+    if (Tcl_FSStat(dirObj, &buf) == 0 && S_ISDIR(buf.st_mode)) {
+	return dirObj;
+    }
+    Tcl_DecrRefCount(dirObj);
+    return NULL;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * CoreModuleDir --
+ *
+ *	Finds the directory of the shared core modules of this build, which
+ *	has a directory <name> for each with <name><shared library suffix> in
+ *	it. The first of these that is a directory: the environment variable
+ *	TCL_CORE_MODULE_DIR (a build tree, whose pkgs/ has that layout);
+ *	core-<build ID> in [info library], unless the library is in zipfs
+ *	(modular-tcl's tools/install.sh puts the modules there); core-<build
+ *	ID> in the configured install directory of the script library (the
+ *	modules belong to the binary, while TCL_LIBRARY may point at another
+ *	script library, such as the source tree's in TEA's make test).
+ *
+ * Results:
+ *	The directory, with a reference for the caller, or NULL if there is
+ *	none.
+ *
+ * Side effects:
+ *	May change the interpreter's result.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static Tcl_Obj *
+CoreModuleDir(
+    Tcl_Interp *interp)
+{
+    Tcl_DString ds;
+    const char *value;
+    Tcl_Obj *pathObj, *normObj, *dirObj = NULL;
+#ifdef TCL_HAVE_BUILD_ID
+    const char *id;
+    Tcl_Obj *subObj, *objv[3];
+    int i, code;
+#endif
+
+    value = TclGetEnv("TCL_CORE_MODULE_DIR", &ds);
+    if (value != NULL) {
+	pathObj = Tcl_NewStringObj(value, Tcl_DStringLength(&ds));
+	Tcl_DStringFree(&ds);
+	Tcl_IncrRefCount(pathObj);
+
+	/*
+	 * Absolute, so that a later [cd] doesn't change what the entries
+	 * load.
+	 */
+
+	normObj = Tcl_FSGetNormalizedPath(NULL, pathObj);
+	if (normObj != NULL) {
+	    dirObj = ExistingDir(normObj, NULL);
+	}
+	Tcl_DecrRefCount(pathObj);
+	if (dirObj != NULL) {
+	    return dirObj;
+	}
+    }
+#ifdef TCL_HAVE_BUILD_ID
+    id = (const char *) Tcl_GetAssocData(interp, TCL_BUILD_ID_KEY, NULL);
+    if (id == NULL) {
+	return NULL;
+    }
+    subObj = Tcl_ObjPrintf("core-%s", id);
+    Tcl_IncrRefCount(subObj);
+    pathObj = Tcl_GetVar2Ex(interp, "tcl_library", NULL, TCL_GLOBAL_ONLY);
+    if (pathObj != NULL
+	    && strncmp(TclGetString(pathObj), "//zipfs:/", 9) != 0) {
+	dirObj = ExistingDir(pathObj, subObj);
+    }
+    if (dirObj == NULL) {
+	objv[0] = Tcl_NewStringObj("::tcl::pkgconfig", TCL_AUTO_LENGTH);
+	objv[1] = Tcl_NewStringObj("get", TCL_AUTO_LENGTH);
+	objv[2] = Tcl_NewStringObj("scriptdir,install", TCL_AUTO_LENGTH);
+	for (i = 0; i < 3; i++) {
+	    Tcl_IncrRefCount(objv[i]);
+	}
+	code = Tcl_EvalObjv(interp, 3, objv, TCL_EVAL_GLOBAL);
+	for (i = 0; i < 3; i++) {
+	    Tcl_DecrRefCount(objv[i]);
+	}
+	if (code == TCL_OK) {
+	    pathObj = Tcl_GetObjResult(interp);
+	    Tcl_IncrRefCount(pathObj);
+	    dirObj = ExistingDir(pathObj, subObj);
+	    Tcl_DecrRefCount(pathObj);
+	}
+    }
+    Tcl_DecrRefCount(subObj);
+#else
+    (void) interp;
+#endif
+    return dirObj;
+}
+
 /*
  *----------------------------------------------------------------------
  *
  * TclRegisterCoreModules --
  *
- *	Registers the [package ifneeded] entries of the core modules that
- *	modular-tcl's tools/install.sh installed for this build: sources
- *	core-<build ID>/pkgIndex.tcl of [info library] or, if that has none,
- *	of the configured install directory of the script library (the
- *	modules belong to the binary, while TCL_LIBRARY may point at another
- *	script library, such as the source tree's in TEA's make test), with
- *	dir set to its directory. Its entries replace the ones that the
+ *	Registers the [package ifneeded] entries of the shared core modules
+ *	of this build: [load <dir>/<name>/<name><suffix> <prefix>], with the
+ *	directory that CoreModuleDir finds. They replace the entries that the
  *	[package unknown] handler registered for the same versions, such as
- *	those of a module built for another core found on the package path.
- *	Does nothing in a safe interpreter.
+ *	those of a module built for another core found on the package path;
+ *	the core requires its modules by their exact version, so a higher
+ *	version does not count. Nothing is registered if there is no such
+ *	directory, and nothing in a safe interpreter. Static core modules
+ *	keep their pkgIndex.tcl in the zip.
  *
  * Results:
  *	None; errors are ignored.
@@ -2385,33 +2566,52 @@ void
 TclRegisterCoreModules(
     Tcl_Interp *interp)
 {
-    const char *id;
+    const TclCoreModuleInfo *infoPtr;
     Tcl_InterpState state;
-    Tcl_Obj *scriptObj;
+    Tcl_Obj *dirObj, *objv[5], *loadv[3], *pathv[2];
+    int i;
 
     if (Tcl_IsSafe(interp)) {
 	return;
     }
-    id = (const char *) Tcl_GetAssocData(interp, TCL_BUILD_ID_KEY, NULL);
-    if (id == NULL) {
-	return;
-    }
-    scriptObj = Tcl_ObjPrintf("::apply {{install id} {"
-	    "set dirs {}; "
-	    "if {![::catch {::info library} lib]} {"
-	    "::lappend dirs [::file join $lib core-$id]}; "
-	    "::lappend dirs [::file join $install core-$id]; "
-	    "foreach dir $dirs {"
-	    "if {[::file isfile [::file join $dir pkgIndex.tcl]]} {"
-	    "::source -encoding utf-8 [::file join $dir pkgIndex.tcl]; return"
-	    "}}}} [::tcl::pkgconfig get scriptdir,install] %s", id);
-    Tcl_IncrRefCount(scriptObj);
     state = Tcl_SaveInterpState(interp, TCL_OK);
-    (void) Tcl_EvalObjEx(interp, scriptObj, TCL_EVAL_GLOBAL);
+    dirObj = CoreModuleDir(interp);
+    if (dirObj != NULL) {
+	objv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
+	objv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
+	Tcl_IncrRefCount(objv[0]);
+	Tcl_IncrRefCount(objv[1]);
+	for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
+	    if (infoPtr->isStatic) {
+		continue;
+	    }
+	    pathv[0] = Tcl_NewStringObj(infoPtr->name, TCL_AUTO_LENGTH);
+	    pathv[1] = Tcl_ObjPrintf("%s%s", infoPtr->name, TCL_SHLIB_EXT);
+	    Tcl_IncrRefCount(pathv[0]);
+	    Tcl_IncrRefCount(pathv[1]);
+	    loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
+	    loadv[1] = Tcl_FSJoinToPath(dirObj, 2, pathv);
+	    loadv[2] = Tcl_NewStringObj(infoPtr->prefix, TCL_AUTO_LENGTH);
+	    objv[2] = Tcl_NewStringObj(infoPtr->package, TCL_AUTO_LENGTH);
+	    objv[3] = Tcl_NewStringObj(infoPtr->version, TCL_AUTO_LENGTH);
+	    objv[4] = Tcl_NewListObj(3, loadv);
+	    for (i = 2; i < 5; i++) {
+		Tcl_IncrRefCount(objv[i]);
+	    }
+	    Tcl_DecrRefCount(pathv[0]);
+	    Tcl_DecrRefCount(pathv[1]);
+	    (void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
+	    for (i = 2; i < 5; i++) {
+		Tcl_DecrRefCount(objv[i]);
+	    }
+	}
+	Tcl_DecrRefCount(objv[0]);
+	Tcl_DecrRefCount(objv[1]);
+	Tcl_DecrRefCount(dirObj);
+    }
     (void) Tcl_RestoreInterpState(interp, state);
-    Tcl_DecrRefCount(scriptObj);
 }
-#endif /* TCL_REGISTER_CORE_MODULES */
+#endif /* TCL_HAVE_CORE_MODULES */
 
 #ifdef TCL_MOD_HELPERS
 /*
@@ -2493,19 +2693,33 @@ ModuleLoadInterp(
     Tcl_Interp *loader = interp;
     Tcl_InterpState state;
     Tcl_Obj *objv[4];
-    int code, i;
+    const char *version = NULL;
+    int code, i, exact = 0;
+#ifdef TCL_HAVE_CORE_MODULES
+    const TclCoreModuleInfo *infoPtr = TclFindCoreModule(modPtr->package);
+
+    /*
+     * A core module must be the one built for this core: its own version,
+     * not the highest registered.
+     */
+
+    if (infoPtr != NULL) {
+	version = infoPtr->version;
+	exact = 1;
+    }
+#endif
 
     while (loader != NULL && Tcl_IsSafe(loader)) {
 	loader = Tcl_GetParent(loader);
     }
-#ifdef TCL_REGISTER_CORE_MODULES
+#ifdef TCL_HAVE_CORE_MODULES
     if (loader != NULL) {
 	TclRegisterCoreModules(loader);
     }
 #endif
     if (loader == interp) {
-	return (Tcl_PkgRequireEx(interp, modPtr->package, NULL, 0, NULL)
-		== NULL) ? TCL_ERROR : TCL_OK;
+	return (Tcl_PkgRequireEx(interp, modPtr->package, version, exact,
+		NULL) == NULL) ? TCL_ERROR : TCL_OK;
     }
     if (loader == NULL) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
@@ -2516,7 +2730,7 @@ ModuleLoadInterp(
     }
 
     state = Tcl_SaveInterpState(loader, TCL_OK);
-    code = (Tcl_PkgRequireEx(loader, modPtr->package, NULL, 0, NULL)
+    code = (Tcl_PkgRequireEx(loader, modPtr->package, version, exact, NULL)
 	    == NULL) ? TCL_ERROR : TCL_OK;
     if (code == TCL_OK) {
 	code = Tcl_GetInterpPath(loader, interp);

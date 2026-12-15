@@ -135,6 +135,15 @@
 #   include "tclBuildId.h"
 #endif
 
+/*
+ * The core modules of the build (modular-tcl's tools/build.sh, which writes
+ * tclCoreModules.h): their package names, for scripts and tests.
+ */
+
+#ifdef TCL_HAVE_CORE_MODULES
+#   include "tclCoreModules.h"
+#endif
+
 static Tcl_Config const cfg[] = {
     {"debug",			CFG_DEBUG},
     {"threaded",		CFG_THREADED},
@@ -166,6 +175,9 @@ static Tcl_Config const cfg[] = {
 
 #ifdef TCL_HAVE_BUILD_ID
     {"buildid",			TCL_BUILD_ID},
+#endif
+#ifdef TCL_HAVE_CORE_MODULES
+    {"coremodules",		TCL_CORE_MODULE_NAMES},
 #endif
 
     /* Last entry, closes the array */

@@ -1,0 +1,138 @@
+# Tests for the core modules of a modular-tcl build (modules with
+# core_cflags that are static or shared): the core registers a [package
+# ifneeded] entry for each shared core module in C at startup
+# (TclRegisterCoreModules), requires them by their exact version and
+# registers the entries again after every [package unknown] run, so that a
+# pkgIndex.tcl found by the scan cannot replace them. The directory of the
+# shared modules: env(TCL_CORE_MODULE_DIR), then core-<build id> in [info
+# library] unless the library is in zipfs, then core-<build id> in the
+# configured install directory of the script library.
+#
+# Each test runs a script file in a new process, with TCL_CORE_MODULE_DIR
+# and TCLLIBPATH as the test process has them unless the test sets them.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# A build with core modules (tools/build.sh, TCL_HAVE_CORE_MODULES) that
+# has tcl::regexp as one.
+testConstraint coreModules [expr {
+    ![catch {::tcl::pkgconfig get coremodules} m] && "tcl::regexp" in $m
+}]
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+# No core-<build id> directory besides TCL_CORE_MODULE_DIR: not in an
+# installed tree, where [info library] or the install directory has one.
+testConstraint noCoreDir [expr {
+    [catch {::tcl::pkgconfig get buildid} id] || (
+	![file isdirectory [file join [info library] core-$id]] &&
+	![file isdirectory [file join [::tcl::pkgconfig get scriptdir,install] core-$id]])
+}]
+
+# The plain tclsh next to the test shell where there is one: the tcltest
+# application sets up TclOO at startup, which may scan for packages.
+set freshShell [file join [file dirname [interpreter]] tclsh]
+if {![file executable $freshShell]} {
+    set freshShell [interpreter]
+}
+
+# runCore <script> ?<env>?: runs a script file in a new process and returns
+# its output (stdout and stderr). <env> is a dictionary of environment
+# variables to set for it; an empty value unsets the variable. (A script
+# file, not stdin: a tclsh reading a script from stdin loads the
+# autoloader's index with the standard init.tcl.)
+proc runCore {script {envChanges {}}} {
+    set saved [array get ::env]
+    set f [makeFile $script pkgcore-fresh.tcl]
+    try {
+	dict for {name value} $envChanges {
+	    if {$value eq ""} {
+		unset -nocomplain ::env($name)
+	    } else {
+		set ::env($name) $value
+	    }
+	}
+	return [exec $::freshShell $f 2>@1]
+    } finally {
+	dict for {name value} $envChanges {
+	    unset -nocomplain ::env($name)
+	}
+	array set ::env $saved
+	removeFile pkgcore-fresh.tcl
+    }
+}
+
+set shlib [info sharedlibextension]
+
+test pkgcore-1.1 {shared core module: entry registered at startup} -constraints {
+    coreModules freshProcess
+} -body {
+    runCore {puts [package ifneeded tcl::regexp 1.0]}
+} -match glob -result "load *regexp/regexp$shlib Regexp"
+
+test pkgcore-1.2 {first use of a shared core module runs no package scripts} -constraints {
+    coreModules freshProcess
+} -body {
+    runCore {
+	puts [regexp a+b aab]
+	puts [list [info procs ::tclPkgUnknown] [info exists ::auto_index]]
+    }
+} -result "1\n{} 0"
+
+test pkgcore-1.3 {registered version before any use} -constraints {
+    coreModules freshProcess
+} -body {
+    runCore {puts [package versions tcl::regexp]}
+} -result 1.0
+
+test pkgcore-1.4 {pinned: a higher version from the scan is not used} -constraints {
+    coreModules freshProcess
+} -setup {
+    set dir [makeDirectory pkgcore-stray]
+    makeFile {package ifneeded tcl::regexp 9.9 {error stray}} pkgIndex.tcl $dir
+} -body {
+    runCore {
+	catch {package require nosuch}
+	if {[catch {regexp a a} m]} {puts "error: $m"} else {puts $m}
+    } [list TCLLIBPATH [list $dir]]
+} -cleanup {
+    removeDirectory pkgcore-stray
+} -result 1
+
+test pkgcore-1.5 {re-asserted after the scan: same version from a pkgIndex.tcl} -constraints {
+    coreModules freshProcess
+} -setup {
+    set dir [makeDirectory pkgcore-stray]
+    makeFile {package ifneeded tcl::regexp 1.0 {error stray}} pkgIndex.tcl $dir
+} -body {
+    runCore {
+	catch {package require nosuch}
+	puts [package ifneeded tcl::regexp 1.0]
+    } [list TCLLIBPATH [list $dir]]
+} -cleanup {
+    removeDirectory pkgcore-stray
+} -match glob -result "load *regexp/regexp$shlib Regexp"
+
+test pkgcore-1.6 {no core module directory: no entry, the scan finds nothing} -constraints {
+    coreModules freshProcess noCoreDir
+} -body {
+    runCore {
+	catch {regexp a a} m
+	puts $m
+    } [list TCL_CORE_MODULE_DIR [file join [temporaryDirectory] pkgcore-nosuch] \
+	TCLLIBPATH {}]
+} -match glob -result {can't find package tcl::regexp*}
+
+# cleanup
+unset -nocomplain dir shlib freshShell
+rename runCore {}
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# End:
