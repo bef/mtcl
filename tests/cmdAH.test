@@ -22,6 +22,7 @@ testConstraint testchmod       [llength [info commands testchmod]]
 testConstraint testsetplatform [llength [info commands testsetplatform]]
 testConstraint testvolumetype  [llength [info commands testvolumetype]]
 testConstraint testbytestring [llength [info commands testbytestring]]
+testConstraint testlocale [llength [info commands testlocale]]
 testConstraint time64bit [expr {
     ([llength [info command testsize]] ?
 	[testsize st_mtime] : $::tcl_platform(pointerSize)) >= 8
@@ -2207,6 +2208,23 @@ catch {close $newFileId}
 
 interp delete safeInterp
 interp delete simpleInterp
+
+test cmdAH-34.1 {encoding user leaves the process locale alone} -constraints {
+    unix testlocale
+} -setup {
+    set old [list [testlocale ctype] [array get ::env LC_ALL]]
+    set ::env(LC_ALL) C.UTF-8
+    testlocale ctype C
+    set i [interp create -safe]
+} -body {
+    list [$i eval {::tcl::encoding::user}] [testlocale ctype]
+} -cleanup {
+    interp delete $i
+    unset ::env(LC_ALL)
+    array set ::env [lindex $old 1]
+    testlocale ctype [lindex $old 0]
+    unset i old
+} -result {utf-8 C}
 
 # cleanup
 catch {testsetplatform $platform}

@@ -630,6 +630,25 @@ Tcl_GetEncodingNameFromEnvironment(
 
 #ifdef HAVE_LANGINFO
     Tcl_DStringInit(&ds);
+
+#if defined(LC_CTYPE_MASK) && !defined(WEAK_IMPORT_NL_LANGINFO)
+    /*
+     * Where there are locale objects (POSIX.1-2008), read the codeset of
+     * the environment's locale from one and leave the process-global locale
+     * alone: it belongs to the application, and safe interpreters reach
+     * this through [encoding user].
+     */
+
+    bool haveLocale = false;
+    locale_t envLocale = newlocale(LC_CTYPE_MASK, "", (locale_t) 0);
+
+    if (envLocale != (locale_t) 0) {
+	Tcl_DStringAppend(&ds, nl_langinfo_l(CODESET, envLocale),
+		TCL_INDEX_NONE);
+	freelocale(envLocale);
+	haveLocale = true;
+    }
+#else
     /*
      * setlocale() changes process-global state and need not be thread-safe.
      * Use the initialization lock, which also protects the initial locale
@@ -647,6 +666,7 @@ Tcl_GetEncodingNameFromEnvironment(
 	Tcl_DStringAppend(&ds, nl_langinfo(CODESET), TCL_INDEX_NONE);
     }
     TclpInitUnlock();
+#endif /* LC_CTYPE_MASK */
 
     /*
      * Resolve the copied encoding name after releasing the locale lock.
