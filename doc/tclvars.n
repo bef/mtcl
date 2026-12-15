@@ -55,6 +55,7 @@ environment variable or create a new one if it does not already
 exist.
 Unsetting an element of \fBenv\fR will remove the corresponding
 environment variable.
+An element whose name contains \fB=\fR or a null character can't be set.
 Changes to the \fBenv\fR array will affect the environment
 passed to children by commands like \fBexec\fR.
 If the entire \fBenv\fR array is unset then Tcl will stop

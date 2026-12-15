@@ -71,6 +71,18 @@ static char *		EnvTraceProc(void *clientData, Tcl_Interp *interp,
 static void		ReplaceString(const char *oldStr, char *newStr);
 MODULE_SCOPE void	TclSetEnv(const char *name, const char *value);
 MODULE_SCOPE void	TclUnsetEnv(const char *name);
+
+/*
+ * A name with "=" or a null character (U+0000 is 0xC0 0x80 in Tcl's UTF-8)
+ * would make an environ entry that is not found again under that name.
+ */
+
+static inline int
+BadEnvName(
+    const char *name)		/* UTF-8. */
+{
+    return strchr(name, '=') != NULL || strstr(name, "\xC0\x80") != NULL;
+}
 
 /*
  *----------------------------------------------------------------------
@@ -473,6 +485,9 @@ TclUnsetEnv(
     char **envPtr;
 #endif /* USE_PUTENV_FOR_UNSET */
 
+    if (BadEnvName(name)) {
+	return;
+    }
     Tcl_MutexLock(&envMutex);
     index = TclpFindVariable(name, &length);
 
@@ -667,6 +682,11 @@ EnvTraceProc(
     if (flags & TCL_TRACE_WRITES) {
 	const char *value;
 
+	if (BadEnvName(name2)) {
+	    (void) Tcl_UnsetVar2(interp, "env", name2, TCL_GLOBAL_ONLY);
+	    return (char *) "environment variable names may not contain \"=\" "
+		    "or null characters";
+	}
 	value = Tcl_GetVar2(interp, "env", name2, TCL_GLOBAL_ONLY);
 #if defined(_WIN32)
 	/*

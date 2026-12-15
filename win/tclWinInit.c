@@ -787,7 +787,7 @@ TclpFindVariable(
 
 	p1 = envUpper;
 	p2 = nameUpper;
-	for (; *p2 == *p1; p1++, p2++) {
+	for (; *p2 == *p1 && *p2 != '\0'; p1++, p2++) {
 	    /* NULL loop body. */
 	}
 	if ((*p1 == '=') && (*p2 == '\0')) {

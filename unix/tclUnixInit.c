@@ -1043,7 +1043,7 @@ TclpFindVariable(
 	p1 = Tcl_ExternalToUtfDString(NULL, env, TCL_INDEX_NONE, &envString);
 	p2 = name;
 
-	for (; *p2 == *p1; p1++, p2++) {
+	for (; *p2 == *p1 && *p2 != '\0'; p1++, p2++) {
 	    /* NULL loop body. */
 	}
 	if ((*p1 == '=') && (*p2 == '\0')) {
