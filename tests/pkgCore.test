@@ -215,6 +215,37 @@ test pkgcore-2.7 {static module: entry in a safe interpreter} -constraints {
     }
 } -result {load {} Msgcat}
 
+test pkgcore-2.8 {static module: entry missing at require, registered without a scan} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	package forget msgcat
+	puts [list [package require msgcat] [info procs ::tclPkgUnknown] \
+	    [info commands ::msgcat::mc] [info procs ::msgcat::mc]]
+    }
+} -result {1.7.2 {} ::msgcat::mc {}}
+
+test pkgcore-2.9 {static module: a request it does not satisfy still runs the scan} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	package forget msgcat
+	catch {package require msgcat 2-} m
+	puts [list $m [info procs ::tclPkgUnknown] [package versions msgcat]]
+    }
+} -result {{can't find package msgcat 2-} ::tclPkgUnknown 1.7.2}
+
+test pkgcore-2.10 {static module: a forgotten entry stays forgotten after another scan} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	package forget msgcat
+	set auto_path {}
+	catch {package require nosuch}
+	puts [list [expr {"msgcat" in [package names]}] [package require msgcat]]
+    }
+} -result {0 1.7.2}
+
 # cleanup
 unset -nocomplain dir shlib freshShell r
 rename runCore {}

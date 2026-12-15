@@ -75,6 +75,8 @@ typedef struct Require {
     const char *name;
     Package *pkgPtr;
     char *versionToProvide;
+    int staticTried;		/* The static packages of this name have been
+				 * registered again for this request. */
 } Require;
 
 typedef struct RequireProcArgs {
@@ -107,6 +109,8 @@ static int		PkgRequireCoreFinal(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreCleanup(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep1(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep2(void *data[], Tcl_Interp *interp, int result);
+static int		RegisterStaticPackages(Tcl_Interp *interp,
+			    const char *name, int knownOnly);
 static int		TclNRPkgRequireProc(void *clientData, Tcl_Interp *interp,
 			    Tcl_Size reqc, Tcl_Obj *const reqv[]);
 static int		SelectPackage(void *data[], Tcl_Interp *interp, int result);
@@ -479,6 +483,7 @@ PkgRequireCore(
     TclNRAddCallback(interp, PkgRequireCoreCleanup, reqPtr, NULL, NULL, NULL);
     reqPtr->clientDataPtr = data[3];
     reqPtr->name = name;
+    reqPtr->staticTried = 0;
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
 	TclNRAddCallback(interp, SelectPackage,
@@ -512,6 +517,24 @@ PkgRequireCoreStep1(
 	TclNRAddCallback(interp, PkgRequireCoreFinal,
 		reqPtr, INT2PTR(reqc), reqv, NULL);
 	return TCL_OK;
+    }
+
+    /*
+     * No registered version satisfies the request. If the package is linked
+     * into the application, its entry may have gone ([package forget]) or
+     * been registered after this interpreter was created (from
+     * Tcl_AppInit): register it again and look once more, before the
+     * "package unknown" handler.
+     */
+
+    if (!reqPtr->staticTried) {
+	reqPtr->staticTried = 1;
+	if (RegisterStaticPackages(interp, name, 0) > 0) {
+	    reqPtr->pkgPtr = FindPackage(interp, name);
+	    TclNRAddCallback(interp, SelectPackage,
+		    reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
+	    return TCL_OK;
+	}
     }
 
     /*
@@ -558,10 +581,13 @@ PkgRequireCoreStep2(
 
     /*
      * The handler may have sourced a pkgIndex.tcl that replaced the entry
-     * of a static or core module: register the core's own again.
+     * of a static or core module: register the core's own again. Static
+     * packages only if the interpreter knows them: one removed with
+     * [package forget] and not declared by the handler stays removed until
+     * it is required (PkgRequireCoreStep1).
      */
 
-    TclRegisterStaticPackages(interp);
+    (void) RegisterStaticPackages(interp, NULL, 1);
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp);
 #endif
@@ -2474,10 +2500,14 @@ FreeStaticPackages(
  *	Defines [package ifneeded <package> <version> {load {} <prefix>}] in
  *	an interpreter for each package that TclRegisterStaticPackage
  *	recorded, also in a safe interpreter (whose [load] decides whether
- *	the package may be used there). Called when an interpreter is created
- *	and again after each [package unknown] run, so that a pkgIndex.tcl
- *	that declares the same version cannot replace the entry; a higher
- *	version still wins under Tcl's rules.
+ *	the package may be used there). Called when an interpreter is
+ *	created. After each [package unknown] run, the entries of the
+ *	packages the interpreter knows are defined again, so that a
+ *	pkgIndex.tcl that declares the same version cannot replace them; a
+ *	higher version still wins under Tcl's rules. [package require] also
+ *	defines the entries of the package it looks for before it calls
+ *	[package unknown] (RegisterStaticPackages), for one registered after
+ *	the interpreter was created or removed with [package forget].
  *
  * Results:
  *	None; errors are ignored.
@@ -2492,25 +2522,67 @@ void
 TclRegisterStaticPackages(
     Tcl_Interp *interp)
 {
+    (void) RegisterStaticPackages(interp, NULL, 0);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * RegisterStaticPackages --
+ *
+ *	Does the work of TclRegisterStaticPackages, for all packages or only
+ *	for those with a given name; with knownOnly, only for packages that
+ *	the interpreter knows (that have an entry in its package table with a
+ *	version provided or available).
+ *
+ * Results:
+ *	The number of entries defined; 0 without evaluating anything if no
+ *	package (of that name) is recorded.
+ *
+ * Side effects:
+ *	See TclRegisterStaticPackages.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+RegisterStaticPackages(
+    Tcl_Interp *interp,
+    const char *name,		/* Package name, or NULL for all. */
+    int knownOnly)		/* Skip packages the interpreter doesn't
+				 * know. */
+{
+    Interp *iPtr = (Interp *) interp;
     StaticPackage *pkgPtr;
     Tcl_Obj *cmdsObj, *cmdv[5], *loadv[3], **elemv;
     Tcl_Size elemc, i;
     Tcl_InterpState state;
 
-    Tcl_MutexLock(&staticPackageMutex);
-    if (firstStaticPackagePtr == NULL) {
-	Tcl_MutexUnlock(&staticPackageMutex);
-	return;
-    }
-
     /*
      * Build the commands under the lock, run them without it.
      */
 
-    TclNewObj(cmdsObj);
-    Tcl_IncrRefCount(cmdsObj);
+    cmdsObj = NULL;
+    Tcl_MutexLock(&staticPackageMutex);
     for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL;
 	    pkgPtr = pkgPtr->nextPtr) {
+	if (name != NULL && strcmp(pkgPtr->package, name) != 0) {
+	    continue;
+	}
+	if (knownOnly) {
+	    Tcl_HashEntry *hPtr = Tcl_FindHashEntry(&iPtr->packageTable,
+		    pkgPtr->package);
+	    Package *knownPtr = hPtr ? (Package *)Tcl_GetHashValue(hPtr) : NULL;
+
+	    if (knownPtr == NULL || (knownPtr->version == NULL
+		    && knownPtr->availPtr == NULL)) {
+		continue;
+	    }
+	}
+	if (cmdsObj == NULL) {
+	    TclNewObj(cmdsObj);
+	    Tcl_IncrRefCount(cmdsObj);
+	}
 	loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
 	TclNewObj(loadv[1]);
 	loadv[2] = Tcl_NewStringObj(pkgPtr->prefix, TCL_AUTO_LENGTH);
@@ -2522,6 +2594,9 @@ TclRegisterStaticPackages(
 	Tcl_ListObjAppendElement(NULL, cmdsObj, Tcl_NewListObj(5, cmdv));
     }
     Tcl_MutexUnlock(&staticPackageMutex);
+    if (cmdsObj == NULL) {
+	return 0;
+    }
 
     state = Tcl_SaveInterpState(interp, TCL_OK);
     (void) TclListObjGetElements(NULL, cmdsObj, &elemc, &elemv);
@@ -2530,6 +2605,7 @@ TclRegisterStaticPackages(
     }
     (void) Tcl_RestoreInterpState(interp, state);
     Tcl_DecrRefCount(cmdsObj);
+    return (int) elemc;
 }
 
 #ifdef TCL_HAVE_CORE_MODULES
