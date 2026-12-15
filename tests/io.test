@@ -10210,7 +10210,7 @@ test io-81.2 {read: the same with a character limit} -setup {
 unset io81encdir
 
 # cleanup
-foreach file [list fooBar longfile script2 output test1 pipe my_script \
+foreach file [list fooBar longfile script2 done output test1 pipe my_script \
 	test2 test3 cat stdout kyrillic.txt utf8-fcopy.txt utf8-rp.txt] {
     removeFile $file
 }
