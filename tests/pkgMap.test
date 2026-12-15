@@ -75,6 +75,14 @@ testConstraint staticMsgcat [expr {[testConstraint freshProcess] && ![catch {
     runShell {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
 } r] && $r eq "1"}]
 
+# A fresh shell with its attached library (TCL_LIBRARY unset) knows the
+# package of the test fragment that the profile pkgmap-test packs into the
+# zip's pkgmap.d (tools/tests/pkgmap/00-test.map).
+testConstraint pkgmapTestZip [expr {[testConstraint freshProcess] && ![catch {
+    runShell {puts [expr {[package ifneeded pkgmaptest 1.0] ne ""}]} \
+	{TCL_LIBRARY {}}
+} r] && [lindex [split [string trim $r] \n] end] eq "1"}]
+
 # mapChild <dirs> <script>: creates a child interpreter with
 # env(TCL_PKGMAP_PATH) set to the directories (a list) joined by ':',
 # evaluates the script in it and returns the result.
@@ -392,6 +400,20 @@ test pkgmap-5.2 {safe interpreter (interp create -safe): no map entries} -constr
 } -cleanup {
     removeDirectory pkgmap-a
 } -result {1.0 1 {can't find package foo}}
+
+# Section 6: fragments in the zip.
+
+test pkgmap-6.1 {fragment in the zip: source entry for a file in the zip} -constraints {
+    pkgmap pkgmapTestZip
+} -body {
+    set r [runShell {
+	puts [list [package ifneeded pkgmaptest 1.0] \
+	    [package require pkgmaptest] $::pkgmaptestScript]
+    } {TCL_LIBRARY {}}]
+    lindex [split [string trim $r] \n] end
+} -result [list \
+    {source -encoding utf-8 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl} \
+    1.0 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl]
 
 # cleanup
 unset -nocomplain a b r lib sub name saved pkgaLib freshShell m
