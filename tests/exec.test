@@ -834,6 +834,25 @@ test exec-23.3 {command word starting with | [Bug 1862356]} -constraints {exec} 
     exec [interpreter] $path(echo) a | |nosuchcommand
 } -returnCodes error -result {couldn't execute "|nosuchcommand": no such file or directory}
 
+# A null character in a word or file name would cut it short at the system
+# call: rejected.
+test exec-24.1 {argument with a null character} -constraints {exec} -body {
+    exec [interpreter] $path(echo) "abc\x00.suffix"
+} -returnCodes error -match glob -result {couldn't execute "*": an argument contains a null character}
+test exec-24.2 {redirection file name with a null character} -constraints {exec} -setup {
+    set f [file join [temporaryDirectory] exec-24.2]
+    file delete $f
+} -body {
+    list [catch {exec [interpreter] $path(echo) hi > $f\x00.log} msg] \
+	[string map [list $f F \x00 NUL] $msg] [file exists $f]
+} -cleanup {
+    file delete $f
+    unset -nocomplain f msg
+} -result {1 {couldn't write file "FNUL.log": invalid argument} 0}
+test exec-24.3 {open | with an argument with a null character} -constraints {exec} -body {
+    open |[list [interpreter] $path(echo) "a\x00b"] r
+} -returnCodes error -match glob -result {couldn't execute "*": an argument contains a null character}
+
 # ----------------------------------------------------------------------
 # Tests specific to Windows which has more varied application types and
 # search mechanism.

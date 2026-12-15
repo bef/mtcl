@@ -200,6 +200,15 @@ TclpOpenFile(
 	return NULL;
     }
     native = Tcl_DStringValue(&ds);
+    if (strlen(native) < (size_t) Tcl_DStringLength(&ds)) {
+	/*
+	 * A null character would cut the name short. See bug [3118489].
+	 */
+
+	Tcl_DStringFree(&ds);
+	errno = EINVAL;
+	return NULL;
+    }
     fd = TclOSopen(native, mode, 0666);			/* INTL: Native. */
     Tcl_DStringFree(&ds);
     if (fd != -1) {
@@ -520,6 +529,23 @@ TclpCreateProcess(
 	    goto error;
 	}
 	newArgv[i] = Tcl_DStringValue(&dsArray[i]);
+	if (strlen(newArgv[i]) < (size_t) Tcl_DStringLength(&dsArray[i])) {
+	    /*
+	     * A null character would cut the word short.
+	     */
+
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "couldn't execute \"%s\": an argument contains a null "
+		    "character", argv[0]));
+	    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "EXEC", "NULCHAR",
+		    (char *)NULL);
+	    do {
+		Tcl_DStringFree(&dsArray[i]);
+	    } while (i-- > 0);
+	    TclStackFree(interp, newArgv);
+	    TclStackFree(interp, dsArray);
+	    goto error;
+	}
     }
 
 #if defined(HAVE_VFORK) || defined(HAVE_POSIX_SPAWNP)
