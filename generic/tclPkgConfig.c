@@ -179,6 +179,10 @@ static Tcl_Config const cfg[] = {
 #ifdef TCL_HAVE_CORE_MODULES
     {"coremodules",		TCL_CORE_MODULE_NAMES},
 #endif
+#ifdef TCL_PKGMAP
+    /* The package map's outside directory (tclPkgMap.c). */
+    {"pkgmapdir,install",	TCL_PKGMAP_DIR},
+#endif
 
     /* Last entry, closes the array */
     {NULL, NULL}

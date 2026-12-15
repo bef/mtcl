@@ -3962,6 +3962,22 @@ MODULE_SCOPE const TclCoreModuleInfo *TclFindCoreModule(const char *package);
 MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
 #endif
 
+#ifdef TCL_PKGMAP
+/*
+ * The package map (modular-tcl's profile key pkgmap): Tcl_Init reads the map
+ * fragments, the *.map files in pkgmap.d of a library in zipfs and in the
+ * directories of env(TCL_PKGMAP_PATH) or else TCL_PKGMAP_DIR, and registers
+ * a [package ifneeded] entry for each line (tclPkgMap.c). The default of
+ * TCL_PKGMAP_DIR uses CFG_INSTALL_SCRDIR, which the Makefile passes to the
+ * files that need it.
+ */
+
+#ifndef TCL_PKGMAP_DIR
+#   define TCL_PKGMAP_DIR CFG_INSTALL_SCRDIR "/pkgmap.d"
+#endif
+MODULE_SCOPE void	TclPkgMapLoad(Tcl_Interp *interp);
+#endif
+
 #ifdef TCL_MOD_UNICODE
 /*
  * Functions of utf8proc that the core's Unicode normalization (tclEncoding.c)

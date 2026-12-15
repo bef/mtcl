@@ -625,6 +625,14 @@ RunPreInitScript(
     if (initScriptPathPtr == NULL) {
 	return TCL_ERROR;
     }
+#ifdef TCL_PKGMAP
+    /*
+     * The package map, now that tcl_library is known: init.tcl and what
+     * runs after it find the mapped packages (tclPkgMap.c).
+     */
+
+    TclPkgMapLoad(interp);
+#endif
     int result = Tcl_FSEvalFile(interp, initScriptPathPtr);
     if (result != TCL_OK) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
