@@ -75,11 +75,13 @@ testConstraint staticMsgcat [expr {[testConstraint freshProcess] && ![catch {
     runShell {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
 } r] && $r eq "1"}]
 
-# A fresh shell with its attached library (TCL_LIBRARY unset) knows the
-# package of the test fragment that the profile pkgmap-test packs into the
-# zip's pkgmap.d (tools/tests/pkgmap/00-test.map).
+# The library of a fresh shell (TCL_LIBRARY unset, so its attached zip)
+# has the test fragment that the profile pkgmap-test packs into the zip's
+# pkgmap.d (tools/tests/pkgmap/00-test.map). Checked by the file, not by
+# the entry it yields, so that pkgmap-6.1 fails when the reader does not
+# read it.
 testConstraint pkgmapTestZip [expr {[testConstraint freshProcess] && ![catch {
-    runShell {puts [expr {[package ifneeded pkgmaptest 1.0] ne ""}]} \
+    runShell {puts [file exists [file join [info library] pkgmap.d 00-test.map]]} \
 	{TCL_LIBRARY {}}
 } r] && [lindex [split [string trim $r] \n] end] eq "1"}]
 
