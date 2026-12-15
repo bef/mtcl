@@ -1615,7 +1615,7 @@ BinaryScanCmd(
 		if (count == BINARY_ALL) {
 		    count = (length - offset) / size;
 		}
-		if ((length - offset) < (count * size)) {
+		if (count > (length - offset) / size) {
 		    goto done;
 		}
 		TclNewObj(valuePtr);

@@ -2599,14 +2599,9 @@ Tcl_CreateCommand(
 				 * this command is deleted. */
 {
     Interp *iPtr = (Interp *) interp;
-    ImportRef *oldRefPtr = NULL;
     Namespace *nsPtr;
     Command *cmdPtr;
-    Tcl_HashEntry *hPtr;
     const char *tail;
-    int isNew = 0;
-    bool deleted = false;
-    ImportedCmdData *dataPtr;
 
     if (iPtr->flags & DELETED) {
 	/*
@@ -2618,142 +2613,36 @@ Tcl_CreateCommand(
     }
 
     /*
-     * If the command name we seek to create already exists, we need to
-     * delete that first.  That can be tricky in the presence of traces.
-     * Loop until we no longer find an existing command in the way, or
-     * until we've deleted one command and that didn't finish the job.
+     * Determine where the command should reside. If its name contains
+     * namespace qualifiers, we put it in the specified namespace; otherwise,
+     * we always put it in the global namespace.
      */
 
-    while (1) {
-	/*
-	 * Determine where the command should reside. If its name contains
-	 * namespace qualifiers, we put it in the specified namespace;
-	 * otherwise, we always put it in the global namespace.
-	 */
+    if (strstr(cmdName, "::") != NULL) {
+	Namespace *dummy1, *dummy2;
 
-	if (strstr(cmdName, "::") != NULL) {
-	    Namespace *dummy1, *dummy2;
-
-	    TclGetNamespaceForQualName(interp, cmdName, NULL,
-		    TCL_CREATE_NS_IF_UNKNOWN, &nsPtr, &dummy1, &dummy2, &tail);
-	    if ((nsPtr == NULL) || (tail == NULL)) {
-		return (Tcl_Command) NULL;
-	    }
-	} else {
-	    nsPtr = iPtr->globalNsPtr;
-	    tail = cmdName;
+	TclGetNamespaceForQualName(interp, cmdName, NULL,
+		TCL_CREATE_NS_IF_UNKNOWN, &nsPtr, &dummy1, &dummy2, &tail);
+	if ((nsPtr == NULL) || (tail == NULL)) {
+	    return (Tcl_Command) NULL;
 	}
-
-	hPtr = Tcl_CreateHashEntry(&nsPtr->cmdTable, tail, &isNew);
-
-	if (isNew || deleted) {
-	    /*
-	     * isNew - No conflict with existing command.
-	     * deleted - We've already deleted a conflicting command
-	     */
-	    break;
-	}
-
-	/*
-	 * An existing command conflicts. Try to delete it...
-	 */
-
-	cmdPtr = (Command *)Tcl_GetHashValue(hPtr);
-
-	/*
-	 * Be careful to preserve any existing import links so we can restore
-	 * them down below. That way, you can redefine a command and its
-	 * import status will remain intact.
-	 */
-
-	cmdPtr->refCount++;
-	if (cmdPtr->importRefPtr) {
-	    cmdPtr->flags |= CMD_REDEF_IN_PROGRESS;
-	}
-
-	Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
-
-	if (cmdPtr->flags & CMD_REDEF_IN_PROGRESS) {
-	    oldRefPtr = cmdPtr->importRefPtr;
-	    cmdPtr->importRefPtr = NULL;
-	}
-	TclCleanupCommandMacro(cmdPtr);
-	deleted = true;
+    } else {
+	nsPtr = iPtr->globalNsPtr;
+	tail = cmdName;
     }
 
-    if (!isNew) {
-	/*
-	 * If the deletion callback recreated the command, just throw away the
-	 * new command (if we try to delete it again, we could get stuck in an
-	 * infinite loop).
-	 */
+    /*
+     * Create it as an object-based command that calls the string-based
+     * function, so that replacing an existing command works the same way
+     * for both kinds.
+     */
 
-	Tcl_Free(Tcl_GetHashValue(hPtr));
-    }
-
-    if (!deleted) {
-	/*
-	 * Command resolvers (per-interp, per-namespace) might have resolved
-	 * to a command for the given namespace scope with this command not
-	 * being registered with the namespace's command table. During BC
-	 * compilation, the so-resolved command turns into a CmdName literal.
-	 * Without invalidating a possible CmdName literal here explicitly,
-	 * such literals keep being reused while pointing to overhauled
-	 * commands.
-	 */
-
-	TclInvalidateCmdLiteral(interp, tail, nsPtr);
-
-	/*
-	 * The list of command exported from the namespace might have changed.
-	 * However, we do not need to recompute this just yet; next time we
-	 * need the info will be soon enough.
-	 */
-
-	TclInvalidateNsCmdLookup(nsPtr);
-	TclInvalidateNsPath(nsPtr);
-    }
-    cmdPtr = (Command *)Tcl_Alloc(sizeof(Command));
-    Tcl_SetHashValue(hPtr, cmdPtr);
-    cmdPtr->hPtr = hPtr;
-    cmdPtr->nsPtr = nsPtr;
-    cmdPtr->refCount = 1;
-    cmdPtr->cmdEpoch = 0;
-    cmdPtr->compileProc = NULL;
-    cmdPtr->objProc2 = InvokeStringCommand;
+    cmdPtr = (Command *) TclCreateObjCommandInNs(interp, tail,
+	    (Tcl_Namespace *) nsPtr, InvokeStringCommand, NULL, deleteProc);
     cmdPtr->objClientData2 = cmdPtr;
     cmdPtr->proc = proc;
     cmdPtr->clientData = clientData;
-    cmdPtr->deleteProc = deleteProc;
     cmdPtr->deleteData = clientData;
-    cmdPtr->flags = 0;
-    cmdPtr->importRefPtr = NULL;
-    cmdPtr->tracePtr = NULL;
-    cmdPtr->nreProc2 = NULL;
-
-    /*
-     * Plug in any existing import references found above. Be sure to update
-     * all of these references to point to the new command.
-     */
-
-    if (oldRefPtr != NULL) {
-	cmdPtr->importRefPtr = oldRefPtr;
-	while (oldRefPtr != NULL) {
-	    Command *refCmdPtr = oldRefPtr->importedCmdPtr;
-	    dataPtr = (ImportedCmdData *)refCmdPtr->objClientData2;
-	    dataPtr->realCmdPtr = cmdPtr;
-	    oldRefPtr = oldRefPtr->nextPtr;
-	}
-    }
-
-    /*
-     * We just created a command, so in its namespace and all of its parent
-     * namespaces, it may shadow global commands with the same name. If any
-     * shadowed commands are found, invalidate all cached command references
-     * in the affected namespaces.
-     */
-
-    TclResetShadowedCmdRefs(interp, cmdPtr);
     return (Tcl_Command) cmdPtr;
 }
 
@@ -2915,7 +2804,7 @@ TclCreateObjCommandInNs(
 {
     bool deleted = false;
     int isNew = 0;
-    Command *cmdPtr;
+    Command *cmdPtr, *deletedPtr = NULL;
     ImportRef *oldRefPtr = NULL;
     ImportedCmdData *dataPtr;
     Tcl_HashEntry *hPtr;
@@ -2923,19 +2812,21 @@ TclCreateObjCommandInNs(
 
     /*
      * If the command name we seek to create already exists, we need to delete
-     * that first. That can be tricky in the presence of traces. Loop until we
-     * no longer find an existing command in the way, or until we've deleted
-     * one command and that didn't finish the job.
+     * that first. That can be tricky in the presence of traces: they may
+     * define the command again, which then has to be deleted as well. Loop
+     * until we no longer find an existing command in the way. A command is
+     * only ever released through its reference count: others may still hold
+     * it (cached command names, a rename in progress).
      */
 
     while (1) {
 	hPtr = Tcl_CreateHashEntry(&nsPtr->cmdTable, cmdName, &isNew);
 
-	if (isNew || deleted) {
+	if (isNew) {
 	    /*
-	     * isNew - No conflict with existing command.
-	     * deleted - We've already deleted a conflicting command
+	     * No conflict with existing command.
 	     */
+
 	    break;
 	}
 
@@ -2944,6 +2835,21 @@ TclCreateObjCommandInNs(
 	 */
 
 	cmdPtr = (Command *)Tcl_GetHashValue(hPtr);
+	if (cmdPtr->hPtr != hPtr) {
+	    /*
+	     * The entry no longer belongs to the command: it is the old name
+	     * of a command whose rename is in progress (its rename traces run
+	     * this), or deleting the command did not remove it because a trace
+	     * renamed the command meanwhile. Drop the entry.
+	     */
+
+	    Tcl_DeleteHashEntry(hPtr);
+	    continue;
+	}
+	if (deletedPtr != NULL) {
+	    TclCleanupCommandMacro(deletedPtr);
+	    deletedPtr = NULL;
+	}
 
 	/*
 	 * Command already exists; delete it. Be careful to preserve any
@@ -2953,7 +2859,7 @@ TclCreateObjCommandInNs(
 	 */
 
 	cmdPtr->refCount++;
-	if (cmdPtr->importRefPtr) {
+	if (cmdPtr->importRefPtr && oldRefPtr == NULL) {
 	    cmdPtr->flags |= CMD_REDEF_IN_PROGRESS;
 	}
 
@@ -2973,17 +2879,11 @@ TclCreateObjCommandInNs(
 	    oldRefPtr = cmdPtr->importRefPtr;
 	    cmdPtr->importRefPtr = NULL;
 	}
-	TclCleanupCommandMacro(cmdPtr);
+	deletedPtr = cmdPtr;
 	deleted = true;
     }
-    if (!isNew) {
-	/*
-	 * If the deletion callback recreated the command, just throw away the
-	 * new command (if we try to delete it again, we could get stuck in an
-	 * infinite loop).
-	 */
-
-	Tcl_Free(Tcl_GetHashValue(hPtr));
+    if (deletedPtr != NULL) {
+	TclCleanupCommandMacro(deletedPtr);
     }
 
     if (!deleted) {
@@ -3148,7 +3048,7 @@ TclRenameCommand(
     Tcl_HashEntry *hPtr, *oldHPtr;
     int isNew, result;
     Tcl_Obj *oldFullName;
-    Tcl_DString newFullName;
+    Tcl_DString newFullName, oldTail;
 
     /*
      * Find the existing command. An error is returned if cmdName can't be
@@ -3278,6 +3178,10 @@ TclRenameCommand(
     }
     Tcl_DStringAppend(&newFullName, newTail, TCL_INDEX_NONE);
     cmdPtr->refCount++;
+    Tcl_DStringInit(&oldTail);
+    Tcl_DStringAppend(&oldTail, (const char *) Tcl_GetHashKey(
+	    &cmdNsPtr->cmdTable, oldHPtr), TCL_INDEX_NONE);
+    cmdNsPtr->refCount++;
     CallCommandTraces(iPtr, cmdPtr, TclGetString(oldFullName),
 	    Tcl_DStringValue(&newFullName), TCL_TRACE_RENAME);
     Tcl_DStringFree(&newFullName);
@@ -3286,9 +3190,22 @@ TclRenameCommand(
      * The new command name is okay, so remove the command from its current
      * namespace. This is like deleting the command, so bump the cmdEpoch to
      * invalidate any cached references to the command.
+     *
+     * The traces may have deleted the old namespace or the command (which
+     * may remove the old entry), or defined a new command under the old
+     * name: look the old name up again.
      */
 
-    Tcl_DeleteHashEntry(oldHPtr);
+    if (!(cmdNsPtr->flags & NS_DEAD)) {
+	oldHPtr = Tcl_FindHashEntry(&cmdNsPtr->cmdTable,
+		Tcl_DStringValue(&oldTail));
+	if (oldHPtr != NULL && oldHPtr != cmdPtr->hPtr
+		&& Tcl_GetHashValue(oldHPtr) == cmdPtr) {
+	    Tcl_DeleteHashEntry(oldHPtr);
+	}
+    }
+    TclNsDecrRefCount(cmdNsPtr);
+    Tcl_DStringFree(&oldTail);
     cmdPtr->cmdEpoch++;
 
     /*
@@ -3976,7 +3893,7 @@ CallCommandTraces(
 	if (!(tracePtr->flags & flags)) {
 	    continue;
 	}
-	cmdPtr->flags |= tracePtr->flags;
+	cmdPtr->flags |= tracePtr->flags & (TCL_TRACE_RENAME|TCL_TRACE_DELETE);
 	if (oldName == NULL) {
 	    TclNewObj(oldNamePtr);
 	    Tcl_IncrRefCount(oldNamePtr);
@@ -3990,7 +3907,7 @@ CallCommandTraces(
 	}
 	tracePtr->traceProc(tracePtr->clientData, (Tcl_Interp *) iPtr,
 		oldName, newName, flags);
-	cmdPtr->flags &= ~tracePtr->flags;
+	cmdPtr->flags &= ~(tracePtr->flags & (TCL_TRACE_RENAME|TCL_TRACE_DELETE));
 	if (tracePtr->refCount-- <= 1) {
 	    Tcl_Free(tracePtr);
 	}
@@ -4964,8 +4881,10 @@ TEOV_NotFound(
      * itself.
      */
 
-    TclListObjGetElements(NULL, currNsPtr->unknownHandlerPtr,
-	    &handlerObjc, &handlerObjv);
+    if (TclListObjGetElements(interp, currNsPtr->unknownHandlerPtr,
+	    &handlerObjc, &handlerObjv) != TCL_OK) {
+	return TCL_ERROR;
+    }
     newObjc = objc + handlerObjc;
     newObjv = (Tcl_Obj **)TclStackAlloc(interp, sizeof(Tcl_Obj *) * newObjc);
 
@@ -9100,7 +9019,9 @@ Tcl_NRCreateCommand2(
 	    Tcl_CreateObjCommand2(interp, cmdName, proc, clientData,
 		    deleteProc);
 
-    cmdPtr->nreProc2 = nreProc;
+    if (cmdPtr != NULL) {
+	cmdPtr->nreProc2 = nreProc;
+    }
     return (Tcl_Command) cmdPtr;
 }
 
@@ -9372,6 +9293,15 @@ TclNRTailcallEval(
     TclMarkTailcall(interp);
     TclNRAddCallback(interp, TclNRReleaseValues, listPtr, NULL, NULL, NULL);
     iPtr->lookupNsPtr = (Namespace *) nsPtr;
+
+    /*
+     * The tail command replaces the command that called [tailcall] or
+     * [yieldto]: rewrites of an ensemble dispatch that led to that command
+     * don't apply to it (with [yieldto], they describe the arguments of a
+     * suspended coroutine).
+     */
+
+    TclResetRewriteEnsemble(interp, 1);
     return TclNREvalObjv(interp, objc - 1, objv + 1, 0, NULL);
 }
 
@@ -10194,30 +10124,15 @@ TclNRCoroutineObjCmd(
 
     /*
      * #280.
-     * Provide the new coroutine with its own copy of the lineLABCPtr
-     * hashtable for literal command arguments in bytecode. Note that
-     * CFWordBC chains are not duplicated, only the entrypoints to them. This
-     * means that in the presence of coroutines each chain is potentially a
-     * tree. Like the chain -> tree conversion of the CmdFrame stack.
+     * Provide the new coroutine with its own lineLABCPtr hashtable for
+     * literal command arguments in bytecode. It starts empty: the CFWordBC
+     * records of the creator are freed, together with the frames they point
+     * to, when the creator's command returns, and the coroutine may run on
+     * long after that.
      */
 
-    {
-	Tcl_HashSearch hSearch;
-	Tcl_HashEntry *hePtr;
-
-	corPtr->lineLABCPtr = (Tcl_HashTable *)Tcl_Alloc(sizeof(Tcl_HashTable));
-	Tcl_InitHashTable(corPtr->lineLABCPtr, TCL_ONE_WORD_KEYS);
-
-	for (hePtr = Tcl_FirstHashEntry(iPtr->lineLABCPtr,&hSearch);
-		hePtr; hePtr = Tcl_NextHashEntry(&hSearch)) {
-	    Tcl_HashEntry *newPtr =
-		    Tcl_CreateHashEntry(corPtr->lineLABCPtr,
-		    Tcl_GetHashKey(iPtr->lineLABCPtr, hePtr),
-		    NULL);
-
-	    Tcl_SetHashValue(newPtr, Tcl_GetHashValue(hePtr));
-	}
-    }
+    corPtr->lineLABCPtr = (Tcl_HashTable *)Tcl_Alloc(sizeof(Tcl_HashTable));
+    Tcl_InitHashTable(corPtr->lineLABCPtr, TCL_ONE_WORD_KEYS);
 
     /*
      * Create the base context.

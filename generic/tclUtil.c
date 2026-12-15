@@ -2497,12 +2497,12 @@ TclByteArrayMatch(
 	    ch1 = *string;
 	    string++;
 	    while (1) {
-		if ((*pattern == ']') || (pattern == patternEnd)) {
+		if ((pattern == patternEnd) || (*pattern == ']')) {
 		    return 0;
 		}
 		startChar = *pattern;
 		pattern++;
-		if (*pattern == '-') {
+		if ((pattern < patternEnd) && (*pattern == '-')) {
 		    pattern++;
 		    if (pattern == patternEnd) {
 			return 0;
@@ -2521,14 +2521,12 @@ TclByteArrayMatch(
 		    break;
 		}
 	    }
-	    while (*pattern != ']') {
-		if (pattern == patternEnd) {
-		    pattern--;
-		    break;
-		}
+	    while ((pattern < patternEnd) && (*pattern != ']')) {
 		pattern++;
 	    }
-	    pattern++;
+	    if (pattern < patternEnd) {
+		pattern++;
+	    }
 	    continue;
 	}
 

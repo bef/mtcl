@@ -883,6 +883,31 @@ test cmdIL-8.16 {lremove command: no leak when a remove fails} -constraints {
     unset -nocomplain l msg premem postmem i
 } -match glob -result {1 {list construction failed: unable to alloc * bytes} 1}
 
+test cmdIL-9.1 {lsort -command -index: the compare command frees the sublists' elements} -setup {
+    # Fresh sublists hold the only reference to their elements; matching
+    # one against a pattern frees its list representation.
+    set l [list [list [string cat a 5] x] [list [string cat a 3] y] \
+	    [list [string cat a 7] z] [list [string cat a 1] w]]
+    proc cmdIL-9.1-cmp {a b} {
+	foreach e $::l {
+	    regexp {(q)} $e
+	}
+	string compare $a $b
+    }
+} -body {
+    lsort -command cmdIL-9.1-cmp -index 0 $l
+} -cleanup {
+    rename cmdIL-9.1-cmp {}
+    unset -nocomplain l
+} -result {{a1 w} {a3 y} {a5 x} {a7 z}}
+test cmdIL-9.2 {lsort -command -index with abstract sublists} -body {
+    proc cmdIL-9.2-cmp {a b} {expr {$a - $b}}
+    lsort -command cmdIL-9.2-cmp -index 0 \
+	    [list [lseq 5 9] [lseq 3 9] [lseq 7 9] [lseq 1 9]]
+} -cleanup {
+    rename cmdIL-9.2-cmp {}
+} -result {{1 2 3 4 5 6 7 8 9} {3 4 5 6 7 8 9} {5 6 7 8 9} {7 8 9}}
+
 # This belongs in info test, but adding tests there breaks tests
 # that compute source file line numbers.
 test info-20.6 {Bug 3587651} -setup {

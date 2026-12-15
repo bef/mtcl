@@ -334,7 +334,13 @@ TclpMatchInDirectory(
 	}
 	native = Tcl_DStringValue(&ds);
 
-	if ((TclOSstat(native, &statBuf) != 0)		/* INTL: Native. */
+	/*
+	 * A NUL in the name would cut it short: the directory opened would not
+	 * be the one named. See bug [3118489].
+	 */
+
+	if ((strlen(native) < (size_t) Tcl_DStringLength(&ds))
+		|| (TclOSstat(native, &statBuf) != 0)	/* INTL: Native. */
 		|| !S_ISDIR(statBuf.st_mode)) {
 	    Tcl_DStringFree(&dsOrig);
 	    Tcl_DStringFree(&ds);

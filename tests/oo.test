@@ -6286,6 +6286,561 @@ test oo-46.4 {the same in a safe interpreter} -setup {
     unset i
 } -result {0 1 {namespace deleted while copying variables}}
 
+test oo-47.1 {destructor destroys its own class, then asks for it} -setup {
+    set result {}
+} -body {
+    oo::class create Dtor47 {
+	destructor {
+	    Dtor47 destroy
+	    lappend ::result [catch {self class} msg] $msg
+	}
+    }
+    [Dtor47 new] destroy
+    list $result [info commands Dtor47]
+} -cleanup {
+    unset -nocomplain result msg
+} -result {{1 {method not defined by a class}} {}}
+test oo-47.2 {destructor destroys its own class, then fails} -body {
+    oo::class create Dtor47 {
+	destructor {
+	    Dtor47 destroy
+	    error boom
+	}
+    }
+    list [catch {[Dtor47 new] destroy} msg] $msg \
+	[string match {*"unknown or deleted" destructor*} $::errorInfo]
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 boom 1}
+test oo-47.3 {info vars in a method whose class is gone} -body {
+    oo::class create Meth47 {
+	variable x
+	method m {} {
+	    Meth47 destroy
+	    info vars
+	}
+    }
+    [Meth47 new] m
+} -result {}
+test oo-47.4 {no new instance of a class that is being deleted} -setup {
+    set result {}
+    oo::class create Meta47 {
+	superclass oo::class
+	destructor {
+	    lappend ::result [catch {my create ::inst47} msg] $msg
+	}
+    }
+} -body {
+    Meta47 create Cls47 {destructor {}}
+    rename Cls47 {}
+    list $result [info commands ::inst47]
+} -cleanup {
+    Meta47 destroy
+    unset -nocomplain result msg
+} -result {{1 {cannot create an instance of a class that is being deleted}} {}}
+test oo-47.5 {no new subclass of a class that is being deleted} -setup {
+    set result {}
+    oo::class create Sub47
+} -body {
+    oo::class create Base47 {destructor {}}
+    oo::class create Mid47 {
+	superclass Base47
+	destructor {
+	    lappend ::result [catch {oo::define Sub47 superclass Base47} msg] \
+		$msg
+	}
+    }
+    Mid47 create inst
+    Base47 destroy
+    Sub47 create obj
+    obj destroy
+    list $result [info class superclasses Sub47]
+} -cleanup {
+    Sub47 destroy
+    unset -nocomplain result msg
+} -result {{1 {class "Base47" is being deleted}} ::oo::object}
+test oo-47.6 {no new mixin of a class that is being deleted} -setup {
+    set result {}
+    oo::object create obj47
+} -body {
+    oo::class create Meta47 {
+	superclass oo::class
+	destructor {
+	    lappend ::result [catch {oo::objdefine obj47 mixin [self]} msg] \
+		$msg
+	}
+    }
+    Meta47 create Cls47 {method x {} {}}
+    rename Cls47 {}
+    list $result [info object mixins obj47] [catch {obj47 x}]
+} -cleanup {
+    obj47 destroy
+    Meta47 destroy
+    unset -nocomplain result msg
+} -result {{1 {class "::Cls47" is being deleted}} {} 1}
+
+test oo-48.1 {calling an object with own methods from its namespace teardown} -setup {
+    set result {}
+    oo::class create Tear48 {
+	variable x
+	constructor {} {
+	    oo::objdefine [self] method own {} {}
+	    trace add variable x unset [list apply {{self args} {
+		lappend ::result [catch {$self dummy} msg] $msg
+	    }} [self]]
+	}
+	method dummy {} {}
+    }
+} -body {
+    [Tear48 new] destroy
+    set result
+} -cleanup {
+    Tear48 destroy
+    unset -nocomplain result msg
+} -result {1 {impossible to invoke method "dummy": no defined method or unknown method}}
+test oo-48.2 {destructor renames its object while its namespace is deleted} -setup {
+    oo::class create Tear48 {
+	destructor {
+	    rename [self] {}
+	}
+    }
+} -body {
+    Tear48 create obj48
+    namespace delete [info object namespace obj48]
+    info commands obj48
+} -cleanup {
+    Tear48 destroy
+} -result {}
+test oo-48.3 {calling an object without a method name and without unknown} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	oo::define oo::object deletemethod unknown
+	oo::object create obj
+	list [catch {obj} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {wrong # args: should be "obj method ?arg ...?"}}
+test oo-48.4 {the same in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    interp eval $i {
+	oo::define oo::object deletemethod unknown
+	oo::object create obj
+	list [catch {obj} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {wrong # args: should be "obj method ?arg ...?"}}
+test oo-48.5 {next into a built-in method after the object is gone} -setup {
+    oo::class create Next48 {
+	method varname v {
+	    my destroy
+	    next $v
+	}
+    }
+} -body {
+    list [catch {[Next48 new] varname x} msg] $msg
+} -cleanup {
+    Next48 destroy
+    unset -nocomplain msg
+} -result {1 {cannot call a method of a deleted object}}
+test oo-48.6 {the same, not compiled} -setup {
+    oo::class create Next48 {
+	method varname v {
+	    my destroy
+	    set next next
+	    $next $v
+	}
+    }
+} -body {
+    list [catch {[Next48 new] varname x} msg] $msg
+} -cleanup {
+    Next48 destroy
+    unset -nocomplain msg
+} -result {1 {cannot call a method of a deleted object}}
+test oo-48.7 {next into a procedure method after the object is gone} -setup {
+    oo::class create Base48 {
+	method m {} {return base}
+    }
+    oo::class create Next48 {
+	superclass Base48
+	method m {} {
+	    my destroy
+	    next
+	}
+    }
+} -body {
+    list [catch {[Next48 new] m} msg] $msg
+} -cleanup {
+    Base48 destroy
+    unset -nocomplain msg
+} -result {1 {no next method implementation}}
+
+test oo-49.1 {link from a delete trace of a linked command} -setup {
+    set result {}
+    oo::class create Link49 {
+	method m {} {
+	    link a z
+	    trace add command a delete {apply {args {
+		lappend ::result [catch {
+		    uplevel 1 {link b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12}
+		} msg] $msg
+	    }}}
+	    rename [self] {}
+	}
+    }
+} -body {
+    [Link49 new] m
+    set result
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain result msg
+} -result {1 {cannot link to non-existent callback handle}}
+test oo-49.2 {link replaces a command whose delete trace deletes my} -setup {
+    proc ::link49 {} {}
+    trace add command ::link49 delete {rename my {};#}
+    oo::class create Link49 {
+	method m {} {
+	    list [catch {link {::link49 a}} msg] $msg [info commands ::link49]
+	}
+    }
+} -body {
+    [Link49 new] m
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain msg
+} -result {1 {cannot link to non-existent callback handle} {}}
+test oo-49.3 {link replaces a command whose delete trace deletes the object} -setup {
+    proc ::link49 {} {}
+    trace add command ::link49 delete {my destroy;#}
+    oo::class create Link49 {
+	method m {} {
+	    list [catch {link {::link49 a} {::link49b b}} msg] $msg \
+		[info commands ::link49*]
+	}
+    }
+} -body {
+    [Link49 new] m
+} -cleanup {
+    Link49 destroy
+    unset -nocomplain msg
+} -result {1 {cannot link to non-existent callback handle} {}}
+
+test oo-50.1 {mixing an object's own class into it again and again} -setup {
+    oo::class create Mix50 {
+	method x {} {return x}
+    }
+} -body {
+    Mix50 create obj
+    for {set n 0} {$n < 8} {incr n} {
+	oo::objdefine obj mixin Mix50
+    }
+    oo::objdefine obj mixin
+    Mix50 create obj2
+    list [info object class obj] [obj x] [lsort [info class instances Mix50]]
+} -cleanup {
+    Mix50 destroy
+    unset -nocomplain n
+} -result {::Mix50 x {::obj ::obj2}}
+test oo-50.2 {an object keeps a class it mixes in when it changes its class} -setup {
+    oo::class create Mix50 {
+	method x {} {return x}
+    }
+    oo::class create Other50
+} -body {
+    Mix50 create obj
+    oo::objdefine obj mixin Mix50
+    oo::objdefine obj class Other50
+    set r [list [info class instances Mix50] [info class instances Other50]]
+    Mix50 destroy
+    lappend r [info commands obj]
+} -cleanup {
+    Other50 destroy
+    unset -nocomplain r
+} -result {::obj ::obj {}}
+
+test oo-51.1 {turning a class into an object while an instance is deleted} -setup {
+    set result {}
+    oo::class create Decl51 {
+	destructor {
+	    lappend ::result [catch {oo::objdefine Decl51 class oo::object} msg]
+	    lappend ::result $msg
+	}
+    }
+} -body {
+    Decl51 create inst
+    rename inst {}
+    list $result [info object isa class Decl51]
+} -cleanup {
+    Decl51 destroy
+    unset -nocomplain result msg
+} -result {{1 {may not turn a class into an object while it or one of its instances or subclasses is being deleted}} 1}
+test oo-51.2 {the same with a singleton} -setup {
+    set result {}
+    oo::singleton create Decl51 {
+	destructor {
+	    lappend ::result [catch {oo::objdefine Decl51 class oo::object} msg]
+	}
+    }
+} -body {
+    rename [Decl51 new] {}
+    list $result [info object isa class Decl51]
+} -cleanup {
+    Decl51 destroy
+    unset -nocomplain result msg
+} -result {1 1}
+test oo-51.3 {oo::singleton's new on a plain object} -setup {
+    oo::object create obj51
+} -body {
+    oo::objdefine obj51 mixin oo::singleton
+    list [catch {obj51 new} msg] $msg
+} -cleanup {
+    obj51 destroy
+    unset -nocomplain msg
+} -result {1 {object "::obj51" is not a class}}
+test oo-51.4 {metaclass constructor turns the new class into an object} -setup {
+    oo::class create Meta51 {
+	superclass oo::class
+	constructor args {
+	    oo::objdefine [self] class oo::object
+	    next {*}$args
+	}
+    }
+} -body {
+    list [catch {Meta51 create Cls51} msg] $msg [info commands Cls51]
+} -cleanup {
+    Meta51 destroy
+    unset -nocomplain msg
+} -result {1 {object "::Cls51" is not a class} {}}
+test oo-51.5 {the same with oo::configurable} -setup {
+    oo::class create Meta51 {
+	superclass oo::configurable
+	constructor args {
+	    oo::objdefine [self] class oo::object
+	    next {*}$args
+	}
+    }
+} -body {
+    list [catch {Meta51 create Cls51} msg] $msg [info commands Cls51]
+} -cleanup {
+    Meta51 destroy
+    unset -nocomplain msg
+} -result {1 {object "::Cls51" is not a class} {}}
+
+test oo-52.1 {forward redefined by its target} -setup {
+    oo::class create Fwd52
+    proc fwd52a args {
+	oo::define Fwd52 forward f [format %s fwd52b]
+	info level 0
+    }
+    proc fwd52b args {}
+} -body {
+    oo::define Fwd52 forward f {*}[split "fwd52a y"]
+    Fwd52 create obj
+    obj f z
+} -cleanup {
+    Fwd52 destroy
+    rename fwd52a {}
+    rename fwd52b {}
+} -result {fwd52a y z}
+test oo-52.2 {property redefined by a write trace on its variable} -setup {
+    oo::configurable create Prop52 {
+	property {*}[split a]
+    }
+} -body {
+    Prop52 create obj
+    trace add variable [info object namespace obj]::a write {apply {args {
+	oo::define Prop52 property {*}[split a]
+	error x
+    }}}
+    list [catch {obj configure -a 1} msg] $msg
+} -cleanup {
+    Prop52 destroy
+    unset -nocomplain msg
+} -result {1 {can't set "a": x}}
+test oo-52.3 {property redefined by a read trace on its variable} -setup {
+    oo::configurable create Prop52 {
+	property {*}[split a]
+    }
+} -body {
+    Prop52 create obj
+    set [info object namespace obj]::a 1
+    trace add variable [info object namespace obj]::a read {apply {args {
+	oo::define Prop52 property {*}[split a]
+	error x
+    }}}
+    list [catch {obj configure -a} msg] $msg
+} -cleanup {
+    Prop52 destroy
+    unset -nocomplain msg
+} -result {1 {can't read "a": x}}
+
+test oo-53.1 {self filter after the class declaring the filter is gone} -body {
+    oo::class create Flt53 {
+	filter flt
+	method flt args {
+	    Flt53 destroy
+	    list [catch {self filter} msg] $msg
+	}
+	method m {} {}
+    }
+    [Flt53 new] m
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 {the class that declared the filter has been deleted}}
+test oo-53.2 {the same after the class became an object} -body {
+    oo::class create Flt53 {
+	filter flt
+	method flt args {
+	    oo::objdefine Flt53 class oo::object
+	    list [catch {self filter} msg] $msg
+	}
+	method m {} {}
+    }
+    [Flt53 new] m
+} -cleanup {
+    Flt53 destroy
+    unset -nocomplain msg
+} -result {1 {the class that declared the filter has been deleted}}
+
+test oo-54.1 {oo::copy of a class: delegate's <cloned> destroys the original} -body {
+    oo::class create Cls54
+    set d "[info object namespace Cls54]:: oo ::delegate"
+    oo::objdefine $d method <cloned> {o} {
+	next $o
+	$o destroy
+    }
+    list [catch {oo::copy Cls54 Copy54} msg] $msg \
+	[info commands Cls54] [info commands Copy54]
+} -cleanup {
+    catch {Cls54 destroy}
+    catch {Copy54 destroy}
+    unset -nocomplain d msg
+} -result {1 {object deleted in post-copy callback} {} {}}
+test oo-54.2 {oo::copy of a class: delegate's copy turns into an object} -body {
+    oo::class create Cls54
+    set d "[info object namespace Cls54]:: oo ::delegate"
+    oo::objdefine $d method <cloned> {o} {
+	oo::objdefine [self] class oo::object
+	next $o
+    }
+    list [catch {oo::copy Cls54 Copy54} msg] $msg [info commands Copy54]
+} -cleanup {
+    Cls54 destroy
+    catch {Copy54 destroy}
+    unset -nocomplain d msg
+} -result {1 {class or delegate deleted or changed while copying the class} {}}
+test oo-54.3 {oo::copy of a class whose metaclass stopped being one} -setup {
+    oo::class create Meta54 {superclass oo::class}
+} -body {
+    Meta54 create Cls54
+    oo::define Meta54 superclass oo::object
+    list [catch {oo::copy Cls54 Copy54} msg] $msg [info commands Copy54]
+} -cleanup {
+    Meta54 destroy
+    unset -nocomplain msg
+} -result {1 {cannot copy a class whose class is not a metaclass} {}}
+
+test oo-55.1 {clearing the superclasses of oo::class} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	oo::define oo::class superclass -clear
+	oo::class create Cls
+	list [info class superclasses oo::class] [info object class Cls]
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {::oo::object ::oo::class}
+test oo-55.2 {oo::configurable: support class replaced by a configurable} -setup {
+    set i [interp create]
+} -body {
+    interp eval $i {
+	::oo::configuresupport::configurable destroy
+	list [catch {
+	    oo::configurable create ::oo::configuresupport::configurable
+	} msg] $msg
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result {1 {may not mix a class into itself}}
+test oo-55.3 {self caller after the caller's class is gone} -setup {
+    oo::class create Callee55 {
+	method x {} {
+	    Caller55 destroy
+	    list [catch {self caller} msg] $msg
+	}
+    }
+    oo::class create Caller55 {
+	method m {} {
+	    obj55 x
+	}
+    }
+    Callee55 create obj55
+} -body {
+    [Caller55 new] m
+} -cleanup {
+    Callee55 destroy
+    unset -nocomplain msg
+} -result {1 {the class or object that declared the method has been deleted}}
+test oo-55.4 {self next after the next method's class is gone} -setup {
+    oo::class create Base55 {
+	method m {} {}
+    }
+    oo::class create Sub55 {
+	superclass Base55
+	method m {} {
+	    oo::define Base55 deletemethod m
+	    Base55 destroy
+	    list [catch {self next} msg] $msg
+	}
+    }
+} -body {
+    [Sub55 new] m
+} -cleanup {
+    catch {Sub55 destroy}
+    unset -nocomplain msg
+} -result {1 {the class or object that declared the method has been deleted}}
+test oo-55.5 {info class and object methods with an unknown -scope} -body {
+    list [catch {info class methods oo::object -scope x} msg] $msg \
+	[catch {info object methods oo::object -scope call} msg] $msg
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 {bad scope "x": must be private, public, or unexported} 1 {bad scope "call": must be private, public, or unexported}}
+test oo-55.6 {self class in a deleted method after its class is gone} -body {
+    oo::class create Del55 {
+	method m {} {
+	    oo::define Del55 deletemethod m
+	    Del55 destroy
+	    list [catch {self class} msg] $msg
+	}
+    }
+    [Del55 new] m
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 {method not defined by a class}}
+test oo-55.7 {self class in a replaced destructor after its class is gone} -setup {
+    set result {}
+} -body {
+    oo::class create Del55 {
+	destructor {
+	    oo::define Del55 destructor {}
+	    Del55 destroy
+	    lappend ::result [catch {self class} msg] $msg
+	}
+    }
+    [Del55 new] destroy
+    set result
+} -cleanup {
+    unset -nocomplain msg result
+} -result {1 {method not defined by a class}}
+
 rename bgerrorIntercept {}
 cleanupTests
 return

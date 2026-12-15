@@ -1088,19 +1088,26 @@ MyDeleted(
 				 * squelched. */
 {
     Object *oPtr = (Object *) clientData;
+    Tcl_Obj *linkedCmdsList = oPtr->linkedCmdsList;
 
-    if (oPtr->linkedCmdsList) {
+    /*
+     * Detach the list first: deleting a linked command runs its delete
+     * traces, which must not add to the list while we walk it ([link]
+     * refuses once [my] is gone).
+     */
+
+    oPtr->linkedCmdsList = NULL;
+    oPtr->myCommand = NULL;
+    if (linkedCmdsList) {
 	Tcl_Size linkc, i;
 	Tcl_Obj **linkv;
-	TclListObjGetElements(NULL, oPtr->linkedCmdsList, &linkc, &linkv);
+	TclListObjGetElements(NULL, linkedCmdsList, &linkc, &linkv);
 	for (i=0 ; i<linkc ; i++) {
 	    Tcl_Obj *link = linkv[i];
 	    (void) Tcl_DeleteCommand(oPtr->fPtr->interp, TclGetString(link));
 	}
-	Tcl_DecrRefCount(oPtr->linkedCmdsList);
-	oPtr->linkedCmdsList = NULL;
+	Tcl_DecrRefCount(linkedCmdsList);
     }
-    oPtr->myCommand = NULL;
 }
 
 static void
@@ -1395,8 +1402,27 @@ TclOOReleaseClassContents(
 	TclOODelMethodRef(mPtr);
     }
     Tcl_DeleteHashTable(&clsPtr->classMethods);
-    TclOODelMethodRef(clsPtr->constructorPtr);
-    TclOODelMethodRef(clsPtr->destructorPtr);
+
+    /*
+     * A running constructor or destructor outlives the class as well.
+     */
+
+    if (clsPtr->constructorPtr) {
+	mPtr = clsPtr->constructorPtr;
+	if (mPtr->refCount > 1 && mPtr->declaringClassPtr == clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	clsPtr->constructorPtr = NULL;
+	TclOODelMethodRef(mPtr);
+    }
+    if (clsPtr->destructorPtr) {
+	mPtr = clsPtr->destructorPtr;
+	if (mPtr->refCount > 1 && mPtr->declaringClassPtr == clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	clsPtr->destructorPtr = NULL;
+	TclOODelMethodRef(mPtr);
+    }
 
     FOREACH(variableObj, clsPtr->variables) {
 	TclDecrRefCount(variableObj);
@@ -1512,7 +1538,12 @@ ObjectNamespaceDeleted(
      * freed memory.
      */
 
-    if (((Command *) oPtr->command)->flags & CMD_DYING) {
+    if (oPtr->command == NULL) {
+	/*
+	 * The destructor deleted the command (e.g., by renaming the object
+	 * away); ObjectRenamedTrace has already let go of it.
+	 */
+    } else if (((Command *) oPtr->command)->flags & CMD_DYING) {
 	/*
 	 * Something has already started the command deletion process. We can
 	 * go ahead and clean up the namespace,
@@ -1549,6 +1580,8 @@ ObjectNamespaceDeleted(
 	if (oPtr->mixins.list != NULL) {
 	    Tcl_Free(oPtr->mixins.list);
 	}
+	oPtr->mixins.list = NULL;
+	oPtr->mixins.num = 0;
     }
 
     FOREACH(filterObj, oPtr->filters) {
@@ -1556,6 +1589,8 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->filters.list);
+	oPtr->filters.list = NULL;
+	oPtr->filters.num = 0;
     }
 
     if (oPtr->methodsPtr) {
@@ -1568,6 +1603,7 @@ ObjectNamespaceDeleted(
 	}
 	Tcl_DeleteHashTable(oPtr->methodsPtr);
 	Tcl_Free(oPtr->methodsPtr);
+	oPtr->methodsPtr = NULL;
     }
 
     FOREACH(variableObj, oPtr->variables) {
@@ -1575,6 +1611,8 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->variables.list);
+	oPtr->variables.list = NULL;
+	oPtr->variables.num = 0;
     }
 
     FOREACH_STRUCT(privateVariable, oPtr->privateVariables) {
@@ -1583,10 +1621,13 @@ ObjectNamespaceDeleted(
     }
     if (i) {
 	Tcl_Free(oPtr->privateVariables.list);
+	oPtr->privateVariables.list = NULL;
+	oPtr->privateVariables.num = 0;
     }
 
     if (oPtr->chainCache) {
 	TclOODeleteChainCache(oPtr->chainCache);
+	oPtr->chainCache = NULL;
     }
 
     SquelchCachedName(oPtr);
@@ -2149,6 +2190,19 @@ TclNewObjectInstanceCommon(
     Namespace *nsPtr = NULL, *dummy;
     Namespace *inNsPtr = (Namespace *) TclGetCurrentNamespace(interp);
 
+    /*
+     * A class being deleted has already deleted its instances; a new one
+     * would outlive the class.
+     */
+
+    if (Destructing(classPtr->thisPtr)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"cannot create an instance of a class that is being deleted",
+		TCL_AUTO_LENGTH));
+	OO_ERROR(interp, CLASS_DELETED);
+	return NULL;
+    }
+
     if (nameStr) {
 	TclGetNamespaceForQualName(interp, nameStr, inNsPtr,
 		TCL_CREATE_NS_IF_UNKNOWN, &nsPtr, &dummy, &dummy, &simpleName);
@@ -2313,6 +2367,20 @@ Tcl_CopyObjectInstance(
 	    (Tcl_Class) oPtr->selfCls, targetName, targetNamespaceName,
 	    TCL_INDEX_NONE, NULL, 0);
     if (o2Ptr == NULL) {
+	return NULL;
+    }
+
+    /*
+     * The source's class may have stopped being a metaclass since the
+     * source was made: then the copy got no class structure to copy into.
+     */
+
+    if (oPtr->classPtr != NULL && o2Ptr->classPtr == NULL) {
+	Tcl_DeleteCommandFromToken(interp, o2Ptr->command);
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"cannot copy a class whose class is not a metaclass",
+		TCL_AUTO_LENGTH));
+	OO_ERROR(interp, CLONING_CLASS);
 	return NULL;
     }
 
@@ -3021,6 +3089,25 @@ TclOOObjectCmdCore(
     int result;
 
     /*
+     * An object whose teardown has finished has no methods left; its
+     * command can still be found while the deletion of its namespace runs
+     * unset traces.
+     */
+
+    if (TclOOObjectDestroyed(oPtr)) {
+	if (objc < 2) {
+	    Tcl_WrongNumArgs(interp, 1, objv, "method ?arg ...?");
+	} else {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "impossible to invoke method \"%s\": no defined method or"
+		    " unknown method", TclGetString(objv[1])));
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "METHOD",
+		    TclGetString(objv[1]), (char *)NULL);
+	}
+	return TCL_ERROR;
+    }
+
+    /*
      * If we've no method name, throw this directly into the unknown
      * processing.
      */
@@ -3096,7 +3183,14 @@ TclOOObjectCmdCore(
 	contextPtr = TclOOGetCallContext(oPtr, methodNamePtr,
 		flags | (oPtr->flags & FILTER_HANDLING), callerObjPtr,
 		callerClsPtr, NULL);
-	if (contextPtr == NULL) {
+	if (contextPtr == NULL && methodNamePtr == NULL) {
+	    /*
+	     * No method name and no unknown method to complain about it.
+	     */
+
+	    Tcl_WrongNumArgs(interp, 1, objv, "method ?arg ...?");
+	    return TCL_ERROR;
+	} else if (contextPtr == NULL) {
 	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
 		    "impossible to invoke method \"%s\": no defined method or"
 		    " unknown method", TclGetString(methodNamePtr)));

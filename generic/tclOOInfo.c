@@ -669,7 +669,7 @@ InfoObjectMethodsCmd(
 	OPT_ALL, OPT_LOCALPRIVATE, OPT_PRIVATE, OPT_SCOPE
     } idx;
     static const char *const scopes[] = {
-	"private", "public", "unexported"
+	"private", "public", "unexported", NULL
     };
     enum Scopes {
 	SCOPE_PRIVATE, SCOPE_PUBLIC, SCOPE_UNEXPORTED,
@@ -1383,7 +1383,7 @@ InfoClassMethodsCmd(
 	OPT_ALL, OPT_LOCALPRIVATE, OPT_PRIVATE, OPT_SCOPE
     } idx;
     static const char *const scopes[] = {
-	"private", "public", "unexported"
+	"private", "public", "unexported", NULL
     };
     enum Scopes {
 	SCOPE_PRIVATE, SCOPE_PUBLIC, SCOPE_UNEXPORTED,

@@ -64,13 +64,31 @@ typedef struct {
  * is used:
  */
 
+typedef struct VwaitTrace VwaitTrace;
+
 typedef struct {
     Tcl_Size *donePtr;		/* Pointer to flag to signal or NULL. */
     Tcl_Size sequence;		/* Order of occurrence. */
     int mask;			/* 0, or TCL_READABLE/TCL_WRITABLE. */
     Tcl_Obj *sourceObj;		/* Name of the event source, either a
 				 * variable name or channel name. */
+    Tcl_Channel chan;		/* The channel of a channel item, held until
+				 * its handler is removed. */
+    VwaitTrace *tracePtr;	/* The trace of a variable item. */
 } VwaitItem;
+
+/*
+ * The client data of a variable trace that "vwait" sets. Names can resolve
+ * to other variables by the time vwait returns (upvar), so the trace may be
+ * out of its reach then: it stays, with itemPtr NULL, and frees this record
+ * when the variable it is on goes away.
+ */
+
+struct VwaitTrace {
+    VwaitItem *itemPtr;		/* The item to signal, NULL once vwait has
+				 * returned. */
+    int traceGone;		/* Set once Tcl removed the trace. */
+};
 
 /*
  * For each exit handler created with a call to Tcl_Create(Late)ExitHandler
@@ -144,6 +162,10 @@ static void		HandleBgErrors(void *clientData);
 static void		VwaitChannelReadProc(void *clientData, int mask);
 static void		VwaitChannelWriteProc(void *clientData, int mask);
 static void		VwaitTimeoutProc(void *clientData);
+static int		VwaitTraceVar(Tcl_Interp *interp, Tcl_Obj *nameObj,
+			    VwaitItem *itemPtr, Tcl_Size *donePtr);
+static void		VwaitUntraceVar(Tcl_Interp *interp,
+			    VwaitItem *itemPtr);
 static char *		VwaitVarProc(void *clientData,
 			    Tcl_Interp *interp, const char *name1,
 			    const char *name2, int flags);
@@ -1632,16 +1654,11 @@ Tcl_VwaitObjCmd(
 	    if (++i >= objc) {
 		goto needArg;
 	    }
-	    result = Tcl_TraceVar2(interp, TclGetString(objv[i]), NULL,
-		    TCL_GLOBAL_ONLY|TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-		    VwaitVarProc, &vwaitItems[numItems]);
+	    result = VwaitTraceVar(interp, objv[i], &vwaitItems[numItems],
+		    &done);
 	    if (result != TCL_OK) {
 		goto done;
 	    }
-	    vwaitItems[numItems].donePtr = &done;
-	    vwaitItems[numItems].sequence = TCL_INDEX_NONE;
-	    vwaitItems[numItems].mask = 0;
-	    vwaitItems[numItems].sourceObj = objv[i];
 	    numItems++;
 	    break;
 	case OPT_READABLE:
@@ -1662,10 +1679,13 @@ Tcl_VwaitObjCmd(
 	    }
 	    Tcl_CreateChannelHandler(chan, TCL_READABLE,
 		    VwaitChannelReadProc, &vwaitItems[numItems]);
+	    TclChannelPreserve(chan);
 	    vwaitItems[numItems].donePtr = &done;
 	    vwaitItems[numItems].sequence = TCL_INDEX_NONE;
 	    vwaitItems[numItems].mask = TCL_READABLE;
 	    vwaitItems[numItems].sourceObj = objv[i];
+	    vwaitItems[numItems].chan = chan;
+	    vwaitItems[numItems].tracePtr = NULL;
 	    numItems++;
 	    break;
 	case OPT_WRITABLE:
@@ -1686,10 +1706,13 @@ Tcl_VwaitObjCmd(
 	    }
 	    Tcl_CreateChannelHandler(chan, TCL_WRITABLE,
 		    VwaitChannelWriteProc, &vwaitItems[numItems]);
+	    TclChannelPreserve(chan);
 	    vwaitItems[numItems].donePtr = &done;
 	    vwaitItems[numItems].sequence = TCL_INDEX_NONE;
 	    vwaitItems[numItems].mask = TCL_WRITABLE;
 	    vwaitItems[numItems].sourceObj = objv[i];
+	    vwaitItems[numItems].chan = chan;
+	    vwaitItems[numItems].tracePtr = NULL;
 	    numItems++;
 	    break;
 	default:
@@ -1716,16 +1739,10 @@ Tcl_VwaitObjCmd(
     }
 
     for (result = TCL_OK; i < objc; i++) {
-	result = Tcl_TraceVar2(interp, TclGetString(objv[i]), NULL,
-		TCL_GLOBAL_ONLY|TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-		VwaitVarProc, &vwaitItems[numItems]);
+	result = VwaitTraceVar(interp, objv[i], &vwaitItems[numItems], &done);
 	if (result != TCL_OK) {
 	    break;
 	}
-	vwaitItems[numItems].donePtr = &done;
-	vwaitItems[numItems].sequence = TCL_INDEX_NONE;
-	vwaitItems[numItems].mask = 0;
-	vwaitItems[numItems].sourceObj = objv[i];
 	numItems++;
     }
     if (result != TCL_OK) {
@@ -1844,22 +1861,23 @@ Tcl_VwaitObjCmd(
 	saved = Tcl_SaveInterpState(interp, result);
     }
     for (i = 0; i < numItems; i++) {
+	/*
+	 * Remove the handlers through the channel they were created on, not
+	 * by name: the name may be gone (interp transfer) or name another
+	 * channel of the stack (chan push). A closed channel has no handlers
+	 * left, and its record is held until here.
+	 */
+
 	if (vwaitItems[i].mask & TCL_READABLE) {
-	    if (TclGetChannelFromObj(interp, vwaitItems[i].sourceObj,
-		    &chan, &mode, 0) == TCL_OK) {
-		Tcl_DeleteChannelHandler(chan, VwaitChannelReadProc,
-			&vwaitItems[i]);
-	    }
+	    Tcl_DeleteChannelHandler(vwaitItems[i].chan,
+		    VwaitChannelReadProc, &vwaitItems[i]);
+	    TclChannelRelease(vwaitItems[i].chan);
 	} else if (vwaitItems[i].mask & TCL_WRITABLE) {
-	    if (TclGetChannelFromObj(interp, vwaitItems[i].sourceObj,
-		    &chan, &mode, 0) == TCL_OK) {
-		Tcl_DeleteChannelHandler(chan, VwaitChannelWriteProc,
-			&vwaitItems[i]);
-	    }
+	    Tcl_DeleteChannelHandler(vwaitItems[i].chan,
+		    VwaitChannelWriteProc, &vwaitItems[i]);
+	    TclChannelRelease(vwaitItems[i].chan);
 	} else {
-	    Tcl_UntraceVar2(interp, TclGetString(vwaitItems[i].sourceObj),
-		    NULL, TCL_GLOBAL_ONLY|TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-		    VwaitVarProc, &vwaitItems[i]);
+	    VwaitUntraceVar(interp, &vwaitItems[i]);
 	}
     }
 
@@ -1951,23 +1969,104 @@ VwaitTimeoutProc(
     }
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * VwaitTraceVar, VwaitUntraceVar --
+ *
+ *	Set up the variable item of "vwait" for the variable named by
+ *	nameObj, and remove its trace again. The trace stays, harmless, when
+ *	the name no longer reaches the traced variable; see VwaitTrace.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+VwaitTraceVar(
+    Tcl_Interp *interp,
+    Tcl_Obj *nameObj,		/* Name of the variable. */
+    VwaitItem *itemPtr,		/* The item to fill in. */
+    Tcl_Size *donePtr)		/* The counter to signal. */
+{
+    VwaitTrace *tracePtr = (VwaitTrace *) Tcl_Alloc(sizeof(VwaitTrace));
+
+    tracePtr->itemPtr = itemPtr;
+    tracePtr->traceGone = 0;
+    if (Tcl_TraceVar2(interp, TclGetString(nameObj), NULL,
+	    TCL_GLOBAL_ONLY|TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
+	    VwaitVarProc, tracePtr) != TCL_OK) {
+	Tcl_Free(tracePtr);
+	return TCL_ERROR;
+    }
+    itemPtr->donePtr = donePtr;
+    itemPtr->sequence = TCL_INDEX_NONE;
+    itemPtr->mask = 0;
+    itemPtr->sourceObj = nameObj;
+    itemPtr->chan = NULL;
+    itemPtr->tracePtr = tracePtr;
+    return TCL_OK;
+}
+
+static void
+VwaitUntraceVar(
+    Tcl_Interp *interp,
+    VwaitItem *itemPtr)
+{
+    VwaitTrace *tracePtr = itemPtr->tracePtr;
+    const char *name = TclGetString(itemPtr->sourceObj);
+    void *clientData = NULL;
+
+    if (tracePtr->traceGone) {
+	Tcl_Free(tracePtr);
+	return;
+    }
+    while ((clientData = Tcl_VarTraceInfo2(interp, name, NULL,
+	    TCL_GLOBAL_ONLY, VwaitVarProc, clientData)) != NULL) {
+	if (clientData == tracePtr) {
+	    Tcl_UntraceVar2(interp, name, NULL,
+		    TCL_GLOBAL_ONLY|TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
+		    VwaitVarProc, tracePtr);
+	    Tcl_Free(tracePtr);
+	    return;
+	}
+    }
+
+    /*
+     * The name now leads elsewhere. The trace frees the record when its
+     * variable is unset.
+     */
+
+    tracePtr->itemPtr = NULL;
+}
+
 static char *
 VwaitVarProc(
-    void *clientData,		/* Pointer to vwait info record. */
-    Tcl_Interp *interp,		/* Interpreter containing variable. */
-    const char *name1,		/* Name of variable. */
-    const char *name2,		/* Second part of variable name. */
-    TCL_UNUSED(int) /*flags*/)	/* Information about what happened. */
+    void *clientData,		/* Pointer to vwait trace record. */
+    TCL_UNUSED(Tcl_Interp *),
+    TCL_UNUSED(const char *) /*name1*/,
+    TCL_UNUSED(const char *) /*name2*/,
+    int flags)			/* Information about what happened. */
 {
-    VwaitItem *itemPtr = (VwaitItem *) clientData;
+    VwaitTrace *tracePtr = (VwaitTrace *) clientData;
+    VwaitItem *itemPtr = tracePtr->itemPtr;
 
-    if (itemPtr->donePtr != NULL) {
+    /*
+     * The trace stays until vwait returns (VwaitUntraceVar) or the variable
+     * goes away; it signals only once.
+     */
+
+    if ((itemPtr != NULL) && (itemPtr->donePtr != NULL)) {
 	itemPtr->sequence = itemPtr->donePtr[0];
 	itemPtr->donePtr[0] += 1;
 	itemPtr->donePtr = NULL;
     }
-    Tcl_UntraceVar2(interp, name1, name2, TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-	    VwaitVarProc, clientData);
+    if (flags & TCL_TRACE_DESTROYED) {
+	if (itemPtr == NULL) {
+	    Tcl_Free(tracePtr);
+	} else {
+	    tracePtr->traceGone = 1;
+	}
+    }
     return NULL;
 }
 

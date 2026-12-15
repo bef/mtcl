@@ -68,12 +68,23 @@ typedef struct {
 } ResolvedNsName;
 
 /*
+ * Stack that the deletion of a namespace leaves for the scripts of the
+ * traces it runs, before it deletes the descendants one at a time (see
+ * DeleteDescendantsIteratively).
+ */
+
+#define NAMESPACE_STACK_MARGIN	((size_t) 256 * 1024)
+
+/*
  * Declarations for functions local to this file:
  */
 
 static void		DeleteImportedCmd(void *clientData);
+static void		DeleteDescendantsIteratively(Namespace *nsPtr);
+static bool		ForgetMatches(Command *cmdPtr, const char *pattern,
+			    const char *simplePattern, Namespace *sourceNsPtr);
 static int		DoImport(Tcl_Interp *interp,
-			    Namespace *nsPtr, Tcl_HashEntry *hPtr,
+			    Namespace *nsPtr, Command *cmdPtr,
 			    const char *cmdName, const char *pattern,
 			    Namespace *importNsPtr, bool allowOverwrite);
 static void		DupNsNameInternalRep(Tcl_Obj *objPtr,
@@ -1134,7 +1145,17 @@ Tcl_DeleteNamespace(
 
 	TclTeardownNamespace(nsPtr);
 
-	if ((nsPtr != globalNsPtr) || (((Interp *) interp)->flags & DELETED)) {
+	if ((nsPtr != globalNsPtr) && (nsPtr->activationCount > 0)) {
+	    /*
+	     * The teardown ran scripts that pushed a frame for this namespace
+	     * that is still on a stack: a coroutine suspended in one of its
+	     * procedures. Keep the namespace dying but not dead; the last
+	     * Tcl_PopCallFrame deletes it again.
+	     */
+
+	    nsPtr->flags &= ~NS_TEARDOWN;
+	} else if ((nsPtr != globalNsPtr)
+		|| (((Interp *) interp)->flags & DELETED)) {
 	    /*
 	     * If this is the global namespace, then it may have residual
 	     * "errorInfo" and "errorCode" variables for errors that occurred
@@ -1204,6 +1225,10 @@ TclDeleteNamespaceChildren(
      * Important: leave the hash table itself still live.
      */
 
+    if (TclCStackLow(NAMESPACE_STACK_MARGIN)) {
+	DeleteDescendantsIteratively(nsPtr);
+    }
+
     unchecked = (NumChildEntries(nsPtr) > 0);
     while (NumChildEntries(nsPtr) > 0 && unchecked) {
 	size_t length = NumChildEntries(nsPtr);
@@ -1223,10 +1248,70 @@ TclDeleteNamespaceChildren(
 	    if (!(children[i]->flags & NS_DYING)) {
 		unchecked = true;
 		Tcl_DeleteNamespace((Tcl_Namespace *) children[i]);
-		TclNsDecrRefCount(children[i]);
 	    }
+	    TclNsDecrRefCount(children[i]);
 	}
 	TclStackFree(interp, children);
+    }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DeleteDescendantsIteratively --
+ *
+ *	Deleting a namespace deletes its children, each of which deletes its
+ *	own children: the C stack grows with the depth of the tree, which a
+ *	single [namespace eval a::a::a::...] makes arbitrarily deep. When
+ *	little stack is left, TclDeleteNamespaceChildren first deletes the
+ *	descendants in a loop, each one after its own descendants, so that no
+ *	deletion recurses further.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+DeleteDescendantsIteratively(
+    Namespace *nsPtr)		/* Namespace whose descendants to delete. */
+{
+    Namespace *curPtr = nsPtr;
+
+    while (1) {
+	Tcl_HashSearch search;
+	Tcl_HashEntry *entryPtr;
+	Namespace *childPtr = NULL, *parentPtr;
+
+	for (entryPtr = FirstChildEntry(curPtr, &search); entryPtr != NULL;
+		entryPtr = Tcl_NextHashEntry(&search)) {
+	    Namespace *candPtr = (Namespace *) Tcl_GetHashValue(entryPtr);
+
+	    if (!(candPtr->flags & NS_DYING)) {
+		childPtr = candPtr;
+		break;
+	    }
+	}
+	if (childPtr != NULL) {
+	    curPtr = childPtr;
+	    continue;
+	}
+	if (curPtr == nsPtr) {
+	    return;
+	}
+
+	/*
+	 * curPtr has no children left that aren't being deleted: delete it
+	 * and go on with its parent. The deletion runs scripts, which may
+	 * delete the parent too: then start again from the top.
+	 */
+
+	parentPtr = curPtr->parentPtr;
+	parentPtr->refCount++;
+	curPtr->refCount++;
+	Tcl_DeleteNamespace((Tcl_Namespace *) curPtr);
+	TclNsDecrRefCount(curPtr);
+	curPtr = ((parentPtr == nsPtr) || !(parentPtr->flags & NS_DYING))
+		? parentPtr : nsPtr;
+	TclNsDecrRefCount(parentPtr);
     }
 }
 
@@ -1298,6 +1383,23 @@ TclTeardownNamespace(
 	    TclCleanupCommandMacro(cmds[i]);
 	}
 	TclStackFree(interp, cmds);
+
+	/*
+	 * A command that is being renamed is in this table under its old
+	 * name and under its new one; deleting it removes only the new
+	 * entry. Drop entries left for commands deleted by now, so that the
+	 * loop ends.
+	 */
+
+	for (entryPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
+		entryPtr != NULL;
+		entryPtr = Tcl_NextHashEntry(&search)) {
+	    Command *cmdPtr = (Command *) Tcl_GetHashValue(entryPtr);
+
+	    if ((cmdPtr->flags & CMD_DYING) && (cmdPtr->hPtr != entryPtr)) {
+		Tcl_DeleteHashEntry(entryPtr);
+	    }
+	}
     }
     Tcl_DeleteHashTable(&nsPtr->cmdTable);
     Tcl_InitHashTable(&nsPtr->cmdTable, TCL_STRING_KEYS);
@@ -1668,6 +1770,9 @@ Tcl_Import(
     const char *simplePattern;
     Tcl_HashEntry *hPtr;
     Tcl_HashSearch search;
+    Tcl_Size i, numCmds = 0;
+    Command **cmds;
+    int result = TCL_OK, wasDying;
 
     /*
      * If the specified namespace is NULL, use the current namespace.
@@ -1691,7 +1796,6 @@ Tcl_Import(
 
     if (Tcl_FindCommand(interp, "auto_import", NULL, TCL_GLOBAL_ONLY) != NULL) {
 	Tcl_Obj *objv[2];
-	int result;
 
 	TclNewLiteralStringObj(objv[0], "auto_import");
 	objv[1] = Tcl_NewStringObj(pattern, -1);
@@ -1754,20 +1858,61 @@ Tcl_Import(
 	if (hPtr == NULL) {
 	    return TCL_OK;
 	}
-	return DoImport(interp, nsPtr, hPtr, simplePattern, pattern,
-		importNsPtr, allowOverwrite != 0);
+	return DoImport(interp, nsPtr, (Command *) Tcl_GetHashValue(hPtr),
+		simplePattern, pattern, importNsPtr, allowOverwrite != 0);
     }
+
+    /*
+     * Replacing a command runs its delete traces, which may delete or rename
+     * the commands of the source namespace, delete either namespace or the
+     * interpreter. Import from a snapshot of held commands, and skip those
+     * that are gone or renamed by then.
+     */
+
+    if (importNsPtr->cmdTable.numEntries == 0) {
+	return TCL_OK;
+    }
+    cmds = (Command **) Tcl_Alloc(sizeof(Command *)
+	    * importNsPtr->cmdTable.numEntries);
     for (hPtr = Tcl_FirstHashEntry(&importNsPtr->cmdTable, &search);
 	    (hPtr != NULL); hPtr = Tcl_NextHashEntry(&search)) {
 	char *cmdName = (char *) Tcl_GetHashKey(&importNsPtr->cmdTable, hPtr);
 
-	if (Tcl_StringMatch(cmdName, simplePattern) &&
-		DoImport(interp, nsPtr, hPtr, cmdName, pattern, importNsPtr,
-		allowOverwrite != 0) == TCL_ERROR) {
-	    return TCL_ERROR;
+	if (Tcl_StringMatch(cmdName, simplePattern)) {
+	    cmds[numCmds] = (Command *) Tcl_GetHashValue(hPtr);
+	    cmds[numCmds]->refCount++;
+	    numCmds++;
 	}
     }
-    return TCL_OK;
+    nsPtr->refCount++;
+    importNsPtr->refCount++;
+    wasDying = (nsPtr->flags | importNsPtr->flags) & NS_DYING;
+    for (i = 0; i < numCmds; i++) {
+	Command *cmdPtr = cmds[i];
+
+	if (result == TCL_OK && ((nsPtr->flags | importNsPtr->flags)
+		& NS_DYING & ~wasDying || Tcl_InterpDeleted(interp))) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "namespace deleted while importing \"%s\"", pattern));
+	    Tcl_SetErrorCode(interp, "TCL", "IMPORT", "DELETED", (char *)NULL);
+	    result = TCL_ERROR;
+	}
+	if (result == TCL_OK && !(cmdPtr->flags & CMD_DYING)
+		&& cmdPtr->hPtr != NULL && cmdPtr->nsPtr == importNsPtr) {
+	    char *cmdName = (char *) Tcl_GetHashKey(&importNsPtr->cmdTable,
+		    cmdPtr->hPtr);
+
+	    if (Tcl_StringMatch(cmdName, simplePattern)) {
+		result = DoImport(interp, nsPtr, cmdPtr, cmdName, pattern,
+			importNsPtr, allowOverwrite != 0);
+	    }
+	}
+	TclCleanupCommandMacro(cmdPtr);
+    }
+    TclNsDecrRefCount(importNsPtr);
+    TclNsDecrRefCount(nsPtr);
+    Tcl_Free(cmds);
+    return result;
 }
 
 /*
@@ -1793,7 +1938,7 @@ static int
 DoImport(
     Tcl_Interp *interp,
     Namespace *nsPtr,
-    Tcl_HashEntry *hPtr,
+    Command *cmdPtr,		/* The command to import. */
     const char *cmdName,
     const char *pattern,
     Namespace *importNsPtr,
@@ -1830,7 +1975,6 @@ DoImport(
 	Tcl_DString ds;
 	Tcl_Command importedCmd;
 	ImportedCmdData *dataPtr;
-	Command *cmdPtr;
 	ImportRef *refPtr;
 
 	Tcl_DStringInit(&ds);
@@ -1845,7 +1989,6 @@ DoImport(
 	 * namespace would create a cycle of imported command references.
 	 */
 
-	cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
 	if (found != NULL && cmdPtr->deleteProc == DeleteImportedCmd) {
 	    Command *overwrite = (Command *) Tcl_GetHashValue(found);
 	    Command *linkCmd = cmdPtr;
@@ -1865,16 +2008,30 @@ DoImport(
 	    }
 	}
 
+	/*
+	 * Creating the import deletes a command it replaces, which runs that
+	 * command's delete traces: they may delete the command imported here
+	 * or the interpreter. Hold the command; the import takes over the
+	 * reference (the corresponding decrement is in DeleteImportedCmd).
+	 */
+
+	cmdPtr->refCount++;
 	dataPtr = (ImportedCmdData *) Tcl_Alloc(sizeof(ImportedCmdData));
 	importedCmd = Tcl_NRCreateCommand2(interp, Tcl_DStringValue(&ds),
 		TclInvokeImportedCmd, InvokeImportedNRCmd, dataPtr,
 		DeleteImportedCmd);
+	Tcl_DStringFree(&ds);
+	if (importedCmd == NULL) {
+	    Tcl_Free(dataPtr);
+	    TclCleanupCommandMacro(cmdPtr);
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "can't import from \"%s\": interpreter deleted", pattern));
+	    Tcl_SetErrorCode(interp, "TCL", "IMPORT", "DELETED", (char *)NULL);
+	    return TCL_ERROR;
+	}
 	dataPtr->realCmdPtr = cmdPtr;
-	/* corresponding decrement is in DeleteImportedCmd */
-	cmdPtr->refCount++;
 	dataPtr->selfPtr = (Command *) importedCmd;
 	dataPtr->selfPtr->compileProc = cmdPtr->compileProc;
-	Tcl_DStringFree(&ds);
 
 	/*
 	 * Create an ImportRef structure describing this new import command
@@ -1885,13 +2042,27 @@ DoImport(
 	refPtr->importedCmdPtr = (Command *) importedCmd;
 	refPtr->nextPtr = cmdPtr->importRefPtr;
 	cmdPtr->importRefPtr = refPtr;
+
+	/*
+	 * A command deleted meanwhile has already deleted its imports, or
+	 * is about to: the new import must not outlive it.
+	 */
+
+	if (cmdPtr->flags & CMD_DYING) {
+	    Tcl_DeleteCommandFromToken(interp, importedCmd);
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "can't import from \"%s\": command deleted during import",
+		    pattern));
+	    Tcl_SetErrorCode(interp, "TCL", "IMPORT", "DELETED", (char *)NULL);
+	    return TCL_ERROR;
+	}
     } else {
 	Command *overwrite = (Command *) Tcl_GetHashValue(found);
 
 	if (overwrite->deleteProc == DeleteImportedCmd) {
 	    ImportedCmdData *dataPtr = (ImportedCmdData *)overwrite->objClientData2;
 
-	    if (dataPtr->realCmdPtr == Tcl_GetHashValue(hPtr)) {
+	    if (dataPtr->realCmdPtr == cmdPtr) {
 		/*
 		 * Repeated import of same command is acceptable.
 		 */
@@ -1945,9 +2116,10 @@ Tcl_ForgetImport(
 {
     Namespace *nsPtr, *sourceNsPtr, *dummyPtr;
     const char *simplePattern;
-    char *cmdName;
     Tcl_HashEntry *hPtr;
     Tcl_HashSearch search;
+    Tcl_Size i, numCmds = 0;
+    Command **cmds;
 
     /*
      * If the specified namespace is NULL, use the current namespace.
@@ -1991,58 +2163,97 @@ Tcl_ForgetImport(
 	    }
 	    return TCL_OK;
 	}
-	for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
-		(hPtr != NULL); hPtr = Tcl_NextHashEntry(&search)) {
-	    Command *cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
-
-	    if (cmdPtr->deleteProc != DeleteImportedCmd) {
-		continue;
-	    }
-	    cmdName = (char *) Tcl_GetHashKey(&nsPtr->cmdTable, hPtr);
-	    if (Tcl_StringMatch(cmdName, simplePattern)) {
-		Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
-	    }
-	}
-	return TCL_OK;
     }
 
     /*
-     * The pattern was namespace-qualified.
+     * Deleting a command runs its delete traces, which may delete other
+     * commands of the table: work on a snapshot of the held imported
+     * commands, and skip those that are deleted by then.
      */
 
-    for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search); (hPtr != NULL);
-	    hPtr = Tcl_NextHashEntry(&search)) {
-	Tcl_CmdInfo info;
-	Tcl_Command token = (Tcl_Command) Tcl_GetHashValue(hPtr);
-	Tcl_Command origin = TclGetOriginalCommand(token);
+    if (nsPtr->cmdTable.numEntries == 0) {
+	return TCL_OK;
+    }
+    cmds = (Command **) Tcl_Alloc(sizeof(Command *)
+	    * nsPtr->cmdTable.numEntries);
+    for (hPtr = Tcl_FirstHashEntry(&nsPtr->cmdTable, &search);
+	    (hPtr != NULL); hPtr = Tcl_NextHashEntry(&search)) {
+	Command *cmdPtr = (Command *) Tcl_GetHashValue(hPtr);
 
-	if (Tcl_GetCommandInfoFromToken(origin, &info) == 0) {
-	    continue;			/* Not an imported command. */
-	}
-	if (info.namespacePtr != (Tcl_Namespace *) sourceNsPtr) {
-	    /*
-	     * Original not in namespace we're matching. Check the first link
-	     * in the import chain.
-	     */
-
-	    Command *cmdPtr = (Command *) token;
-	    ImportedCmdData *dataPtr = (ImportedCmdData *)cmdPtr->objClientData2;
-	    Tcl_Command firstToken = (Tcl_Command) dataPtr->realCmdPtr;
-
-	    if (firstToken == origin) {
-		continue;
-	    }
-	    Tcl_GetCommandInfoFromToken(firstToken, &info);
-	    if (info.namespacePtr != (Tcl_Namespace *) sourceNsPtr) {
-		continue;
-	    }
-	    origin = firstToken;
-	}
-	if (Tcl_StringMatch(Tcl_GetCommandName(NULL, origin), simplePattern)) {
-	    Tcl_DeleteCommandFromToken(interp, token);
+	if (cmdPtr->deleteProc == DeleteImportedCmd) {
+	    cmds[numCmds] = cmdPtr;
+	    cmdPtr->refCount++;
+	    numCmds++;
 	}
     }
+    nsPtr->refCount++;
+    for (i = 0; i < numCmds; i++) {
+	Command *cmdPtr = cmds[i];
+
+	if (!(cmdPtr->flags & CMD_DYING) && cmdPtr->nsPtr == nsPtr
+		&& cmdPtr->hPtr != NULL
+		&& ForgetMatches(cmdPtr, pattern, simplePattern, sourceNsPtr)) {
+	    Tcl_DeleteCommandFromToken(interp, (Tcl_Command) cmdPtr);
+	}
+	TclCleanupCommandMacro(cmdPtr);
+    }
+    TclNsDecrRefCount(nsPtr);
+    Tcl_Free(cmds);
     return TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ForgetMatches --
+ *
+ *	Whether Tcl_ForgetImport is to delete an imported command: for a
+ *	simple pattern, whether the command's current name matches it; for
+ *	a qualified one, whether the original command or the first link of
+ *	the import chain is in sourceNsPtr and its name matches.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static bool
+ForgetMatches(
+    Command *cmdPtr,		/* An imported command in the table of its
+				 * namespace, not dying. */
+    const char *pattern,
+    const char *simplePattern,
+    Namespace *sourceNsPtr)
+{
+    Tcl_CmdInfo info;
+    Tcl_Command token = (Tcl_Command) cmdPtr, origin;
+
+    if (strcmp(pattern, simplePattern) == 0) {
+	return Tcl_StringMatch((const char *)
+		Tcl_GetHashKey(&cmdPtr->nsPtr->cmdTable, cmdPtr->hPtr),
+		simplePattern);
+    }
+    origin = TclGetOriginalCommand(token);
+    if (Tcl_GetCommandInfoFromToken(origin, &info) == 0) {
+	return false;			/* Not an imported command. */
+    }
+    if (info.namespacePtr != (Tcl_Namespace *) sourceNsPtr) {
+	/*
+	 * Original not in namespace we're matching. Check the first link
+	 * in the import chain.
+	 */
+
+	ImportedCmdData *dataPtr = (ImportedCmdData *)cmdPtr->objClientData2;
+	Tcl_Command firstToken = (Tcl_Command) dataPtr->realCmdPtr;
+
+	if (firstToken == origin) {
+	    return false;
+	}
+	Tcl_GetCommandInfoFromToken(firstToken, &info);
+	if (info.namespacePtr != (Tcl_Namespace *) sourceNsPtr) {
+	    return false;
+	}
+	origin = firstToken;
+    }
+    return Tcl_StringMatch(Tcl_GetCommandName(NULL, origin), simplePattern);
 }
 
 /*
@@ -3169,13 +3380,22 @@ NamespaceChildrenCmd(
     if ((pattern != NULL) && TclMatchIsTrivial(pattern)) {
 	size_t length = strlen(nsPtr->fullName);
 
+	/*
+	 * The pattern must name a child: the namespace's name followed by
+	 * "::", which the name of the global namespace already ends with
+	 * (ticket [63449c0514]).
+	 */
+
 	if (strncmp(pattern, nsPtr->fullName, length) != 0) {
 	    goto searchDone;
 	}
-	/*
-	 * Global namespace members are prefixed with "::", others not. Ticket [63449c0514]
-	 */
-	if (FindChildEntry(nsPtr, (nsPtr != globalNsPtr ? 2 : 0) + pattern+length) != NULL) {
+	if (nsPtr != globalNsPtr) {
+	    if (pattern[length] != ':' || pattern[length + 1] != ':') {
+		goto searchDone;
+	    }
+	    length += 2;
+	}
+	if (FindChildEntry(nsPtr, pattern + length) != NULL) {
 	    Tcl_ListObjAppendElement(NULL, listPtr,
 		    Tcl_NewStringObj(pattern, -1));
 	}
@@ -4504,6 +4724,7 @@ Tcl_SetNamespaceUnknownHandler(
     Tcl_Obj *handlerPtr)	/* The new handler, or NULL to reset. */
 {
     Tcl_Size lstlen = 0;
+    Tcl_Obj **elemPtrs;
     Namespace *currNsPtr = (Namespace *) nsPtr;
 
     /*
@@ -4511,9 +4732,11 @@ Tcl_SetNamespaceUnknownHandler(
      */
 
     if (handlerPtr != NULL) {
-	if (TclListObjLength(interp, handlerPtr, &lstlen) != TCL_OK) {
+	if (TclListObjGetElements(interp, handlerPtr, &lstlen,
+		&elemPtrs) != TCL_OK) {
 	    /*
-	     * Not a list.
+	     * Not a list, or one that can't be converted (TEOV_NotFound
+	     * converts it).
 	     */
 
 	    return TCL_ERROR;

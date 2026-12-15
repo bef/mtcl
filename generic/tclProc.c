@@ -1558,10 +1558,34 @@ TclPushProcCallFrame(
 	    goto doCompilation;
 	}
     } else {
+	Tcl_Obj *bodyPtr;
+
     doCompilation:
-	result = TclProcCompileProc(interp, procPtr, procPtr->bodyPtr, nsPtr,
+	/*
+	 * Compiling may run scripts (constant folding in limits handlers,
+	 * loading of compilers), which may delete the procedure or shimmer
+	 * the lambda term: hold both across the compilation, and fail if
+	 * only this reference is left.
+	 */
+
+	procPtr->refCount++;
+	bodyPtr = procPtr->bodyPtr;
+	Tcl_IncrRefCount(bodyPtr);
+	result = TclProcCompileProc(interp, procPtr, bodyPtr, nsPtr,
 		(isLambda ? "body of lambda term" : "body of proc"),
 		TclGetString(objv[isLambda]));
+	Tcl_DecrRefCount(bodyPtr);
+	if (procPtr->refCount-- <= 1) {
+	    TclProcCleanupProc(procPtr);
+	    if (result == TCL_OK) {
+		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+			"%s deleted while it was compiled",
+			(isLambda ? "lambda term" : "procedure")));
+		Tcl_SetErrorCode(interp, "TCL", "OPERATION", "PROC",
+			"DELETED", (char *)NULL);
+	    }
+	    return TCL_ERROR;
+	}
 	if (result != TCL_OK) {
 	    return result;
 	}
@@ -2194,6 +2218,9 @@ TclProcCleanupProc(
 	if (procPtr->cmdPtr->nsPtr) {
 	    TclNsDecrRefCount(procPtr->cmdPtr->nsPtr);
 	}
+	if (procPtr->cmdPtr->objClientData2) {
+	    Tcl_DecrRefCount((Tcl_Obj *) procPtr->cmdPtr->objClientData2);
+	}
 	Tcl_Free(procPtr->cmdPtr);
     }
     Tcl_Free(procPtr);
@@ -2547,7 +2574,15 @@ SetLambdaFromAny(
     memset(cmdPtr, 0, sizeof(*cmdPtr));
     cmdPtr->nsPtr = (Namespace *) nsPtr;
     ((Namespace *)nsPtr)->refCount++;
-    cmdPtr->objClientData2 = objPtr;
+
+    /*
+     * [info frame] reports the lambda term from here. The Proc is shared by
+     * every duplicate of objPtr and outlives objPtr itself: keep a copy of
+     * the text, which can't refer back to the Proc.
+     */
+
+    cmdPtr->objClientData2 = Tcl_NewStringObj(name, objPtr->length);
+    Tcl_IncrRefCount((Tcl_Obj *) cmdPtr->objClientData2);
     cmdPtr->refCount++;
     procPtr->cmdPtr = cmdPtr;
     procPtr->flags = PROC_CMD_OWNED;
@@ -2987,6 +3022,23 @@ TclCopyNamespaceProcedures(
     if (srcNsPtr == tgtNsPtr) {
 	Tcl_Panic("cannot copy procedures from one namespace to itself");
     }
+    if (srcNsPtr->cmdTable.numEntries == 0) {
+	return TCL_OK;
+    }
+
+    // Creating a command deletes one of the same name in the target, which
+    // runs its delete traces; they may delete the source procedures or
+    // either namespace. Copy from a snapshot of held commands and their
+    // names, and skip those deleted by then.
+    typedef struct {
+	Tcl_Obj *nameObj;
+	Command *cmdPtr;
+    } ProcToCopy;
+    ProcToCopy *procs = (ProcToCopy *) Tcl_Alloc(sizeof(ProcToCopy)
+	    * srcNsPtr->cmdTable.numEntries);
+    Tcl_Size numProcs = 0;
+    int result = TCL_OK;
+
     for (Tcl_HashEntry *entryPtr = Tcl_FirstHashEntry(&srcNsPtr->cmdTable, &search);
 	    entryPtr; entryPtr = Tcl_NextHashEntry(&search)) {
 	const char *cmdName = (const char *)
@@ -3003,14 +3055,43 @@ TclCopyNamespaceProcedures(
 	    }
 	    cmdPtr = realCmdPtr;
 	}
-
-	// Make the copy
-	Proc *procPtr = (Proc *) cmdPtr->objClientData2;
-	if (DuplicateProc(interp, tgtNsPtr, cmdName, procPtr, cmdPtr) != TCL_OK) {
-	    return TCL_ERROR;
-	}
+	procs[numProcs].nameObj = Tcl_NewStringObj(cmdName, TCL_INDEX_NONE);
+	Tcl_IncrRefCount(procs[numProcs].nameObj);
+	procs[numProcs].cmdPtr = cmdPtr;
+	cmdPtr->refCount++;
+	numProcs++;
     }
-    return TCL_OK;
+
+    srcNsPtr->refCount++;
+    tgtNsPtr->refCount++;
+    for (Tcl_Size i = 0; i < numProcs; i++) {
+	Command *cmdPtr = procs[i].cmdPtr;
+
+	if (result == TCL_OK && ((srcNsPtr->flags | tgtNsPtr->flags) & NS_DYING)) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "namespace deleted while copying procedures", -1));
+	    Tcl_SetErrorCode(interp, "TCL", "OO", "COPY_DELETED", (char *)NULL);
+	    result = TCL_ERROR;
+	}
+
+	// Make the copy, holding the procedure across the creation.
+	if (result == TCL_OK && !(cmdPtr->flags & CMD_DYING)) {
+	    Proc *procPtr = (Proc *) cmdPtr->objClientData2;
+
+	    procPtr->refCount++;
+	    result = DuplicateProc(interp, tgtNsPtr,
+		    TclGetString(procs[i].nameObj), procPtr, cmdPtr);
+	    if (procPtr->refCount-- <= 1) {
+		TclProcCleanupProc(procPtr);
+	    }
+	}
+	Tcl_DecrRefCount(procs[i].nameObj);
+	TclCleanupCommandMacro(cmdPtr);
+    }
+    TclNsDecrRefCount(srcNsPtr);
+    TclNsDecrRefCount(tgtNsPtr);
+    Tcl_Free(procs);
+    return result;
 }
 
 /*

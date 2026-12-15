@@ -909,7 +909,17 @@ DoRemoveDirectory(
      */
 
     if (result == TCL_OK) {
+	Tcl_Size pathLen = Tcl_DStringLength(pathPtr);
+
 	result = TraverseUnixTree(TraversalDelete, pathPtr, NULL, errorPtr, 1);
+
+	/*
+	 * The traversal appends to the path, may move it, and can leave the
+	 * name of the entry that failed on it.
+	 */
+
+	Tcl_DStringSetLength(pathPtr, pathLen);
+	path = Tcl_DStringValue(pathPtr);
     }
 
     if ((result != TCL_OK) && (recursive != 0)) {

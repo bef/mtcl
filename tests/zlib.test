@@ -1317,6 +1317,40 @@ test zlib-19.1 {decompress transform: pending input after failed reads, then pop
     unset -nocomplain c r rest
 } -result {1 1 1}
 
+# A gzip member with the given header flag and field, built by hand, since
+# [zlib gzip -header] refuses fields this long.
+proc zlib20member {flag field data} {
+    binary format ccccicca*a*ii 0x1f 0x8b 8 $flag 0 0 255 $field\0 \
+	    [zlib deflate $data] [zlib crc32 $data] [string length $data]
+}
+test zlib-20.1 {zlib gunzip -headerVar: comment that fills its buffer} -constraints zlib -body {
+    set d [zlib gunzip [zlib20member 0x10 [string repeat A 300] abc] -headerVar h]
+    list $d [string length [dict get $h comment]] \
+	    [string trim [dict get $h comment] A]
+} -cleanup {
+    unset -nocomplain d h
+} -result {abc 255 {}}
+test zlib-20.2 {zlib gunzip -headerVar: file name that fills its buffer} -constraints zlib -body {
+    set d [zlib gunzip [zlib20member 0x08 [string repeat B 5000] abc] -headerVar h]
+    set n [dict get $h filename]
+    list $d [expr {[string length $n] > 200 && [string length $n] < 5000}] \
+	    [string trim $n B]
+} -cleanup {
+    unset -nocomplain d h n
+} -result {abc 1 {}}
+test zlib-20.3 {zlib gzip -header: bad type} -constraints zlib -body {
+    zlib gzip abc -header {type foo}
+} -returnCodes error -result {bad type "foo": must be binary or text}
+test zlib-20.4 {zlib stream gunzip: header comment} -constraints zlib -body {
+    set s [zlib stream gunzip]
+    $s put -finalize [zlib gzip abc -header {comment hello filename f.txt}]
+    list [$s get] [dict get [$s header] comment] [dict get [$s header] filename]
+} -cleanup {
+    $s close
+    unset -nocomplain s
+} -result {abc hello f.txt}
+rename zlib20member {}
+
 ::tcltest::cleanupTests
 return
 

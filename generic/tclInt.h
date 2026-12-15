@@ -3736,6 +3736,15 @@ MODULE_SCOPE void	TclThreadStorageKeySet(Tcl_ThreadDataKey *keyPtr,
 			    void *data);
 MODULE_SCOPE TCL_NORETURN void TclpThreadExit(int status);
 MODULE_SCOPE const char *TclpGetCStackLimit(void);
+MODULE_SCOPE bool	TclCStackLow(size_t margin);
+
+/*
+ * C stack that the parser, the compiler and the substitution of tokens leave
+ * before they give up on deeply nested input (see TclCStackLow).
+ */
+
+#define TCL_NESTING_STACK_MARGIN	((size_t) 64 * 1024)
+
 MODULE_SCOPE void	TclRememberCondition(Tcl_Condition *mutex);
 MODULE_SCOPE void	TclRememberJoinableThread(Tcl_ThreadId id);
 MODULE_SCOPE void	TclRememberMutex(Tcl_Mutex *mutex);

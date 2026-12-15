@@ -201,8 +201,9 @@ Tcl_RegexpObjCmd(
     Tcl_Size numMatchesSaved;
     int indices, match, doinline, cflags, eflags;
     Tcl_RegExp regExpr;
-    Tcl_Obj *objPtr, *startIndex = NULL, *resultPtr = NULL;
+    Tcl_Obj *objPtr, *startIndex = NULL, *resultPtr = NULL, *holdPtr;
     Tcl_RegExpInfo info;
+    int result = TCL_OK;
     static const char *const options[] = {
 	"-all",		"-about",	"-indices",	"-inline",
 	"-expanded",	"-line",	"-linestop",	"-lineanchor",
@@ -343,6 +344,13 @@ Tcl_RegexpObjCmd(
 	return TCL_ERROR;
     }
 
+    /*
+     * Traces on the match variables may free the expression (the pattern
+     * converted, the cache full), and the subject may be the pattern.
+     */
+
+    holdPtr = TclRegExpHold(objv[0]);
+
     objc -= 2;
     objv += 2;
 
@@ -397,7 +405,8 @@ Tcl_RegexpObjCmd(
 	match = TclRegExpExecObjEx(interp, regExpr, objPtr, startOffset,
 		offset, numMatchesSaved, eflags);
 	if (match < 0) {
-	    return TCL_ERROR;
+	    result = TCL_ERROR;
+	    goto done;
 	}
 
 	if (match == 0) {
@@ -416,7 +425,7 @@ Tcl_RegexpObjCmd(
 		if (!doinline) {
 		    Tcl_SetObjResult(interp, Tcl_NewWideIntObj(0));
 		}
-		return TCL_OK;
+		goto done;
 	    }
 	    break;
 	}
@@ -485,12 +494,14 @@ Tcl_RegexpObjCmd(
 			!= TCL_OK) {
 		    Tcl_DecrRefCount(newPtr);
 		    Tcl_DecrRefCount(resultPtr);
-		    return TCL_ERROR;
+		    result = TCL_ERROR;
+		    goto done;
 		}
 	    } else {
 		if (Tcl_ObjSetVar2(interp, objv[i], NULL, newPtr,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    result = TCL_ERROR;
+		    goto done;
 		}
 	    }
 	}
@@ -544,7 +555,10 @@ Tcl_RegexpObjCmd(
     } else {
 	Tcl_SetObjResult(interp, Tcl_NewWideIntObj(all ? all-1 : 1));
     }
-    return TCL_OK;
+
+  done:
+    Tcl_DecrRefCount(holdPtr);
+    return result;
 }
 
 /*
@@ -578,6 +592,7 @@ Tcl_RegsubObjCmd(
     Tcl_RegExp regExpr;
     Tcl_RegExpInfo info;
     Tcl_Obj *resultPtr, *subPtr, *objPtr, *startIndex = NULL;
+    Tcl_Obj *cmdPtr = NULL, *holdPtr = NULL;
     Tcl_UniChar ch, *wsrc, *wfirstChar, *wstring, *wsubspec = 0, *wend;
 
     static const char *const options[] = {
@@ -756,12 +771,22 @@ Tcl_RegsubObjCmd(
     if (command) {
 	/*
 	 * In command-prefix mode, we require that the third non-option
-	 * argument be a list, so we enforce that here. Afterwards, we fetch
-	 * the RE compilation again in case objv[0] and objv[2] are the same
-	 * object. (If they aren't, that's cheap to do.)
+	 * argument be a list, so we enforce that here. The callback gets the
+	 * words of a private copy of that list: the callback may convert the
+	 * argument to another type, and so may the conversion of the subject
+	 * when the two are the same object, which would free the words of
+	 * its list representation. Afterwards, we fetch the RE compilation
+	 * again in case objv[0] and objv[2] are the same object. (If they
+	 * aren't, that's cheap to do.)
 	 */
 
-	if (TclListObjLength(interp, objv[2], &numParts) != TCL_OK) {
+	cmdPtr = TclListObjCopy(interp, objv[2]);
+	if (cmdPtr == NULL) {
+	    return TCL_ERROR;
+	}
+	Tcl_IncrRefCount(cmdPtr);
+	if (TclListObjLength(interp, cmdPtr, &numParts) != TCL_OK) {
+	    Tcl_DecrRefCount(cmdPtr);
 	    return TCL_ERROR;
 	}
 	if (numParts < 1) {
@@ -770,10 +795,22 @@ Tcl_RegsubObjCmd(
 		    -1));
 	    Tcl_SetErrorCode(interp, "TCL", "OPERATION", "REGSUB",
 		    "CMDEMPTY", (char *)NULL);
+	    Tcl_DecrRefCount(cmdPtr);
 	    return TCL_ERROR;
 	}
 	regExpr = Tcl_GetRegExpFromObj(interp, objv[0], cflags);
+	if (regExpr == NULL) {
+	    Tcl_DecrRefCount(cmdPtr);
+	    return TCL_ERROR;
+	}
     }
+
+    /*
+     * The callback may free the expression (the pattern converted, the
+     * cache full).
+     */
+
+    holdPtr = TclRegExpHold(objv[0]);
 
     /*
      * Make sure to avoid problems where the objects are shared. This can
@@ -886,7 +923,7 @@ Tcl_RegsubObjCmd(
 	    Tcl_Obj **args = NULL, **parts;
 	    Tcl_Size numArgs;
 
-	    if (TclListObjGetElements(interp, subPtr, &numParts, &parts)
+	    if (TclListObjGetElements(interp, cmdPtr, &numParts, &parts)
 		    != TCL_OK) {
 		result = TCL_ERROR;
 		goto done;
@@ -910,12 +947,12 @@ Tcl_RegsubObjCmd(
 	    /*
 	     * At this point, we're locally holding the references to the
 	     * argument words we added for this time round the loop, and the
-	     * subPtr is holding the references to the words that the user
-	     * supplied directly. None are zero-refcount, which is important
-	     * because Tcl_EvalObjv is "hairy monster" in terms of refcount
-	     * handling, being able to optionally add references to any of its
-	     * argument words. We'll drop the local refs immediately
-	     * afterwards; subPtr is handled in the main exit stanza.
+	     * private copy cmdPtr is holding the references to the words that
+	     * the user supplied directly. None are zero-refcount, which is
+	     * important because Tcl_EvalObjv is "hairy monster" in terms of
+	     * refcount handling, being able to optionally add references to any
+	     * of its argument words. We'll drop the local refs immediately
+	     * afterwards; cmdPtr is handled in the main exit stanza.
 	     */
 
 	    result = Tcl_EvalObjv(interp, numArgs, args, 0);
@@ -1093,6 +1130,12 @@ Tcl_RegsubObjCmd(
     }
     if (resultPtr) {
 	Tcl_DecrRefCount(resultPtr);
+    }
+    if (cmdPtr) {
+	Tcl_DecrRefCount(cmdPtr);
+    }
+    if (holdPtr) {
+	Tcl_DecrRefCount(holdPtr);
     }
     return result;
 }
@@ -2218,6 +2261,8 @@ StringMapCmd(
 	    for (; ustring1 < end; ustring1++) {
 		if (((*ustring1 == *ustring2) ||
 			(nocase&&Tcl_UniCharToLower(*ustring1)==u2lc)) &&
+			/* Restrict max compare length. */
+			((end-ustring1) >= length2) &&
 			(length2==1 || strCmpFn(ustring1, ustring2,
 				length2) == 0)) {
 		    if (p != ustring1) {
@@ -2622,10 +2667,17 @@ StringStartCmd(
 	return TCL_ERROR;
     }
 
-    string = Tcl_GetUnicodeFromObj(objv[1], &length);
+    length = Tcl_GetCharLength(objv[1]);
     if (TclGetIntForIndexM(interp, objv[2], length-1, &index) != TCL_OK) {
 	return TCL_ERROR;
     }
+
+    /*
+     * Fetch the characters only now: the index may be the same value, and
+     * its conversion would free the Unicode representation.
+     */
+
+    string = Tcl_GetUnicodeFromObj(objv[1], &length);
     if (index >= length) {
 	index = length - 1;
     }
@@ -2693,10 +2745,17 @@ StringEndCmd(
 	return TCL_ERROR;
     }
 
-    string = Tcl_GetUnicodeFromObj(objv[1], &length);
+    length = Tcl_GetCharLength(objv[1]);
     if (TclGetIntForIndexM(interp, objv[2], length-1, &index) != TCL_OK) {
 	return TCL_ERROR;
     }
+
+    /*
+     * Fetch the characters only now: the index may be the same value, and
+     * its conversion would free the Unicode representation.
+     */
+
+    string = Tcl_GetUnicodeFromObj(objv[1], &length);
     if (index < 0) {
 	index = 0;
     }
@@ -3511,6 +3570,10 @@ TclNRSwitchObjCmd(
     int pc = 0;
     Tcl_Size bidx = 0;		/* Index of body argument. */
     Tcl_Obj *blist = NULL;	/* List obj which is the body */
+    Tcl_Obj *copyPtr = NULL;	/* Private copy of blist, whose elements
+				 * we use */
+    Tcl_Obj *holdPtr = NULL;	/* Holds regExpr while it is used */
+    int result = TCL_ERROR;
     CmdFrame *ctxPtr;		/* Copy of the topmost cmdframe, to allow us
 				 * to mess with the line information */
 
@@ -3673,7 +3736,22 @@ TclNRSwitchObjCmd(
 		    "?-option ...? string {?pattern body ...? ?default body?}");
 	    return TCL_ERROR;
 	}
-	if (TclListObjGetElements(interp, objv[0], &listc, &listv) != TCL_OK) {
+
+	/*
+	 * Use the elements of a private copy: the subject, a body or a
+	 * trace on a match variable may convert the list argument to
+	 * another type, which would free the elements of its list
+	 * representation while we use them. The copy lives until
+	 * SwitchPostProc.
+	 */
+
+	copyPtr = TclListObjCopy(interp, objv[0]);
+	if (copyPtr == NULL) {
+	    return TCL_ERROR;
+	}
+	Tcl_IncrRefCount(copyPtr);
+	if (TclListObjGetElements(interp, copyPtr, &listc, &listv) != TCL_OK) {
+	    Tcl_DecrRefCount(copyPtr);
 	    return TCL_ERROR;
 	}
 	objc = listc;
@@ -3715,7 +3793,7 @@ TclNRSwitchObjCmd(
 	    }
 	}
 
-	return TCL_ERROR;
+	goto done;
     }
 
     /*
@@ -3729,12 +3807,12 @@ TclNRSwitchObjCmd(
 		TclGetString(objv[objc-2])));
 	Tcl_SetErrorCode(interp, "TCL", "OPERATION", "SWITCH", "BADARM",
 		"FALLTHROUGH", (char *)NULL);
-	return TCL_ERROR;
+	goto done;
     }
 
     if (mode == OPT_INTEGER) {
 	if (Tcl_GetWideIntFromObj(interp, valueObj, &intValue) != TCL_OK) {
-	    return TCL_ERROR;
+	    goto done;
 	}
     }
 
@@ -3760,7 +3838,7 @@ TclNRSwitchObjCmd(
 		TclNewObj(emptyObj);
 		if (Tcl_ObjSetVar2(interp, indexVarObj, NULL, emptyObj,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    goto done;
 		}
 	    }
 	    if (matchVarObj != NULL) {
@@ -3769,7 +3847,7 @@ TclNRSwitchObjCmd(
 		}
 		if (Tcl_ObjSetVar2(interp, matchVarObj, NULL, emptyObj,
 			TCL_LEAVE_ERR_MSG) == NULL) {
-		    return TCL_ERROR;
+		    goto done;
 		}
 	    }
 	    goto matchFound;
@@ -3790,13 +3868,26 @@ TclNRSwitchObjCmd(
 	    regExpr = Tcl_GetRegExpFromObj(interp, objv[i],
 		    TCL_REG_ADVANCED | (noCase ? TCL_REG_NOCASE : 0));
 	    if (regExpr == NULL) {
-		return TCL_ERROR;
+		goto done;
 	    } else {
-		int matched = Tcl_RegExpExecObj(interp, regExpr, valueObj, 0,
+		int matched;
+
+		if (valueObj == objv[i]) {
+		    /*
+		     * Matching converts the pattern, which frees the
+		     * expression unless something holds it.
+		     */
+
+		    if (holdPtr != NULL) {
+			Tcl_DecrRefCount(holdPtr);
+		    }
+		    holdPtr = TclRegExpHold(objv[i]);
+		}
+		matched = Tcl_RegExpExecObj(interp, regExpr, valueObj, 0,
 			numMatchesSaved, 0);
 
 		if (matched < 0) {
-		    return TCL_ERROR;
+		    goto done;
 		} else if (matched) {
 		    goto matchFoundRegexp;
 		}
@@ -3804,7 +3895,7 @@ TclNRSwitchObjCmd(
 	    break;
 	case OPT_INTEGER:
 	    if (Tcl_GetWideIntFromObj(interp, objv[i], &armValue) != TCL_OK) {
-		return TCL_ERROR;
+		goto done;
 	    } else if (intValue == armValue) {
 		goto matchFound;
 	    }
@@ -3813,7 +3904,8 @@ TclNRSwitchObjCmd(
 	    TCL_UNREACHABLE();
 	}
     }
-    return TCL_OK;
+    result = TCL_OK;
+    goto done;
 
   matchFoundRegexp:
     /*
@@ -3888,7 +3980,7 @@ TclNRSwitchObjCmd(
 		if (matchesObj != NULL) {
 		    Tcl_DecrRefCount(matchesObj);
 		}
-		return TCL_ERROR;
+		goto done;
 	    }
 	}
 	if (matchVarObj != NULL) {
@@ -3900,7 +3992,7 @@ TclNRSwitchObjCmd(
 		 * not be leaked.
 		 */
 
-		return TCL_ERROR;
+		goto done;
 	    }
 	}
     }
@@ -3911,6 +4003,10 @@ TclNRSwitchObjCmd(
      */
 
   matchFound:
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+	holdPtr = NULL;
+    }
     ctxPtr = (CmdFrame *)TclStackAlloc(interp, sizeof(CmdFrame));
     *ctxPtr = *iPtr->cmdFramePtr;
 
@@ -3981,9 +4077,18 @@ TclNRSwitchObjCmd(
      * TIP #280: Make invoking context available to switch branch.
      */
 
-    TclNRAddCallback(interp, SwitchPostProc, INT2PTR(splitObjs), ctxPtr,
+    TclNRAddCallback(interp, SwitchPostProc, copyPtr, ctxPtr,
 	    INT2PTR(pc), pattern);
     return TclNREvalObjEx(interp, objv[j], 0, ctxPtr, splitObjs ? j : bidx+j);
+
+  done:
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+    }
+    if (copyPtr != NULL) {
+	Tcl_DecrRefCount(copyPtr);
+    }
+    return result;
 }
 
 static int
@@ -3994,7 +4099,8 @@ SwitchPostProc(
 {
     /* Unpack the preserved data */
 
-    int splitObjs = PTR2INT(data[0]) != 0;
+    Tcl_Obj *copyPtr = (Tcl_Obj *)data[0];
+    int splitObjs = (copyPtr != NULL);	/* The bodies came in one list */
     CmdFrame *ctxPtr = (CmdFrame *)data[1];
     Tcl_Size pc = PTR2INT(data[2]);
     const char *pattern = (const char *)data[3];
@@ -4029,6 +4135,13 @@ SwitchPostProc(
 		(overflow ? "..." : ""), Tcl_GetErrorLine(interp)));
     }
     TclStackFree(interp, ctxPtr);
+    if (copyPtr != NULL) {
+	/*
+	 * Only now: pattern points into an element of the copy.
+	 */
+
+	Tcl_DecrRefCount(copyPtr);
+    }
     return result;
 }
 
@@ -5125,17 +5238,30 @@ TryPostBody(
 	    if (numElems> 0) {
 		Tcl_Obj *varName;
 
+		Tcl_Obj *setPtr;
+
+		/*
+		 * The names are elements of the caller's list, which a write
+		 * trace on the variable may convert to another type and so
+		 * free them: hold each name across the assignment.
+		 */
+
 		Tcl_ListObjIndex(NULL, info[3], 0, &varName);
-		if (Tcl_ObjSetVar2(interp, varName, NULL, resultObj,
-			TCL_LEAVE_ERR_MSG) == NULL) {
-		    Tcl_DecrRefCount(resultObj);
+		Tcl_IncrRefCount(varName);
+		setPtr = Tcl_ObjSetVar2(interp, varName, NULL, resultObj,
+			TCL_LEAVE_ERR_MSG);
+		Tcl_DecrRefCount(varName);
+		Tcl_DecrRefCount(resultObj);
+		if (setPtr == NULL) {
 		    goto handlerFailed;
 		}
-		Tcl_DecrRefCount(resultObj);
 		if (numElems> 1) {
 		    Tcl_ListObjIndex(NULL, info[3], 1, &varName);
-		    if (Tcl_ObjSetVar2(interp, varName, NULL, options,
-			    TCL_LEAVE_ERR_MSG) == NULL) {
+		    Tcl_IncrRefCount(varName);
+		    setPtr = Tcl_ObjSetVar2(interp, varName, NULL, options,
+			    TCL_LEAVE_ERR_MSG);
+		    Tcl_DecrRefCount(varName);
+		    if (setPtr == NULL) {
 			goto handlerFailed;
 		    }
 		}

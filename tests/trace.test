@@ -2908,6 +2908,35 @@ catch {rename untraced {}}
 catch {rename traceproc {}}
 catch {rename runbase {}}
 
+test trace-47.1 {execution trace deletes its interpreter} -setup {
+    interp create child
+    interp alias child kill {} interp delete child
+} -body {
+    child eval {
+	proc foo {} {}
+	trace add execution foo enter {kill; list}
+    }
+    catch {child eval foo}
+    interp exists child
+} -cleanup {
+    catch {interp delete child}
+} -result 0
+test trace-47.2 {execution trace: the interpreter is cancelled from the trace} -setup {
+    interp create child
+    interp alias child cancelme {} interp cancel -unwind child
+} -body {
+    child eval {
+	proc foo {} {}
+	trace add execution foo enter {cancelme; list}
+    }
+    list [catch {child eval {
+	catch {foo}
+	set survived 1
+    }} msg] $msg
+} -cleanup {
+    interp delete child
+} -result {1 {eval unwound}}
+
 # Unset the variable when done
 unset -nocomplain info base
 

@@ -18,6 +18,8 @@
 #include "tclTomMath.h"
 
 static inline Tcl_Object *AddConstructionFinalizer(Tcl_Interp *interp);
+static inline Tcl_Class	ContextClass(Tcl_Interp *interp,
+			    Tcl_ObjectContext context);
 static Tcl_NRPostProc	AfterNRDestructor;
 static Tcl_NRPostProc	PostClassConstructor;
 static Tcl_NRPostProc	FinalizeConstruction;
@@ -253,6 +255,15 @@ TclOO_Class_Constructor(
     if (objc > skip + 1) {
 	Tcl_WrongNumArgs(interp, skip, objv,
 		"?definitionScript?");
+	return TCL_ERROR;
+    }
+
+    /*
+     * A metaclass constructor may have turned the object into a plain
+     * object before calling [next].
+     */
+
+    if (ContextClass(interp, context) == NULL) {
 	return TCL_ERROR;
     }
 
@@ -604,13 +615,29 @@ UpdateClassDelegatesAfterClone(
 	    goto noOriginDelegate;
 	}
 
-	// Create the cloned target delegate.
+	// Create the cloned target delegate. That runs the <cloned> method
+	// of the copy, which may delete either class (and with the target
+	// class, the delegate name) or turn the copy into a plain object.
 
 	Tcl_Obj *targetName = TclOOGetClassDelegateName(targetPtr);
+	Tcl_IncrRefCount(targetName);
+	AddRef(originDelegate);
 	Object *targetDelegate = (Object *) Tcl_CopyObjectInstance(interp,
 		(Tcl_Object) originDelegate, Tcl_GetString(targetName), NULL);
-	Tcl_BounceRefCount(targetName);
+	Tcl_DecrRefCount(targetName);
 	if (targetDelegate == NULL) {
+	    TclOODecrRefCount(originDelegate);
+	    result = TCL_ERROR;
+	    goto noOriginDelegate;
+	}
+	if ((targetPtr->flags & OBJECT_DESTRUCTING) || !targetPtr->classPtr
+		|| (originDelegate->flags & OBJECT_DESTRUCTING)
+		|| !originDelegate->classPtr || !targetDelegate->classPtr) {
+	    TclOODecrRefCount(originDelegate);
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		    "class or delegate deleted or changed while copying the"
+		    " class", TCL_AUTO_LENGTH));
+	    OO_ERROR(interp, DELEGATE);
 	    result = TCL_ERROR;
 	    goto noOriginDelegate;
 	}
@@ -632,6 +659,7 @@ UpdateClassDelegatesAfterClone(
 		break;
 	    }
 	}
+	TclOODecrRefCount(originDelegate);
     }
   noOriginDelegate:
     TclOODecrRefCount(originPtr);
@@ -662,11 +690,26 @@ TclOO_Configurable_Constructor(
 	Tcl_WrongNumArgs(interp, skip, objv, "?definitionScript?");
 	return TCL_ERROR;
     }
+    if (ContextClass(interp, context) == NULL) {
+	return TCL_ERROR;
+    }
     Tcl_Obj *cfgSupportName = Tcl_NewStringObj(
 	    "::oo::configuresupport::configurable", TCL_AUTO_LENGTH);
     Class *mixin = TclOOGetClassFromObj(interp, cfgSupportName);
     Tcl_BounceRefCount(cfgSupportName);
     if (!mixin) {
+	return TCL_ERROR;
+    }
+
+    /*
+     * A script may have replaced the support class by one made with
+     * oo::configurable, which would then mix itself in.
+     */
+
+    if (TclOOIsReachable(oPtr->classPtr, mixin)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"may not mix a class into itself", TCL_AUTO_LENGTH));
+	OO_ERROR(interp, SELF_MIXIN);
 	return TCL_ERROR;
     }
     TclOOClassSetMixins(interp, oPtr->classPtr, 1, &mixin);
@@ -1348,6 +1391,20 @@ TclOOLinkObjCmd(
 	    return TCL_ERROR;
 	}
 
+	// The alias replaced a command whose delete trace may have deleted
+	// [my], which has deleted the links made so far: drop this one too
+	if (!oPtr->myCommand) {
+	    Tcl_IncrRefCount(src);
+	    Tcl_IncrRefCount(myCmd);
+	    (void) Tcl_DeleteCommand(interp, TclGetString(src));
+	    Tcl_DecrRefCount(src);
+	    Tcl_DecrRefCount(myCmd);
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "cannot link to non-existent callback handle"));
+	    OO_ERROR(interp, MY_GONE);
+	    return TCL_ERROR;
+	}
+
 	// Remember the alias for cleanup if necessary
 	Tcl_ListObjAppendElement(NULL, oPtr->linkedCmdsList, src);
     }
@@ -1536,15 +1593,24 @@ MethodName(
  */
 static inline Object *
 Declarer(
+    Tcl_Interp *interp,
     Method *mPtr)
 {
     if (mPtr->declaringClassPtr != NULL) {
 	return mPtr->declaringClassPtr->thisPtr;
     } else if (mPtr->declaringObjectPtr != NULL) {
 	return mPtr->declaringObjectPtr;
-    } else {
-	TCL_UNREACHABLE();
     }
+
+    /*
+     * The declaring class or object was deleted while the method runs.
+     */
+
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+	    "the class or object that declared the method has been deleted",
+	    TCL_AUTO_LENGTH));
+    OO_ERROR(interp, DECLARER_DELETED);
+    return NULL;
 }
 
 /*
@@ -1641,6 +1707,29 @@ TclOOSelfObjCmd(
 	    const char *type;
 
 	    if (miPtr->filterDeclarer != NULL) {
+		/*
+		 * The chain does not hold the class that declared the filter,
+		 * which may have been deleted since: use it only while it is
+		 * still one of the object's classes (comparing pointers only).
+		 */
+
+		Object *selfPtr = contextPtr->oPtr;
+		Class *mixinPtr;
+		Tcl_Size i;
+		bool live = selfPtr->selfCls != NULL && TclOOIsReachable(
+			miPtr->filterDeclarer, selfPtr->selfCls);
+
+		FOREACH(mixinPtr, selfPtr->mixins) {
+		    live = live
+			    || TclOOIsReachable(miPtr->filterDeclarer, mixinPtr);
+		}
+		if (!live) {
+		    Tcl_SetObjResult(interp, Tcl_NewStringObj(
+			    "the class that declared the filter has been deleted",
+			    TCL_AUTO_LENGTH));
+		    OO_ERROR(interp, CLASS_DELETED);
+		    return TCL_ERROR;
+		}
 		oPtr = miPtr->filterDeclarer->thisPtr;
 		type = "class";
 	    } else {
@@ -1665,8 +1754,12 @@ TclOOSelfObjCmd(
 	    CallContext *callerPtr = (CallContext *)
 		    framePtr->callerVarPtr->clientData;
 	    Method *mPtr = CurrentlyInvoked(callerPtr).mPtr;
+	    Object *declarerPtr = Declarer(interp, mPtr);
 
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = TclOOObjectName(interp, callerPtr->oPtr);
 	    result[2] = MethodName(fPtr, callerPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(3, result));
@@ -1676,8 +1769,12 @@ TclOOSelfObjCmd(
 	if (contextPtr->index < contextPtr->callPtr->numChain - 1) {
 	    Method *mPtr =
 		    contextPtr->callPtr->chain[contextPtr->index + 1].mPtr;
+	    Object *declarerPtr = Declarer(interp, mPtr);
 
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = MethodName(fPtr, contextPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(2, result));
 	}
@@ -1701,7 +1798,12 @@ TclOOSelfObjCmd(
 		Tcl_Panic("filtering call chain without terminal non-filter");
 	    }
 	    mPtr = contextPtr->callPtr->chain[i].mPtr;
-	    result[0] = TclOOObjectName(interp, Declarer(mPtr));
+	    Object *declarerPtr = Declarer(interp, mPtr);
+
+	    if (declarerPtr == NULL) {
+		return TCL_ERROR;
+	    }
+	    result[0] = TclOOObjectName(interp, declarerPtr);
 	    result[1] = MethodName(fPtr, contextPtr, mPtr);
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(2, result));
 	    return TCL_OK;
@@ -1987,9 +2089,11 @@ TclOO_Singleton_New(
     Tcl_Size objc,		/* Number of arguments. */
     Tcl_Obj *const *objv)	/* The actual arguments. */
 {
-    Object *oPtr = (Object *) Tcl_ObjectContextObject(context);
-    Class *clsPtr = oPtr->classPtr;
+    Class *clsPtr = (Class *) ContextClass(interp, context);
 
+    if (clsPtr == NULL) {
+	return TCL_ERROR;
+    }
     if (clsPtr->instances.num) {
 	Tcl_SetObjResult(interp, TclOOObjectName(interp, clsPtr->instances.list[0]));
 	return TCL_OK;

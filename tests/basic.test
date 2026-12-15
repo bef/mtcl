@@ -1059,6 +1059,48 @@ unset noComp l1 l2 constraints
 rename l3 {}
 rename run {}
 
+test basic-51.1 {Tcl_CreateObjCommand: delete trace recreates and caches the command} -setup {
+    proc basic51t args {proc ::basic51foo {} {return 2}; ::basic51foo}
+    proc basic51foo {} {return 1}
+    trace add command basic51foo delete basic51t
+} -body {
+    proc basic51foo {} {return 3}
+    list [basic51t] [basic51foo]
+} -cleanup {
+    rename basic51t {}
+    rename basic51foo {}
+} -result {2 2}
+test basic-51.2 {TclRenameCommand: rename trace recreates the old name} -setup {
+    proc basic51f {} {return f}
+    trace add command basic51f rename {apply {args {proc ::basic51f {} {return new}}}}
+} -body {
+    rename basic51f basic51g
+    list [basic51f] [basic51g]
+} -cleanup {
+    rename basic51f {}
+    rename basic51g {}
+} -result {new f}
+test basic-51.3 {TclRenameCommand: rename trace deletes the old namespace} -setup {
+    namespace eval basic51ns {proc f {} {return f}}
+    trace add command ::basic51ns::f rename {apply {args {namespace delete ::basic51ns}}}
+} -body {
+    rename ::basic51ns::f ::basic51g
+    list [namespace exists ::basic51ns] [info commands ::basic51g]
+} -cleanup {
+    catch {rename basic51g {}}
+} -result {0 {}}
+test basic-51.4 {namespace unknown handler whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace unknown [lrepeat 1000000000000000 x]
+	nosuchcommand
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+
  #cleanup
 catch {namespace delete {*}[namespace children :: test_ns_*]}
 catch {namespace delete george}

@@ -24,6 +24,8 @@ typedef struct TimerHandler {
     void *clientData;		/* Argument to pass to proc. */
     Tcl_TimerToken token;	/* Identifies handler so it can be deleted.
 				 * NULL for [after/timer idle]. */
+    Tcl_WideUInt id;		/* Creation order, to tell handlers created
+				 * while the queue is served. */
     struct TimerHandler *nextPtr;
 				/* Next event in queue, or NULL for end of
 				 * queue. */
@@ -109,11 +111,17 @@ typedef struct {
     TimerHandler *firstTimerHandlerPtr[2];
 				/* [0] First event in monotonic queue. */
 				/* [1]: First event in wallclock queue. */
-    int lastTimerId;		/* Timer identifier of most recently created
-				 * timer. */
-    int lastTimerIdQueue[2];	/* Last timer ID for each queue. This is
+    Tcl_WideUInt lastTimerId;	/* Creation order (id) of most recently
+				 * created timer. 64 bits: never wraps. */
+    Tcl_WideUInt lastTimerIdQueue[2];
+				/* Last timer ID for each queue. This is
 				 * compared to fired event to check, if there
 				 * were newer events added. */
+    size_t lastToken;		/* Token of the most recently created timer;
+				 * tokens are pointer-sized. */
+    int tokensWrapped;		/* Set once lastToken has wrapped around:
+				 * from then on a token is checked against
+				 * those of pending timers. */
     int timerPendingQueue[2];	/* 1 if a timer event is in the given queue. */
     IdleHandler *idleList;	/* First in list of all idle handlers. */
     IdleHandler *lastIdlePtr;	/* Last in list (or NULL for empty list). */
@@ -184,6 +192,7 @@ static void		FreeAfterPtr(AfterInfo *afterPtr);
 static AfterInfo *	GetAfterEvent(AfterAssocData *assocPtr,
 			    Tcl_Obj *commandPtr);
 static ThreadSpecificData *InitTimer(void);
+static Tcl_TimerToken	NewTimerToken(ThreadSpecificData *tsdPtr);
 static void		TimerExitProc(void *clientData);
 static int		TimerHandlerEventProc(Tcl_Event *evPtr, int flags);
 static void		TimerCheckProc(void *clientData, int flags);
@@ -492,9 +501,9 @@ CreateTimerHandler(
     timerHandlerPtr->time = time;
     timerHandlerPtr->proc = proc;
     timerHandlerPtr->clientData = clientData;
-    tsdPtr->lastTimerId++;
-    tsdPtr->lastTimerIdQueue[timerHandlerIndex] = tsdPtr->lastTimerId;
-    timerHandlerPtr->token = (Tcl_TimerToken) INT2PTR(tsdPtr->lastTimerId);
+    timerHandlerPtr->id = ++tsdPtr->lastTimerId;
+    tsdPtr->lastTimerIdQueue[timerHandlerIndex] = timerHandlerPtr->id;
+    timerHandlerPtr->token = NewTimerToken(tsdPtr);
 
     /*
      * Add the event to the corresponding queue in the correct position
@@ -520,6 +529,53 @@ CreateTimerHandler(
     return timerHandlerPtr->token;
 }
 
+/*
+ *--------------------------------------------------------------
+ *
+ * NewTimerToken --
+ *
+ *	The token for a new timer: never NULL, which marks idle callbacks
+ *	("after idle", "timer idle"), and never the token of a pending timer,
+ *	which Tcl_DeleteTimerHandler would delete instead. A counter as wide
+ *	as a pointer gives them; only after it has wrapped around (on 32-bit
+ *	systems, after 2^32 timers) are the pending timers checked.
+ *
+ *--------------------------------------------------------------
+ */
+
+static Tcl_TimerToken
+NewTimerToken(
+    ThreadSpecificData *tsdPtr)
+{
+    while (1) {
+	Tcl_TimerToken token = (Tcl_TimerToken) UINT2PTR(++tsdPtr->lastToken);
+	int inUse = 0;
+
+	if (token == NULL) {
+	    tsdPtr->tokensWrapped = 1;
+	    continue;
+	}
+	if (tsdPtr->tokensWrapped) {
+	    for (int i = timerHandlerMonotonic; i <= timerHandlerWallclock
+		    && !inUse; i++) {
+		TimerHandler *timerHandlerPtr;
+
+		for (timerHandlerPtr = tsdPtr->firstTimerHandlerPtr[i];
+			timerHandlerPtr != NULL;
+			timerHandlerPtr = timerHandlerPtr->nextPtr) {
+		    if (timerHandlerPtr->token == token) {
+			inUse = 1;
+			break;
+		    }
+		}
+	    }
+	}
+	if (!inUse) {
+	    return token;
+	}
+    }
+}
+
 /*
  *--------------------------------------------------------------
  *
@@ -787,7 +843,7 @@ TimerHandlerEventProc(
 	    timerHandlerIndex <= timerHandlerWallclock; timerHandlerIndex++) {
 	long long timeUS;
 	TimerHandler *timerHandlerPtr, **nextPtrPtr;
-	int currentTimerId;
+	Tcl_WideUInt currentTimerId;
 
 	if (!tsdPtr->timerPendingQueue[timerHandlerIndex]) {
 	    continue;
@@ -822,7 +878,7 @@ TimerHandlerEventProc(
 	     * Bail out if the next timer is of a newer generation.
 	     */
 
-	    if ((currentTimerId - PTR2INT(timerHandlerPtr->token)) < 0) {
+	    if (timerHandlerPtr->id > currentTimerId) {
 		break;
 	    }
 
@@ -2373,6 +2429,7 @@ TimerInfoDo(
 			found = true;
 			break;
 		    }
+		    timerHandlerPtr = timerHandlerPtr->nextPtr;
 		}
 	    }
 
@@ -2381,7 +2438,14 @@ TimerInfoDo(
 		 * Token not found -> this should not happen
 		 */
 
-		Tcl_Panic("Timer token not fount!");
+		const char *eventStr = TclGetString(objv[1]);
+
+		Tcl_BounceRefCount(resultListPtr);
+		Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+			"event \"%s\" doesn't exist", eventStr));
+		Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "EVENT", eventStr,
+			(char *)NULL);
+		return TCL_ERROR;
 	    }
 	}
     }

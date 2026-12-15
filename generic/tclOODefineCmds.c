@@ -296,6 +296,171 @@ RecomputeClassCacheFlag(
 /*
  * ----------------------------------------------------------------------
  *
+ * DetachClassMethod --
+ *
+ *	Called before a class drops its reference to one of its methods
+ *	(deleted, or a constructor or destructor replaced). A call of the
+ *	method may still be running and read the method's declaring class.
+ *	TclOOReleaseClassContents clears that field in the methods the class
+ *	still has; for such a detached method, the class keeps a reference in
+ *	its metadata until it is torn down, when the field is cleared too.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+typedef struct {
+    Class *clsPtr;		/* The class the methods were taken from. */
+    Tcl_Size num;		/* Number of methods in the list. */
+    Method **list;		/* The detached methods, each referenced. */
+} DetachedMethods;
+
+static void
+DeleteDetachedMethods(
+    void *clientData)
+{
+    DetachedMethods *dmPtr = (DetachedMethods *) clientData;
+    Tcl_Size i;
+
+    for (i = 0; i < dmPtr->num; i++) {
+	Method *mPtr = dmPtr->list[i];
+
+	if (mPtr->declaringClassPtr == dmPtr->clsPtr) {
+	    mPtr->declaringClassPtr = NULL;
+	}
+	TclOODelMethodRef(mPtr);
+    }
+    Tcl_Free(dmPtr->list);
+    Tcl_Free(dmPtr);
+}
+
+static int
+CloneDetachedMethods(
+    TCL_UNUSED(Tcl_Interp *),
+    TCL_UNUSED(void *),
+    void **dstPtr)
+{
+    *dstPtr = NULL;		/* A copy of the class has none. */
+    return TCL_OK;
+}
+
+static const Tcl_ObjectMetadataType detachedMethodsType = {
+    TCL_OO_METADATA_VERSION_CURRENT,
+    "TclOO detached methods",
+    DeleteDetachedMethods,
+    CloneDetachedMethods
+};
+
+static void
+DetachClassMethod(
+    Class *clsPtr,
+    Method *mPtr)
+{
+    DetachedMethods *dmPtr;
+    Tcl_Size i, j;
+
+    if (mPtr == NULL || mPtr->refCount <= 1
+	    || mPtr->declaringClassPtr != clsPtr) {
+	return;
+    }
+    dmPtr = (DetachedMethods *) Tcl_ClassGetMetadata((Tcl_Class) clsPtr,
+	    &detachedMethodsType);
+    if (dmPtr == NULL) {
+	dmPtr = (DetachedMethods *) Tcl_Alloc(sizeof(DetachedMethods));
+	dmPtr->clsPtr = clsPtr;
+	dmPtr->num = 0;
+	dmPtr->list = NULL;
+	Tcl_ClassSetMetadata((Tcl_Class) clsPtr, &detachedMethodsType, dmPtr);
+    }
+
+    /*
+     * Let go of the methods whose calls have finished.
+     */
+
+    for (i = j = 0; i < dmPtr->num; i++) {
+	if (dmPtr->list[i]->refCount > 1) {
+	    dmPtr->list[j++] = dmPtr->list[i];
+	} else {
+	    TclOODelMethodRef(dmPtr->list[i]);
+	}
+    }
+    dmPtr->list = (Method **) Tcl_Realloc(dmPtr->list,
+	    sizeof(Method *) * (j + 1));
+    dmPtr->list[j++] = mPtr;
+    dmPtr->num = j;
+    mPtr->refCount++;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
+ * HasMixin --
+ *
+ *	Whether an object mixes in a class. Such an object is in the class's
+ *	instance list through the mixin, even if the class is also its class.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+static inline bool
+HasMixin(
+    Object *oPtr,
+    Class *clsPtr)
+{
+    Tcl_Size i;
+    Class *mixinPtr;
+
+    FOREACH(mixinPtr, oPtr->mixins) {
+	if (mixinPtr == clsPtr) {
+	    return true;
+	}
+    }
+    return false;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
+ * ClassInTeardown --
+ *
+ *	Whether a class, or an object or class that depends on it, is being
+ *	deleted. Such a teardown goes on using the class structure, which must
+ *	therefore not be freed by turning the class into a plain object.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+static bool
+ClassInTeardown(
+    Class *clsPtr)
+{
+    Tcl_Size i;
+    Object *instPtr;
+    Class *subPtr;
+
+    if (clsPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	return true;
+    }
+    FOREACH(instPtr, clsPtr->instances) {
+	if (instPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    FOREACH(subPtr, clsPtr->subclasses) {
+	if (subPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    FOREACH(subPtr, clsPtr->mixinSubs) {
+	if (subPtr->thisPtr->flags & OBJECT_DESTRUCTING) {
+	    return true;
+	}
+    }
+    return false;
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
  * ReportAbuse --
  *
  *	Generate a message about a user doing something weird. If this was
@@ -489,10 +654,17 @@ TclOOObjectSetMixins(
     Class *mixinPtr;
     Tcl_Size i;
 
+    /*
+     * Every mixin holds a reference to its class. The object is in the
+     * instance list of its class once, also when it mixes that class in.
+     */
+
     if (numMixins == 0) {
 	if (oPtr->mixins.num != 0) {
 	    FOREACH(mixinPtr, oPtr->mixins) {
-		TclOORemoveFromInstances(oPtr, mixinPtr);
+		if (mixinPtr != oPtr->selfCls) {
+		    TclOORemoveFromInstances(oPtr, mixinPtr);
+		}
 		TclOODecrRefCount(mixinPtr->thisPtr);
 	    }
 	    Tcl_Free(oPtr->mixins.list);
@@ -519,13 +691,13 @@ TclOOObjectSetMixins(
 	FOREACH(mixinPtr, oPtr->mixins) {
 	    if (mixinPtr != oPtr->selfCls) {
 		TclOOAddToInstances(oPtr, mixinPtr);
-
-		/*
-		 * For the new copy created by memcpy().
-		 */
-
-		AddRef(mixinPtr->thisPtr);
 	    }
+
+	    /*
+	     * For the new copy created by memcpy().
+	     */
+
+	    AddRef(mixinPtr->thisPtr);
 	}
     }
     BumpInstanceEpoch(oPtr);
@@ -794,6 +966,8 @@ RenameDeleteMethod(
     } else {
 	if (!useClass) {
 	    RecomputeClassCacheFlag(oPtr);
+	} else {
+	    DetachClassMethod(oPtr->classPtr, mPtr);
 	}
 	TclOODelMethodRef(mPtr);
     }
@@ -1072,6 +1246,18 @@ GetClassInOuterContext(
 	Tcl_SetObjResult(interp, Tcl_NewStringObj(errMsg, TCL_AUTO_LENGTH));
 	Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "CLASS",
 		TclGetString(className), (char *)NULL);
+	return NULL;
+    }
+
+    /*
+     * A class being deleted has already deleted its subclasses and
+     * instances; nothing may be linked to it any more.
+     */
+
+    if (oPtr->flags & OBJECT_DESTRUCTING) {
+	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		"class \"%s\" is being deleted", TclGetString(className)));
+	OO_ERROR(interp, CLASS_DELETED);
 	return NULL;
     }
     return oPtr->classPtr;
@@ -1768,12 +1954,29 @@ TclOODefineClassObjCmd(
     bool wasClass = (oPtr->classPtr != NULL);
     bool willBeClass = TclOOIsReachable(fPtr->classCls, clsPtr);
 
+    if (wasClass && !willBeClass && ClassInTeardown(oPtr->classPtr)) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"may not turn a class into an object while it or one of its"
+		" instances or subclasses is being deleted", TCL_AUTO_LENGTH));
+	OO_ERROR(interp, MONKEY_BUSINESS);
+	return TCL_ERROR;
+    }
+
     if (oPtr->selfCls != clsPtr) {
-	TclOORemoveFromInstances(oPtr, oPtr->selfCls);
+	/*
+	 * The object stays in the instance list of a class it mixes in, and
+	 * is there once only.
+	 */
+
+	if (!HasMixin(oPtr, oPtr->selfCls)) {
+	    TclOORemoveFromInstances(oPtr, oPtr->selfCls);
+	}
 	TclOODecrRefCount(oPtr->selfCls->thisPtr);
 	oPtr->selfCls = clsPtr;
 	AddRef(oPtr->selfCls->thisPtr);
-	TclOOAddToInstances(oPtr, oPtr->selfCls);
+	if (!HasMixin(oPtr, oPtr->selfCls)) {
+	    TclOOAddToInstances(oPtr, oPtr->selfCls);
+	}
 
 	/*
 	 * Create or delete the class guts if necessary.
@@ -2520,6 +2723,7 @@ Tcl_ClassSetConstructor(
     Class *clsPtr = (Class *) clazz;
 
     if (method != (Tcl_Method) clsPtr->constructorPtr) {
+	DetachClassMethod(clsPtr, clsPtr->constructorPtr);
 	TclOODelMethodRef(clsPtr->constructorPtr);
 	clsPtr->constructorPtr = (Method *) method;
 
@@ -2545,6 +2749,7 @@ Tcl_ClassSetDestructor(
     Class *clsPtr = (Class *) clazz;
 
     if (method != (Tcl_Method) clsPtr->destructorPtr) {
+	DetachClassMethod(clsPtr, clsPtr->destructorPtr);
 	TclOODelMethodRef(clsPtr->destructorPtr);
 	clsPtr->destructorPtr = (Method *) method;
 	if (clsPtr->destructorChainPtr) {
@@ -3434,7 +3639,13 @@ ClassSuper_Set(
      */
 
     if (superc == 0) {
-	if (TclOOIsReachable(fPtr->classCls, clsPtr)) {
+	/*
+	 * oo::class itself reaches oo::class; it must not become its own
+	 * superclass.
+	 */
+
+	if (clsPtr != fPtr->classCls
+		&& TclOOIsReachable(fPtr->classCls, clsPtr)) {
 	    superclasses[0] = fPtr->classCls;
 	} else {
 	    superclasses[0] = fPtr->objectCls;

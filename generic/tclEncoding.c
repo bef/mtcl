@@ -1241,7 +1241,7 @@ Tcl_ExternalToUtfDStringEx(
     const Encoding *encodingPtr;
     int result;
     Tcl_Size dstLen, soFar;
-    const char *srcStart = src;
+    const char *srcStart = src, *srcEnd;
 
     /* DO FIRST - Must always be initialized before returning */
     Tcl_DStringInit(dstPtr);
@@ -1261,6 +1261,7 @@ Tcl_ExternalToUtfDStringEx(
 	srcLen = encodingPtr->lengthProc(src);
     }
 
+    srcEnd = src + srcLen;
     flags &= ~TCL_ENCODING_END;
     flags |= TCL_ENCODING_START;
     if (encodingPtr->toUtfProc == UtfToUtfProc) {
@@ -1312,10 +1313,21 @@ Tcl_ExternalToUtfDStringEx(
 		    char buf[TCL_INTEGER_SPACE];
 		    snprintf(buf, sizeof(buf), "%" TCL_SIZE_MODIFIER "d",
 			    nBytesProcessed);
-		    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
-			    "unexpected byte sequence starting at index %"
-			    TCL_SIZE_MODIFIER "d: '\\x%02X'",
-			    nBytesProcessed, UCHAR(srcStart[nBytesProcessed])));
+		    if (src < srcEnd) {
+			Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+				"unexpected byte sequence starting at index %"
+				TCL_SIZE_MODIFIER "d: '\\x%02X'",
+				nBytesProcessed, UCHAR(*src)));
+		    } else {
+			/*
+			 * The decoder reports the end of the input, which
+			 * holds no byte to show.
+			 */
+
+			Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+				"unexpected end of input at index %"
+				TCL_SIZE_MODIFIER "d", nBytesProcessed));
+		    }
 		    Tcl_SetErrorCode(
 			    interp, "TCL", "ENCODING", "ILLEGALSEQUENCE", buf,
 			    (char *)NULL);
@@ -2355,6 +2367,22 @@ OpenEncodingFileChannel(
     const char *name)		/* The name of the encoding file on disk and
 				 * also the name for new encoding. */
 {
+    /*
+     * The name is a file name inside the encoding directories: one with a
+     * directory part or a volume (an absolute path, "../x", "C:x") would
+     * reach files elsewhere.
+     */
+
+    if (strpbrk(name, "/\\:") != NULL) {
+	if (interp != NULL) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "unknown encoding \"%s\"", name));
+	    Tcl_SetErrorCode(interp, "TCL", "LOOKUP", "ENCODING", name,
+		    (char *)NULL);
+	}
+	return NULL;
+    }
+
     Tcl_Obj *fileNameObj = Tcl_NewStringObj(name, TCL_AUTO_LENGTH);
     Tcl_AppendToObj(fileNameObj, ".enc", TCL_AUTO_LENGTH);
     Tcl_Obj *searchPath = Tcl_DuplicateObj(Tcl_GetEncodingSearchPath());
@@ -3259,6 +3287,8 @@ UtfToCesu8Proc(
 {
     const char *srcStart, *srcEnd, *srcClose;
     const char *dstStart, *dstEnd;
+    const char *highSrc = NULL;	/* Start of the high surrogate in *statePtr,
+				 * if it is in this chunk. */
     int result, numChars, charLimit = INT_MAX;
     int ch;
     int profile;
@@ -3500,6 +3530,7 @@ UtfToCesu8Proc(
 		    } else {
 			/* High surrogate saved in *statePtr. Do not output
 			 * anything just yet. */
+			highSrc = saveSrc;
 			--numChars; /* Cancel the increment at end of loop */
 			continue;
 		    }
@@ -3550,6 +3581,15 @@ UtfToCesu8Proc(
 	    if (PROFILE_STRICT(profile)) {
 		result = (flags & ENCODING_INPUT)
 			? TCL_CONVERT_SYNTAX : TCL_CONVERT_UNKNOWN;
+		if (highSrc != NULL) {
+		    /*
+		     * Report the error at the surrogate, as for one that is
+		     * followed by something else, not past the input.
+		     */
+
+		    src = highSrc;
+		    *statePtr = 0;
+		}
 	    } else {
 		if (PROFILE_REPLACE(profile)) {
 		    ch = UNICODE_REPLACE_CHAR;

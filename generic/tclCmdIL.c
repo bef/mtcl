@@ -3128,6 +3128,7 @@ Tcl_LsearchObjCmd(
     Tcl_Obj *patObj, **listv, *listPtr, *startPtr, *itemPtr = NULL;
     SortStrCmpFn_t strCmpFn = TclUtfCmp;
     Tcl_RegExp regexp = NULL;
+    Tcl_Obj *holdPtr = NULL;	/* Holds regexp while it is used */
     static const char *const options[] = {
 	"-all",	    "-ascii",   "-bisect", "-decreasing", "-dictionary",
 	"-exact",   "-glob",    "-increasing", "-index",
@@ -3417,6 +3418,13 @@ Tcl_LsearchObjCmd(
 	    result = TCL_ERROR;
 	    goto done;
 	}
+
+	/*
+	 * The list and its elements may be the pattern: their conversion
+	 * frees the expression unless something holds it.
+	 */
+
+	holdPtr = TclRegExpHold(objv[objc - 1]);
     }
 
     /*
@@ -3875,6 +3883,10 @@ Tcl_LsearchObjCmd(
   done:
     /* potential lingering abstract list element */
     Tcl_BounceRefCount(itemPtr);
+
+    if (holdPtr != NULL) {
+	Tcl_DecrRefCount(holdPtr);
+    }
 
     if (startPtr != NULL) {
 	Tcl_DecrRefCount(startPtr);
@@ -4380,7 +4392,7 @@ Tcl_LsortObjCmd(
     Tcl_Size j, idx, groupOffset, length, indexc;
     Tcl_WideInt wide, groupSize;
     Tcl_Obj *resultPtr, *cmdPtr, **listObjPtrs, *listObj, *indexPtr;
-    Tcl_Size i, elmArrSize;
+    Tcl_Size i, elmArrSize, numKeys = 0;
     SortElement *elementArray = NULL, *elementPtr;
     SortInfo sortInfo;		/* Information about this sort that needs to
 				 * be passed to the comparison function. */
@@ -4763,7 +4775,14 @@ Tcl_LsortObjCmd(
 	    }
 	    elementArray[i].collationKey.doubleValue = a;
 	} else {
+	    /*
+	     * The key goes to the compare command, which may free the
+	     * sublist it came from, so it is held until the sort is done.
+	     */
+
+	    Tcl_IncrRefCount(indexPtr);
 	    elementArray[i].collationKey.objValuePtr = indexPtr;
+	    numKeys = i + 1;
 	}
 
 	/*
@@ -4860,6 +4879,9 @@ Tcl_LsortObjCmd(
 	TclStackFree(interp, sortInfo.indexv);
     }
     if (elementArray) {
+	for (i = 0; i < numKeys; i++) {
+	    Tcl_DecrRefCount(elementArray[i].collationKey.objValuePtr);
+	}
 	if (elmArrSize <= MAXCALLOC) {
 	    Tcl_Free(elementArray);
 	} else {

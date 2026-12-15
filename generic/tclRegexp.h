@@ -45,6 +45,32 @@ MODULE_SCOPE int	TclRegExpExecObjEx(Tcl_Interp *interp, Tcl_RegExp re,
 			    Tcl_Obj *textObj, Tcl_Size start, Tcl_Size offset,
 			    Tcl_Size nmatches, int flags);
 
+/*
+ * TclRegExpHold --
+ *
+ *	Tcl_GetRegExpFromObj returns the compiled expression without a
+ *	reference: converting the pattern to another type and the cache
+ *	dropping it free it. A command that runs scripts (traces, callbacks)
+ *	or converts values while it uses the expression calls this right after
+ *	Tcl_GetRegExpFromObj succeeded on patternObj: it returns a new object
+ *	of its own, with a reference, whose internal representation holds the
+ *	expression. Tcl_DecrRefCount on that object releases it. The object
+ *	is only a holder; nothing else may use it.
+ */
+
+static inline Tcl_Obj *
+TclRegExpHold(
+    Tcl_Obj *patternObj)	/* Has just been converted by
+				 * Tcl_GetRegExpFromObj. */
+{
+    Tcl_Obj *holdPtr;
+
+    TclNewObj(holdPtr);
+    patternObj->typePtr->dupIntRepProc(patternObj, holdPtr);
+    Tcl_IncrRefCount(holdPtr);
+    return holdPtr;
+}
+
 #endif /* _TCLREGEXP */
 
 /*

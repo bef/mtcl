@@ -50,6 +50,24 @@ static int		CompileBasicNArgCommand(Tcl_Interp *interp,
 static Tcl_NRPostProc	FreeER;
 
 /*
+ * The lists an ensemble keeps for later use (subcommands, parameters, the
+ * unknown handler and the command prefix it returns) are checked by
+ * converting them: a list that reports its length without being converted
+ * (an abstract list such as [lrepeat]) may fail to convert when it is used.
+ */
+
+static inline int
+EnsembleListLength(
+    Tcl_Interp *interp,
+    Tcl_Obj *listObj,
+    Tcl_Size *lengthPtr)
+{
+    Tcl_Obj **elemPtrs;
+
+    return TclListObjGetElements(interp, listObj, lengthPtr, &elemPtrs);
+}
+
+/*
  * The lists of subcommands and options for the [namespace ensemble] command.
  */
 
@@ -297,13 +315,13 @@ InitEnsembleFromOptions(
 	    cxtPtr = nsPtr;
 	    continue;
 	case CRT_SUBCMDS:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto error;
 	    }
 	    subcmdObj = (len > 0 ? objv[1] : NULL);
 	    continue;
 	case CRT_PARAM:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto error;
 	    }
 	    paramObj = (len > 0 ? objv[1] : NULL);
@@ -381,7 +399,7 @@ InitEnsembleFromOptions(
 	    }
 	    continue;
 	case CRT_UNKNOWN:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto error;
 	    }
 	    unknownObj = (len > 0 ? objv[1] : NULL);
@@ -622,13 +640,13 @@ SetEnsembleConfigOptions(
 	}
 	switch (index) {
 	case CONF_SUBCMDS:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto freeMapAndError;
 	    }
 	    subcmdObj = (len > 0 ? objv[1] : NULL);
 	    continue;
 	case CONF_PARAM:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto freeMapAndError;
 	    }
 	    paramObj = (len > 0 ? objv[1] : NULL);
@@ -713,7 +731,7 @@ SetEnsembleConfigOptions(
 	    }
 	    continue;
 	case CONF_UNKNOWN:
-	    if (TclListObjLength(interp, objv[1], &len) != TCL_OK) {
+	    if (EnsembleListLength(interp, objv[1], &len) != TCL_OK) {
 		goto freeMapAndError;
 	    }
 	    unknownObj = (len > 0 ? objv[1] : NULL);
@@ -948,7 +966,7 @@ Tcl_SetEnsembleSubcommandList(
     if (subcmdList != NULL) {
 	Tcl_Size length;
 
-	if (TclListObjLength(interp, subcmdList, &length) != TCL_OK) {
+	if (EnsembleListLength(interp, subcmdList, &length) != TCL_OK) {
 	    return TCL_ERROR;
 	}
 	if (length < 1) {
@@ -1010,7 +1028,7 @@ Tcl_SetEnsembleParameterList(
     if (paramList == NULL) {
 	length = 0;
     } else {
-	if (TclListObjLength(interp, paramList, &length) != TCL_OK) {
+	if (EnsembleListLength(interp, paramList, &length) != TCL_OK) {
 	    return TCL_ERROR;
 	}
 	if (length < 1) {
@@ -1158,7 +1176,7 @@ Tcl_SetEnsembleUnknownHandler(
     if (unknownList != NULL) {
 	Tcl_Size length;
 
-	if (TclListObjLength(interp, unknownList, &length) != TCL_OK) {
+	if (EnsembleListLength(interp, unknownList, &length) != TCL_OK) {
 	    return TCL_ERROR;
 	}
 	if (length < 1) {
@@ -1951,7 +1969,10 @@ NsEnsembleImplementationCmdNR(
 	Tcl_Obj **copyObjv;
 	Tcl_Size copyObjc, prefixObjc;
 
-	TclListObjLength(NULL, prefixObj, &prefixObjc);
+	if (EnsembleListLength(interp, prefixObj, &prefixObjc) != TCL_OK) {
+	    TclDecrRefCount(prefixObj);
+	    return TCL_ERROR;
+	}
 
 	if (objc == 2) {
 	    copyPtr = TclListObjCopy(NULL, prefixObj);
@@ -1983,8 +2004,11 @@ NsEnsembleImplementationCmdNR(
 	 * Hand off to the target command.
 	 */
 
+	if (TclListObjGetElements(interp, copyPtr, &copyObjc,
+		&copyObjv) != TCL_OK) {
+	    return TCL_ERROR;
+	}
 	TclSkipTailcall(interp);
-	TclListObjGetElements(NULL, copyPtr, &copyObjc, &copyObjv);
 	((Interp *) interp)->lookupNsPtr = ensemblePtr->nsPtr;
 	return TclNREvalObjv(interp, copyObjc, copyObjv, TCL_EVAL_INVOKE, NULL);
     }
@@ -2223,9 +2247,13 @@ TclSpellFix(
 	idx = iPtr->ensembleRewrite.numRemovedObjs + badIdx
 		- iPtr->ensembleRewrite.numInsertedObjs;
 
-	/* Verify */
+	/*
+	 * Verify. Should the rewrite record not describe this command after
+	 * all, leave the spelling as it is: it only affects error messages.
+	 */
+
 	if (search[idx] != bad) {
-	    Tcl_Panic("SpellFix: programming error");
+	    return;
 	}
     }
 
@@ -2371,8 +2399,12 @@ EnsembleUnknownCallback(
     for (i = 1 ; i < objc ; i++) {
 	Tcl_ListObjAppendElement(NULL, unknownCmd, objv[i]);
     }
-    TclListObjGetElements(NULL, unknownCmd, &paramc, &paramv);
     Tcl_IncrRefCount(unknownCmd);
+    if (TclListObjGetElements(interp, unknownCmd, &paramc,
+	    &paramv) != TCL_OK) {
+	TclDecrRefCount(unknownCmd);
+	return TCL_ERROR;
+    }
 
     /*
      * Call the "unknown" handler.  No attempt to NRE-enable this as deep
@@ -2409,7 +2441,7 @@ EnsembleUnknownCallback(
 
 	/* A non-empty list is the replacement command. */
 
-	if (TclListObjLength(interp, *prefixObjPtr, &prefixObjc) != TCL_OK) {
+	if (EnsembleListLength(interp, *prefixObjPtr, &prefixObjc) != TCL_OK) {
 	    TclDecrRefCount(*prefixObjPtr);
 	    Tcl_AddErrorInfo(interp, "\n    while parsing result of "
 		    "ensemble unknown subcommand handler");
@@ -2671,7 +2703,9 @@ BuildEnsembleConfig(
 	 * Determine the target for each.
 	 */
 
-	TclListObjGetElements(NULL, subList, &subc, &subv);
+	if (TclListObjGetElements(NULL, subList, &subc, &subv) != TCL_OK) {
+	    subc = 0;
+	}
 	if (subList == mapDict) {
 	    /*
 	     * Unusual case where explicit list of subcommands is same value
@@ -3209,6 +3243,21 @@ TclCompileEnsemble(
     Tcl_IncrRefCount(targetCmdObj);
     newCmdPtr = (Command *) Tcl_GetCommandFromObj(interp, targetCmdObj);
     TclDecrRefCount(targetCmdObj);
+    if (newCmdPtr != NULL) {
+	/*
+	 * As in CompileCommandTokens: an imported command is compiled as the
+	 * command it refers to, whose client data its compiler may read.
+	 */
+
+	Command *origPtr = (Command *)
+		TclGetOriginalCommand((Tcl_Command) newCmdPtr);
+
+	if (origPtr != NULL) {
+	    newCmdPtr->compileProc = origPtr->compileProc;
+	    newCmdPtr = (newCmdPtr->flags & CMD_HAS_EXEC_TRACES)
+		    ? NULL : origPtr;
+	}
+    }
     if (newCmdPtr == NULL || (Tcl_IsSafe(interp) && !cmdPtr->compileProc)
 	    || newCmdPtr->nsPtr->flags & NS_SUPPRESS_COMPILATION
 	    || newCmdPtr->flags & CMD_HAS_EXEC_TRACES

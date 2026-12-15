@@ -1113,6 +1113,59 @@ test coroutine-12.1 {coroutine general introspection} -setup {
 } -cleanup {
     interp delete $i
 } -result {ok ok {abc ::cbody1} {{1 2 3} ::cbody2} ok ok {{abc def} ::cbody1} {{1 2 3 4 5 6} ::cbody2} {abc def} {1 2 3 4 5 6}}
+test coroutine-13.1 {frame debugging: coroutine resumed after its creator's command returned} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	interp debug {} -frame 1
+	proc p {} {
+	    coroutine c apply {s {yield; uplevel 0 {set ::zz 1}}} {set ::zz 1}
+	}
+	p
+	c
+	set ::zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result 1
+test coroutine-13.2 {frame debugging: coroutine evaluating its creator's literal later} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	interp debug {} -frame 1
+	proc p {} {
+	    coroutine c apply {s {yield; eval $s}} {set ::zz 2}
+	}
+	p
+	c
+	set ::zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result 2
+test coroutine-13.3 {yieldto through an ensemble, then a prefix-matched ensemble call} -setup {
+    namespace ensemble create -command ::coro13E -map {yt ::yieldto}
+    namespace eval coro13ns {proc longname {} {return ok}}
+    namespace ensemble create -command ::coro13E2 \
+	-map {longname ::coro13ns::longname} -prefixes 1
+} -body {
+    coroutine coro13C apply {{} {coro13E yt coro13E2 long}}
+} -cleanup {
+    rename coro13E {}
+    rename coro13E2 {}
+    namespace delete coro13ns
+} -result ok
+test coroutine-13.4 {coroutine started in a namespace that is being deleted} -setup {
+    namespace eval coro13ns {proc a {} {}; proc b {} {yield 1; list 2}}
+    trace add command coro13ns::a delete {coroutine ::coro13C ::coro13ns::b; list}
+} -body {
+    namespace delete [string cat ::coro13ns]
+    list [namespace exists ::coro13ns] [::coro13C] [info commands ::coro13C] \
+	[namespace exists ::coro13ns]
+} -result {0 2 {} 0}
+
 
 # cleanup
 unset lambda

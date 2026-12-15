@@ -1659,7 +1659,17 @@ InvokeForwardMethod(
     TclListObjGetElements(NULL, fmPtr->prefixObj, &numPrefixes, &prefixObjs);
     argObjs = InitEnsembleRewrite(interp, objc, objv, skip,
 	    numPrefixes, prefixObjs, &len);
-    TclNRAddCallback(interp, FinalizeForwardCall, argObjs, NULL, NULL, NULL);
+
+    /*
+     * The target may redefine the forward, which frees the prefix: hold
+     * its words until the call is done.
+     */
+
+    for (Tcl_Size i = 0; i < numPrefixes; i++) {
+	Tcl_IncrRefCount(argObjs[i]);
+    }
+    TclNRAddCallback(interp, FinalizeForwardCall, argObjs,
+	    INT2PTR(numPrefixes), NULL, NULL);
     /*
      * NOTE: The combination of direct set of iPtr->lookupNsPtr and the use
      * of the TCL_EVAL_NOERR flag results in an evaluation configuration
@@ -1677,7 +1687,11 @@ FinalizeForwardCall(
     int result)
 {
     Tcl_Obj **argObjs = (Tcl_Obj **) data[0];
+    Tcl_Size numPrefixes = PTR2INT(data[1]);
 
+    for (Tcl_Size i = 0; i < numPrefixes; i++) {
+	Tcl_DecrRefCount(argObjs[i]);
+    }
     TclStackFree(interp, argObjs);
     return result;
 }

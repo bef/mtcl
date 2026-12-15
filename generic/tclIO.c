@@ -6992,23 +6992,32 @@ ReadChars(
 
 	    /*
 	     * Space is made at the beginning of the buffer to copy the
-	     * previous unused bytes there. Check first if the buffer we are
-	     * using actually has enough space at its beginning for the data
-	     * we are copying.  Because if not we will write over the buffer
-	     * management information, especially the 'nextPtr'.
-	     *
-	     * Note that the BUFFER_PADDING (See AllocChannelBuffer) is used
-	     * to prevent exactly this situation. I.e. it should never happen.
-	     * Therefore it is ok to panic should it happen despite the
-	     * precautions.
+	     * previous unused bytes there. The BUFFER_PADDING (See
+	     * AllocChannelBuffer) holds the tail of an incomplete character.
+	     * A stateful encoding can consume a whole buffer of shift
+	     * sequences without producing a character, though: then the
+	     * bytes of both buffers go into a new one in place of the next.
 	     */
 
 	    if (nextPtr->nextRemoved < srcLen) {
-		Tcl_Panic("Buffer Underflow, BUFFER_PADDING not enough");
-	    }
+		ChannelBuffer *newPtr =
+			AllocChannelBuffer(srcLen + BytesLeft(nextPtr));
 
-	    nextPtr->nextRemoved -= srcLen;
-	    memcpy(RemovePoint(nextPtr), src, srcLen);
+		memcpy(InsertPoint(newPtr), src, srcLen);
+		newPtr->nextAdded += srcLen;
+		memcpy(InsertPoint(newPtr), RemovePoint(nextPtr),
+			BytesLeft(nextPtr));
+		newPtr->nextAdded += BytesLeft(nextPtr);
+		newPtr->nextPtr = nextPtr->nextPtr;
+		if (statePtr->inQueueTail == nextPtr) {
+		    statePtr->inQueueTail = newPtr;
+		}
+		RecycleBuffer(statePtr, nextPtr, 0);
+		nextPtr = newPtr;
+	    } else {
+		nextPtr->nextRemoved -= srcLen;
+		memcpy(RemovePoint(nextPtr), src, srcLen);
+	    }
 	    RecycleBuffer(statePtr, bufPtr, 0);
 	    statePtr->inQueueHead = nextPtr;
 	    Tcl_SetObjLength(objPtr, numBytes);

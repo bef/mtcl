@@ -1709,6 +1709,73 @@ test fileName-20.11 {glob dir with undecodable file names} -setup {
     lappend result [file exists [lindex [glob *] 0]]
 } -result {1 1}
 
+test fileName-21.1 {glob -tails, empty pattern: the directory itself} -setup {
+    set d [makeDirectory fileName-21.1]
+} -body {
+    glob -directory $d -tails {}
+} -cleanup {
+    removeDirectory fileName-21.1
+} -result .
+test fileName-21.2 {glob -tails -types d, empty pattern} -setup {
+    set d [makeDirectory fileName-21.2]
+} -body {
+    glob -directory $d -tails -types d {}
+} -cleanup {
+    removeDirectory fileName-21.2
+} -result .
+test fileName-21.3 {glob: pattern ending in one backslash} -setup {
+    set d [makeDirectory fileName-21.3]
+} -body {
+    glob -nocomplain -directory $d "\\"
+} -cleanup {
+    removeDirectory fileName-21.3
+} -result {}
+test fileName-21.4 {glob: component ending in one backslash} -setup {
+    set d [makeDirectory fileName-21.4]
+} -body {
+    glob -nocomplain -directory $d "a\\"
+} -cleanup {
+    removeDirectory fileName-21.4
+} -result {}
+test fileName-21.9 {glob: Windows drive prefix ending in one backslash} -constraints {
+    testsetplatform
+} -body {
+    testsetplatform windows
+    glob -nocomplain "c:\\"
+} -cleanup {
+    testsetplatform $platform
+} -result {}
+test fileName-21.5 {glob: directory name with a NUL} -constraints unix -setup {
+    set d [makeDirectory fileName-21.5]
+    makeFile {} f21.5 $d
+} -body {
+    glob -nocomplain -directory $d\u0000x *
+} -cleanup {
+    removeDirectory fileName-21.5
+} -result {}
+test fileName-21.6 {glob: too many path components} -setup {
+    set d [makeDirectory fileName-21.6]
+} -body {
+    glob -nocomplain -directory $d [string repeat ./ 100000]x
+} -cleanup {
+    removeDirectory fileName-21.6
+} -returnCodes error -result {glob pattern too deeply nested}
+test fileName-21.7 {glob: too many brace groups} -setup {
+    set d [makeDirectory fileName-21.7]
+} -body {
+    glob -nocomplain -directory $d [string repeat "{a}" 100000]
+} -cleanup {
+    removeDirectory fileName-21.7
+} -returnCodes error -result {glob pattern too deeply nested}
+test fileName-21.8 {glob: many path components, within the limit} -setup {
+    set d [makeDirectory fileName-21.8]
+    makeFile {} f21.8 $d
+} -body {
+    glob -nocomplain -tails -directory $d [string repeat ./ 500]f21.*
+} -cleanup {
+    removeDirectory fileName-21.8
+} -result [string repeat ./ 500]f21.8
+
 apply [list {} {
     test fileName-6d4e9d1af5bf5b7d {
 	memory leak in SetFsPathFromAny

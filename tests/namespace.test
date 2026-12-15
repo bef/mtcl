@@ -17,6 +17,7 @@ if {"::tcltest" ni [namespace children]} {
     namespace import -force ::tcltest::*
 }
 testConstraint memory [llength [info commands memory]]
+testConstraint exec [llength [info commands exec]]
 
 ::tcltest::loadTestedCommands
 catch [list package require -exact tcl::test [info patchlevel]]
@@ -3677,6 +3678,172 @@ test namespace-57.0 {
 } -result success
 
 
+
+test namespace-58.1 {namespace import -force: replaced command's delete trace deletes the source} -setup {
+    namespace eval test_ns_58a {namespace export foo; proc foo {} {return a}}
+    namespace eval test_ns_58b {proc foo {} {return b}}
+    trace add command test_ns_58b::foo delete {rename ::test_ns_58a::foo {}; list}
+} -body {
+    list [catch {
+	namespace eval test_ns_58b {namespace import -force ::test_ns_58a::foo}
+    } msg] $msg [info commands ::test_ns_58b::foo]
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58b
+} -result {1 {can't import from "::test_ns_58a::foo": command deleted during import} {}}
+test namespace-58.2 {namespace import -force: delete traces delete the sources of a glob import} -setup {
+    # a and e share a bucket of the hash table
+    namespace eval test_ns_58a {namespace export *; proc a {} {}; proc e {} {}}
+    namespace eval test_ns_58b {proc a {} {}; proc e {} {}}
+    trace add command test_ns_58b::a delete {rename ::test_ns_58a::e {}; list}
+    trace add command test_ns_58b::e delete {rename ::test_ns_58a::a {}; list}
+} -body {
+    catch {namespace eval test_ns_58b {namespace import -force ::test_ns_58a::*}}
+    lmap c [lsort [info commands ::test_ns_58b::*]] {
+	list [catch {$c} msg] $msg [string match ::test_ns_58?::? [namespace origin $c]]
+    }
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58b
+} -result {{0 {} 1} {0 {} 1}}
+test namespace-58.3 {namespace import -force: a delete trace deletes the interpreter} -setup {
+    interp create child
+    interp alias child kill {} interp delete child
+} -body {
+    child eval {
+	namespace eval ns {namespace export *; proc a {} {}; proc b {} {}; proc c {} {}}
+	proc a {} {}; proc b {} {}; proc c {} {}
+	trace add command a delete {kill; list}
+	trace add command b delete {kill; list}
+	trace add command c delete {kill; list}
+	namespace import -force ns::*
+    }
+} -cleanup {
+    catch {interp delete child}
+} -returnCodes error -match glob -result *
+test namespace-58.4 {namespace forget: delete traces delete other imports} -setup {
+    namespace eval test_ns_58a {namespace export *; proc a {} {}; proc e {} {}}
+    namespace eval test_ns_58b {namespace import ::test_ns_58a::*}
+    trace add command test_ns_58b::a delete {rename ::test_ns_58b::e {}; list}
+    trace add command test_ns_58b::e delete {rename ::test_ns_58b::a {}; list}
+} -body {
+    namespace eval test_ns_58b {namespace forget *}
+    info commands ::test_ns_58b::*
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58b
+} -result {}
+test namespace-58.5 {namespace forget, qualified pattern: delete traces delete other imports} -setup {
+    namespace eval test_ns_58a {namespace export *; proc a {} {}; proc e {} {}}
+    namespace eval test_ns_58b {namespace import ::test_ns_58a::*}
+    trace add command test_ns_58b::a delete {rename ::test_ns_58b::e {}; list}
+    trace add command test_ns_58b::e delete {rename ::test_ns_58b::a {}; list}
+} -body {
+    namespace eval test_ns_58b {namespace forget ::test_ns_58a::*}
+    info commands ::test_ns_58b::*
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58b
+} -result {}
+
+test namespace-58.6 {namespace children: pattern equal to the namespace name} -setup {
+    namespace eval test_ns_58a {namespace eval x {}}
+    namespace eval test_ns_58ab {}
+} -body {
+    list [namespace children ::test_ns_58a ::test_ns_58a] \
+	[namespace children ::test_ns_58a ::test_ns_58a::] \
+	[namespace children ::test_ns_58a ::test_ns_58a::x] \
+	[namespace children ::test_ns_58a ::test_ns_58ab] \
+	[namespace children ::test_ns_58a ::test_ns_58abbx]
+} -cleanup {
+    namespace delete test_ns_58a test_ns_58ab
+} -result {{} {} ::test_ns_58a::x {} {}}
+test namespace-58.7 {compiled core ensemble mapped to an imported clock command} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace eval ::tcl::clock {namespace export seconds}
+	namespace eval ::x {namespace import ::tcl::clock::seconds}
+	namespace ensemble configure ::string -map [dict replace \
+		[namespace ensemble configure ::string -map] zz ::x::seconds]
+	proc p {} {string zz}
+	string is integer -strict [p]
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -result 1
+test namespace-58.8 {ensemble -unknown whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown [lrepeat 1000000000000000 x]
+	E zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.9 {ensemble -subcommands whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -subcommands [lrepeat 1000000000000000 x]
+	E a
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.10 {ensemble -parameters whose list can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -parameters [lrepeat 1000000000000000 x]
+	E a
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.11 {ensemble unknown handler returns a list that can't be converted} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown {apply {args {lrepeat 1000000000000000 x}}}
+	E zz
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+test namespace-58.12 {ensemble unknown handler returns a list that can't be converted, with arguments} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	namespace ensemble create -command ::E -map {a ::list} \
+	    -unknown {apply {args {lrepeat 1000000000000000 x}}}
+	E zz 1 2
+    }
+} -cleanup {
+    interp delete $i
+    unset i
+} -returnCodes error -match glob -result *
+
+test namespace-58.13 {deleting deeply nested namespaces with little C stack} -constraints {
+    unix exec
+} -setup {
+    set script [makeFile {
+	namespace eval ::test_ns_58a::[string repeat x:: 3000] {}
+	namespace delete ::test_ns_58a
+	puts [namespace exists ::test_ns_58a]
+    } namespace-58.13.tcl]
+} -body {
+    exec sh -c {ulimit -s 512 && exec "$0" "$1"} [interpreter] $script
+} -cleanup {
+    removeFile namespace-58.13.tcl
+    unset script
+} -result 0
 
 
 # cleanup

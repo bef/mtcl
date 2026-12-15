@@ -1309,6 +1309,105 @@ test regexp-33.2 {narrow -nocase bracket range over title-case digraphs} {
     regexp -nocase {[\u01C4-\u01CC]} \u01C5
 } 1
 
+# Commands that use a compiled expression while scripts run or values are
+# converted: the expression must stay alive even when the pattern's object
+# is converted to another type and the cache of compiled expressions drops
+# it (filled with 40 new patterns here).
+proc regexp-34-fill {} {
+    for {set i 0} {$i < 40} {incr i} {
+	regexp "b${i}c+" x
+    }
+}
+test regexp-34.1 {regexp -all: a match variable trace frees the expression} -setup {
+    set p [string cat a "+" (x?)]
+    trace add variable m write {apply {args {llength $::p; regexp-34-fill}}}
+} -body {
+    list [regexp -all -- $p aaxaab m s] $m $s
+} -cleanup {
+    unset -nocomplain p m s
+} -result {2 aa {}}
+test regexp-34.2 {regexp: subject is the pattern, compiled} -body {
+    apply {{} {
+	set x [string cat a "+"]
+	regexp $x b
+	regexp-34-fill
+	regexp -- $x $x
+    }}
+} -result 1
+test regexp-34.3 {regsub -command: the callback frees the expression} -setup {
+    set p [string cat (a) "+"]
+    proc regexp-34.3-cb {args} {
+	llength $::p
+	regexp-34-fill
+	return <[join $args ,]>
+    }
+} -body {
+    regsub -all -command $p xaxaay regexp-34.3-cb
+} -cleanup {
+    rename regexp-34.3-cb {}
+    unset -nocomplain p
+} -result x<a,a>x<aa,a>y
+test regexp-34.4 {regsub -command: the subject is the command prefix} -body {
+    set s [string cat list " " abc]
+    regsub -command {(b)} $s $s
+} -cleanup {
+    unset -nocomplain s
+} -result {list aabc b bc}
+test regexp-34.5 {regsub -command: the callback converts the command prefix} -setup {
+    set cmd [string range "xp" 1 end]
+    proc p {args} {
+	global cmd
+	regexp $cmd x
+	error boom
+    }
+} -body {
+    list [catch {regsub -command a abc $cmd} msg] $msg
+} -cleanup {
+    rename p {}
+    unset -nocomplain cmd msg
+} -result {1 boom}
+test regexp-34.6 {lsearch -regexp: the list is the pattern} -body {
+    set x [string cat a "+"]
+    lsearch -regexp b $x
+    regexp-34-fill
+    lsearch -regexp $x $x
+} -cleanup {
+    unset -nocomplain x
+} -result 0
+test regexp-34.7 {lsearch -regexp: an element is the pattern} -body {
+    set x [string cat a "+"]
+    lsearch -regexp b $x
+    regexp-34-fill
+    lsearch -all -regexp [list b $x $x] $x
+} -cleanup {
+    unset -nocomplain x
+} -result {1 2}
+rename regexp-34-fill {}
+
+# Limits of the regular expression compiler.
+test regexp-35.1 {more than 32767 subexpression nodes} -body {
+    # 101 branches of 130 capturing groups make 65852 nodes in the tree of
+    # subexpressions. Their ids were truncated to short, and matching with
+    # submatches indexed the DFA array with the negative ids of the last
+    # branch.
+    set a [string repeat (a) 130]
+    set p [join [lrepeat 100 $a] |]|[string repeat (b) 130]
+    llength [regexp -inline $p [string repeat b 130]]
+} -cleanup {
+    unset -nocomplain a p
+} -result 13131
+test regexp-35.2 {no colors left for a bracket range over a whole block} -body {
+    # 32767 distinct characters use up the colors; a range that covers a
+    # whole block of 256 characters then needs one more.
+    set s ""
+    for {set i 0} {$i < 32767} {incr i} {
+	append s [format %c [expr {0x4E00 + $i}]]
+    }
+    list [catch {regexp "$s\[\u0100-\u0200\]" x} msg] $msg
+} -cleanup {
+    unset -nocomplain s i msg
+} -result {1 {cannot compile regular expression pattern: too many colors}}
+
 # cleanup
 ::tcltest::cleanupTests
 return

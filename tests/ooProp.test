@@ -943,6 +943,78 @@ test ooProp-5.4 {OO properties: getter and yield: read-many path} -setup {
     parent destroy
 } -returnCodes error -result {cannot yield: C stack busy}
 
+test ooProp-6.1 {configure of several options: a setter shrinks the list} -setup {
+    oo::class create parent
+} -body {
+    oo::configurable create Point {
+	superclass parent
+	property a b c d e f g h
+	property z -set {
+	    oo::define Point {
+		::oo::configuresupport::writableproperties -set -z
+	    }
+	}
+    }
+    Point create p
+    p configure -z 1 -h 2
+    set [info object namespace p]::h
+} -cleanup {
+    parent destroy
+} -result 2
+test ooProp-6.2 {configure without options: a getter changes the name list} -setup {
+    oo::class create parent
+} -body {
+    oo::configurable create Point {
+	superclass parent
+	property a -get {
+	    dict size [info object properties [self] -all]
+	    return 1
+	}
+	property b -get {
+	    return 2
+	}
+    }
+    [Point new] configure
+} -cleanup {
+    parent destroy
+} -result {-a 1 -b 2}
+test ooProp-6.3 {getter changes the properties and breaks} -setup {
+    oo::class create parent
+} -body {
+    oo::configurable create Point {
+	superclass parent
+	property p -kind readable -get {
+	    oo::define Point {
+		::oo::configuresupport::readableproperties -set -q
+	    }
+	    info object properties [self] -all
+	    info class properties Point -all
+	    return -code break
+	}
+    }
+    [Point new] configure -p
+} -cleanup {
+    parent destroy
+} -returnCodes error -result {property getter for -p did a break}
+test ooProp-6.4 {setter changes the properties and continues} -setup {
+    oo::class create parent
+} -body {
+    oo::configurable create Point {
+	superclass parent
+	property p -kind writable -set {
+	    oo::define Point {
+		::oo::configuresupport::writableproperties -set -q
+	    }
+	    info object properties [self] -all -writable
+	    info class properties Point -all -writable
+	    return -code continue
+	}
+    }
+    [Point new] configure -p 1
+} -cleanup {
+    parent destroy
+} -returnCodes error -result {property setter for -p did a continue}
+
 cleanupTests
 return
 

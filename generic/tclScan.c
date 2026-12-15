@@ -123,6 +123,16 @@ BuildCharSet(
     if (ch == ']' || ch == '-') {
 	cset->chars[cset->nchars++] = ch;
 	format += TclUtfToUniChar(format, &ch);
+	if (ch == '-' && *format == ']') {
+	    /*
+	     * "]-]" or "--]": the leading character is in the set already, so
+	     * only the dash at the end is added (the loop below would add the
+	     * leading character a second time, past the space allocated).
+	     */
+
+	    cset->chars[cset->nchars++] = ch;
+	    format += TclUtfToUniChar(format, &ch);
+	}
     }
     while (ch != ']') {
 	if (*format == '-') {

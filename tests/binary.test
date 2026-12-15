@@ -3154,6 +3154,17 @@ test binary-82.4 {binary scan: variable trace shimmers the data, H and c} -setup
     unset -nocomplain ::binscanData v1 v2 v3
 } -result {3 {1 } 1 1}
 
+test binary-83.1 {binary scan: a count whose size in bytes overflows} -body {
+    list [binary scan AB w4611686018427387904 v] [info exists v]
+} -cleanup {
+    unset -nocomplain v
+} -result {0 0}
+test binary-83.2 {binary scan: a count whose size in bytes overflows} -body {
+    list [binary scan ABCD i4611686018427387905 v] [info exists v]
+} -cleanup {
+    unset -nocomplain v
+} -result {0 0}
+
 # ----------------------------------------------------------------------
 # cleanup
 

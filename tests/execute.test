@@ -1180,6 +1180,30 @@ if {[info commands testobj] != {}} {
    testobj freeallvars
 }
 catch {namespace delete {*}[namespace children :: test_ns_*]}
+test execute-13.1 {compiled nextto: an expansion gives no class} -setup {
+    oo::class create execute-13.1 {
+	method m {} {
+	    set e {}
+	    nextto {*}$e
+	}
+    }
+} -body {
+    [execute-13.1 new] m
+} -cleanup {
+    execute-13.1 destroy
+} -returnCodes error -result {wrong # args: should be "nextto class ?arg...?"}
+test execute-13.2 {compiled nextto: an expansion gives no class, no method context} -setup {
+    # Make sure TclOO is set up before the body is compiled.
+    oo::object create execute-13.2
+} -body {
+    apply {{} {
+	set e {}
+	::oo::Helpers::nextto {*}$e
+    }}
+} -cleanup {
+    execute-13.2 destroy
+} -returnCodes error -result {::oo::Helpers::nextto may only be called from inside a method}
+
 catch {rename foo ""}
 catch {rename p ""}
 catch {rename {} ""}

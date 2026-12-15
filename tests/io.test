@@ -10164,6 +10164,51 @@ test io-80.2 {read after that encoding error} -setup {
 } -result [list 100 1 1 {error reading "*": invalid or incomplete multibyte or wide character} € 1] -match glob
 rename read_blocked {}
 
+# A first buffer of escape sequences only, ending in the first byte of one,
+# decodes to no characters: its bytes go in front of the next buffer, which has
+# only a little room there.
+set io81encdir [file join [file dirname [file normalize [info script]]] .. \
+	library encoding]
+test io-81.1 {read: escape encoding, a buffer that decodes to nothing} -setup {
+    set dirs [encoding dirs]
+    if {"iso2022-jp" ni [encoding names]} {
+	encoding dirs [linsert $dirs end $io81encdir]
+    }
+    set io81path [makeFile {} io-81.1]
+    set f [open $io81path wb]
+    puts -nonewline $f [string repeat \x1B(B 1365]\x1B(Babc
+    close $f
+    set f [open $io81path r]
+    fconfigure $f -encoding iso2022-jp -buffersize 4096 -translation lf
+} -body {
+    read $f
+} -cleanup {
+    close $f
+    removeFile io-81.1
+    encoding dirs $dirs
+    unset -nocomplain dirs io81path f
+} -result abc
+test io-81.2 {read: the same with a character limit} -setup {
+    set dirs [encoding dirs]
+    if {"iso2022-jp" ni [encoding names]} {
+	encoding dirs [linsert $dirs end $io81encdir]
+    }
+    set io81path [makeFile {} io-81.2]
+    set f [open $io81path wb]
+    puts -nonewline $f [string repeat \x1B(B 1365]\x1B(Babc
+    close $f
+    set f [open $io81path r]
+    fconfigure $f -encoding iso2022-jp -buffersize 4096 -translation lf
+} -body {
+    list [read $f 2] [read $f]
+} -cleanup {
+    close $f
+    removeFile io-81.2
+    encoding dirs $dirs
+    unset -nocomplain dirs io81path f
+} -result {ab c}
+unset io81encdir
+
 # cleanup
 foreach file [list fooBar longfile script2 output test1 pipe my_script \
 	test2 test3 cat stdout kyrillic.txt utf8-fcopy.txt utf8-rp.txt] {

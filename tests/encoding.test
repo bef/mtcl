@@ -1344,6 +1344,52 @@ test encoding-dirs-bug-87b69745be {encoding dirs reset on interp creation} -setu
 	encoding dirs
 } -result [linsert [encoding dirs] end /temp]
 
+
+# Encoding names are file names only within the encoding directories: a name
+# with a directory part must not reach a file elsewhere.
+test encoding-33.1 {encoding name with an absolute path} -setup {
+    set d [makeDirectory encoding-33]
+    makeFile "# not an encoding\nS\n" enc33.enc $d
+} -body {
+    encoding convertfrom [file join $d enc33] abc
+} -cleanup {
+    removeDirectory encoding-33
+    unset -nocomplain d
+} -returnCodes error -match glob -result {unknown encoding "*enc33"}
+test encoding-33.2 {encoding name with a relative path that leaves the directory} -setup {
+    set d [makeDirectory encoding-33]
+    file mkdir [file join $d sub]
+    makeFile "# not an encoding\nS\n" enc33.enc $d
+    set dirs [encoding dirs]
+    encoding dirs [list [file join $d sub]]
+} -body {
+    encoding convertfrom ../enc33 abc
+} -cleanup {
+    encoding dirs $dirs
+    removeDirectory encoding-33
+    unset -nocomplain d dirs
+} -returnCodes error -result {unknown encoding "../enc33"}
+test encoding-33.3 {encoding name with a path, safe interpreter} -setup {
+    set d [makeDirectory encoding-33]
+    makeFile "# not an encoding\nS\n" enc33.enc $d
+    set i [interp create -safe]
+} -body {
+    interp eval $i [list ::tcl::encoding::convertfrom [file join $d enc33] abc]
+} -cleanup {
+    interp delete $i
+    removeDirectory encoding-33
+    unset -nocomplain d i
+} -returnCodes error -match glob -result {unknown encoding "*enc33"}
+test encoding-33.4 {strict CESU-8 ending in a high surrogate} -body {
+    encoding convertfrom -profile strict cesu-8 [binary format H* 41eda080]
+} -returnCodes error -result {unexpected byte sequence starting at index 1: '\xED'}
+test encoding-33.5 {strict CESU-8 ending in a high surrogate, -failindex} -body {
+    list [encoding convertfrom -profile strict -failindex i cesu-8 \
+	    [binary format H* 41eda080]] $i
+} -cleanup {
+    unset -nocomplain i
+} -result {A 1}
+
 # cleanup
 namespace delete ::tcl::test::encoding
 ::tcltest::cleanupTests

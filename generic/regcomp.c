@@ -1837,7 +1837,7 @@ numst(
     assert(t != NULL);
 
     i = start;
-    t->id = (short) i++;
+    t->id = (int) i++;
     if (t->left != NULL) {
 	i = numst(t->left, i);
     }

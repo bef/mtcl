@@ -1131,6 +1131,41 @@ test parse-21.1 {TCL_EVAL_DIRECT coverage} testevent {
     set ::done
 } 2
 
+test parse-22.1 {deeply nested command substitutions} -body {
+    string is boolean -strict [info complete [string repeat {[} 200000]]
+} -result 1
+test parse-22.2 {deeply nested command substitutions} -body {
+    eval [string repeat {[} 200000]
+} -returnCodes error -result {nesting too deep to parse}
+test parse-22.3 {deeply nested array references} -body {
+    list [string is boolean -strict [info complete [string repeat {$a(} 200000]]] \
+	[catch {eval "set x [string repeat {$a(} 200000]"} msg] $msg
+} -cleanup {
+    unset -nocomplain msg
+} -result {1 1 {nesting too deep to parse}}
+test parse-22.4 {deeply nested array references, compiled} -setup {
+    set p22(x) x
+    set s "set y [string repeat {$p22(} 30000]x[string repeat ) 30000]"
+} -body {
+    if {[catch {eval $s} msg] && ![string match {nesting too deep to *} $msg]} {
+	return $msg
+    }
+    return ok
+} -cleanup {
+    unset -nocomplain p22 s msg
+} -result ok
+test parse-22.5 {deeply nested array references, substituted} -setup {
+    set p22(x) x
+    set s "[string repeat {$p22(} 30000]x[string repeat ) 30000]"
+} -body {
+    if {[catch {subst $s} msg] && ![string match {nesting too deep to *} $msg]} {
+	return $msg
+    }
+    return ok
+} -cleanup {
+    unset -nocomplain p22 s msg
+} -result ok
+
 cleanupTests
 }
 

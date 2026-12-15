@@ -33,7 +33,15 @@ static Tcl_Obj *	SplitWinPath(const char *path);
 static Tcl_Obj *	SplitUnixPath(const char *path);
 static int		DoGlob(Tcl_Interp *interp, Tcl_Obj *resultPtr,
 			    const char *separators, Tcl_Obj *pathPtr, int flags,
-			    char *pattern, Tcl_GlobTypeData *types);
+			    char *pattern, Tcl_GlobTypeData *types, int depth);
+
+/*
+ * DoGlob calls itself once per path component and brace group: limit that
+ * depth so that no pattern can exhaust the C stack. Real paths have fewer
+ * components (a path of PATH_MAX bytes has fewer than 2100 of them).
+ */
+
+#define GLOB_MAX_DEPTH	3000
 static int		TclGlob(Tcl_Interp *interp, char *pattern,
 			    Tcl_Obj *pathPrefix, int globFlags,
 			    Tcl_GlobTypeData *types);
@@ -1679,7 +1687,7 @@ TclGlob(
 	    while (*p != '\0') {
 		char c = p[1];
 		if (*p == '\\') {
-		    if (strchr(separators, c) != NULL) {
+		    if ((c != '\0') && (strchr(separators, c) != NULL)) {
 			if (c == '\\') {
 			    c = '/';
 			}
@@ -1826,7 +1834,7 @@ TclGlob(
 	}
     } else {
 	result = DoGlob(interp, filenamesObj, separators, pathPrefix,
-		globFlags & TCL_GLOBMODE_DIR, tail, types);
+		globFlags & TCL_GLOBMODE_DIR, tail, types, 0);
     }
 
     /*
@@ -1888,7 +1896,13 @@ TclGlob(
 	    const char *oldStr = TclGetStringFromObj(objv[i], &len);
 	    Tcl_Obj *elem;
 
-	    if (len == prefixLen) {
+	    /*
+	     * An element no longer than the prefix (plus the separator that
+	     * prefixLen counts) is the directory itself, for example with an
+	     * empty pattern; there is no tail to slice off.
+	     */
+
+	    if (len <= prefixLen) {
 		if ((pattern[0] == '\0')
 			|| (strchr(separators, pattern[0]) == NULL)) {
 		    TclNewLiteralStringObj(elem, ".");
@@ -2020,13 +2034,23 @@ DoGlob(
     int flags,			/* If non-zero then pathPtr is a directory */
     char *pattern,		/* The pattern to match against. Must not be a
 				 * pointer to a static string. */
-    Tcl_GlobTypeData *types)	/* List object containing list of acceptable
+    Tcl_GlobTypeData *types,	/* List object containing list of acceptable
 				 * types. May be NULL. */
+    int depth)			/* Number of DoGlob calls this one is nested
+				 * in. */
 {
     Tcl_Size baseLength;
     int quoted, result = TCL_OK;
     char *name, *p, *openBrace, *closeBrace, *firstSpecialChar;
     Tcl_Obj *joinedPtr;
+
+    if (depth > GLOB_MAX_DEPTH) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(
+		"glob pattern too deeply nested", -1));
+	Tcl_SetErrorCode(interp, "TCL", "OPERATION", "GLOB", "DEPTH",
+		(char *)NULL);
+	return TCL_ERROR;
+    }
 
     /*
      * Consume any leading directory separators, leaving pattern pointing just
@@ -2044,7 +2068,8 @@ DoGlob(
 	     * escaping character and a directory separator.
 	     */
 
-	    if (strchr(separators, pattern[1]) != NULL) {
+	    if ((pattern[1] != '\0')
+		    && (strchr(separators, pattern[1]) != NULL)) {
 		pattern++;
 	    } else {
 		break;
@@ -2067,7 +2092,7 @@ DoGlob(
 
 	} else if (*p == '\\') {
 	    quoted = 1;
-	    if (strchr(separators, p[1]) != NULL) {
+	    if ((p[1] != '\0') && (strchr(separators, p[1]) != NULL)) {
 		/*
 		 * Quoted directory separator.
 		 */
@@ -2133,7 +2158,7 @@ DoGlob(
 	    Tcl_DStringAppend(&newName, element, p-element);
 	    Tcl_DStringAppend(&newName, closeBrace+1, -1);
 	    result = DoGlob(interp, matchesObj, separators, pathPtr, flags,
-		    Tcl_DStringValue(&newName), types);
+		    Tcl_DStringValue(&newName), types, depth + 1);
 	    if (result != TCL_OK) {
 		break;
 	    }
@@ -2215,7 +2240,7 @@ DoGlob(
 		Tcl_Obj *copy = NULL;
 
 		result = DoGlob(interp, matchesObj, separators, subdirv[i],
-			1, p+1, types);
+			1, p+1, types, depth + 1);
 		if (copy) {
 		    Tcl_Size end;
 
@@ -2363,7 +2388,8 @@ DoGlob(
     }
 
     Tcl_IncrRefCount(joinedPtr);
-    result = DoGlob(interp, matchesObj, separators, joinedPtr, 1, p, types);
+    result = DoGlob(interp, matchesObj, separators, joinedPtr, 1, p, types,
+	    depth + 1);
     Tcl_DecrRefCount(joinedPtr);
 
     return result;

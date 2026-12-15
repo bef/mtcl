@@ -2700,6 +2700,47 @@ test string-32.17.$noComp {string is dict, valid dict packed in invalid dict} {
     string is dict {{a b c d e f g h}}
 } 0
 
+test string-33.1.$noComp {string wordstart: string is the index} -constraints $constraints -body {
+    # The index conversion frees the string's Unicode representation.
+    set s "3[string repeat { } 60]"
+    run {string wordstart $s $s}
+} -cleanup {
+    unset -nocomplain s
+} -result 3
+test string-33.2.$noComp {string wordend: string is the index} -constraints $constraints -body {
+    set s "3[string repeat { } 60]"
+    run {string wordend $s $s}
+} -cleanup {
+    unset -nocomplain s
+} -result 4
+test string-33.3.$noComp {string map: one key longer than the rest of the source} -constraints $constraints -body {
+    set m [list [string cat b \0 Z] Q]
+    run {string map $m xxb}
+} -cleanup {
+    unset -nocomplain m
+} -result xxb
+test string-33.4.$noComp {string match: byte array pattern ends in a bracket} -constraints $constraints -body {
+    set p [binary format a2 {[a}]
+    set s [binary format a1 b]
+    run {string match $p $s}
+} -cleanup {
+    unset -nocomplain p s
+} -result 0
+test string-33.5.$noComp {string match: byte array pattern ends after a matching range} -constraints $constraints -body {
+    set p [binary format a4 {[a-c}]
+    set s [binary format a1 b]
+    list [run {string match $p $s}] [run {string match {[a-c} b}]
+} -cleanup {
+    unset -nocomplain p s
+} -result {1 1}
+test string-33.6.$noComp {string match: byte array pattern ends after a matching bracket character} -constraints $constraints -body {
+    set p [binary format a2 {[a}]
+    set s [binary format a1 a]
+    list [run {string match $p $s}] [run {string match {[a} a}]
+} -cleanup {
+    unset -nocomplain p s
+} -result {1 1}
+
 };				# foreach noComp {0 1}
 
 # cleanup
