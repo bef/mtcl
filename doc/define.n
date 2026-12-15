@@ -227,6 +227,11 @@ the defined class. Note that objects must not be changed from being classes to
 being non-classes or vice-versa, that an empty parent class is equivalent to
 \fBoo::object\fR, and that the parent classes of \fBoo::object\fR and
 \fBoo::class\fR may not be modified.
+A class hierarchy may not become deeper than 250 levels, nor so wide
+that the classes above one class, counted once for every path through
+superclasses and mixins that reaches them, number more than 10000;
+a change that would exceed either limit, for the class or any class below
+it, is refused.
 By default, this slot works by replacement.
 .\" METHOD: unexport
 .TP
@@ -325,6 +330,7 @@ This slot (see \fBSLOTTED DEFINITIONS\fR below)
 sets or updates the list of additional classes that are to be mixed into
 all the instances of the class being defined. Each \fIclassName\fR argument
 names a single class that is to be mixed in.
+The limits on class hierarchies given for \fBsuperclass\fR apply.
 By default, this slot works by replacement.
 .\" METHOD: renamemethod
 .TP

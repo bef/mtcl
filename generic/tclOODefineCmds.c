@@ -3370,6 +3370,252 @@ TclOOSetSuperclasses(
 	TclOOAddToSubclasses(clsPtr, superPtr);
     }
 }
+
+/*
+ * ----------------------------------------------------------------------
+ *
+ * TclOOCheckHierarchy --
+ *
+ *	Checks that a class hierarchy stays within the limits of
+ *	TCLOO_MAX_HIERARCHY_DEPTH levels and TCLOO_MAX_HIERARCHY_SIZE classes
+ *	that a walk from one class visits, counting a class once for every
+ *	path that reaches it, if the class clsPtr gets the given superclasses
+ *	(superc >= 0) or mixins (mixinc >= 0) instead of its current ones. The
+ *	check covers clsPtr and every class below it. The walks of
+ *	TclOOIsReachable and the call chain builders recurse and visit a class
+ *	once per path (the call chain depends on the path), so the limits
+ *	bound their C stack and their time.
+ *
+ * Results:
+ *	TCL_OK, or TCL_ERROR with a message in the interpreter.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+typedef struct {
+    Tcl_Size size;		/* Classes a walk from this class visits,
+				 * counting repeats; at most one more than
+				 * TCLOO_MAX_HIERARCHY_SIZE. */
+    Tcl_Size depth;		/* Levels from this class to the root. */
+    bool done;			/* Whether size and depth are complete. */
+} HierarchyCount;
+
+typedef struct {
+    Class *clsPtr;		/* The class whose parents change. */
+    Tcl_Size superc;		/* Its new superclasses, or -1 to keep the */
+    Class *const *superclasses;	/* current ones. */
+    Tcl_Size mixinc;		/* Its new mixins, or -1 to keep the current */
+    Class *const *mixins;	/* ones. */
+    Tcl_HashTable counts;	/* Class to HierarchyCount, memoised. */
+} HierarchyCheck;
+
+typedef struct {
+    Class *clsPtr;
+    Tcl_Size next;		/* Index of the next parent to count. */
+    HierarchyCount *countPtr;
+} HierarchyFrame;
+
+static Class *
+HierarchyParent(
+    HierarchyCheck *hcPtr,
+    Class *clsPtr,
+    Tcl_Size i)			/* Index over superclasses, then mixins. */
+{
+    Tcl_Size superc = clsPtr->superclasses.num, mixinc = clsPtr->mixins.num;
+    Class *const *superclasses = clsPtr->superclasses.list;
+    Class *const *mixins = clsPtr->mixins.list;
+
+    if (clsPtr == hcPtr->clsPtr) {
+	if (hcPtr->superc >= 0) {
+	    superc = hcPtr->superc;
+	    superclasses = hcPtr->superclasses;
+	}
+	if (hcPtr->mixinc >= 0) {
+	    mixinc = hcPtr->mixinc;
+	    mixins = hcPtr->mixins;
+	}
+    }
+    if (i < superc) {
+	return superclasses[i];
+    } else if (i < superc + mixinc) {
+	return mixins[i - superc];
+    }
+    return NULL;
+}
+
+static inline void
+HierarchyAdd(
+    HierarchyCount *countPtr,
+    const HierarchyCount *parentPtr)
+{
+    countPtr->size += parentPtr->size;
+    if (countPtr->size > TCLOO_MAX_HIERARCHY_SIZE) {
+	countPtr->size = TCLOO_MAX_HIERARCHY_SIZE + 1;
+    }
+    if (countPtr->depth < parentPtr->depth + 1) {
+	countPtr->depth = parentPtr->depth + 1;
+    }
+}
+
+/*
+ * Counts the hierarchy above startPtr without recursion, memoising every
+ * class on the way, so that the work is linear in the number of classes.
+ */
+
+static HierarchyCount *
+HierarchyCountOf(
+    HierarchyCheck *hcPtr,
+    Class *startPtr)
+{
+    HierarchyFrame *stack;
+    HierarchyCount *countPtr;
+    Tcl_HashEntry *hPtr;
+    Tcl_Size top = 0, allocated = 16;
+    int isNew;
+
+    hPtr = Tcl_CreateHashEntry(&hcPtr->counts, startPtr, &isNew);
+    if (!isNew) {
+	return (HierarchyCount *) Tcl_GetHashValue(hPtr);
+    }
+    countPtr = (HierarchyCount *) Tcl_Alloc(sizeof(HierarchyCount));
+    countPtr->size = 1;
+    countPtr->depth = 1;
+    countPtr->done = false;
+    Tcl_SetHashValue(hPtr, countPtr);
+    stack = (HierarchyFrame *) Tcl_Alloc(sizeof(HierarchyFrame) * allocated);
+    stack[0].clsPtr = startPtr;
+    stack[0].next = 0;
+    stack[0].countPtr = countPtr;
+
+    while (1) {
+	HierarchyFrame *framePtr = &stack[top];
+	Class *parentPtr = HierarchyParent(hcPtr, framePtr->clsPtr,
+		framePtr->next);
+
+	if (parentPtr == NULL) {
+	    framePtr->countPtr->done = true;
+	    if (top == 0) {
+		break;
+	    }
+	    top--;
+	    HierarchyAdd(stack[top].countPtr, framePtr->countPtr);
+	    continue;
+	}
+	framePtr->next++;
+	hPtr = Tcl_CreateHashEntry(&hcPtr->counts, parentPtr, &isNew);
+	if (!isNew) {
+	    HierarchyCount *parentCountPtr = (HierarchyCount *)
+		    Tcl_GetHashValue(hPtr);
+
+	    /*
+	     * A parent that is not done yet would be a cycle, which the
+	     * callers have ruled out already.
+	     */
+
+	    if (parentCountPtr->done) {
+		HierarchyAdd(framePtr->countPtr, parentCountPtr);
+	    }
+	    continue;
+	}
+	countPtr = (HierarchyCount *) Tcl_Alloc(sizeof(HierarchyCount));
+	countPtr->size = 1;
+	countPtr->depth = 1;
+	countPtr->done = false;
+	Tcl_SetHashValue(hPtr, countPtr);
+	if (++top == allocated) {
+	    allocated *= 2;
+	    stack = (HierarchyFrame *) Tcl_Realloc(stack,
+		    sizeof(HierarchyFrame) * allocated);
+	}
+	stack[top].clsPtr = parentPtr;
+	stack[top].next = 0;
+	stack[top].countPtr = countPtr;
+    }
+    countPtr = stack[0].countPtr;
+    Tcl_Free(stack);
+    return countPtr;
+}
+
+int
+TclOOCheckHierarchy(
+    Tcl_Interp *interp,
+    Class *clsPtr,
+    Tcl_Size superc,
+    Class *const *superclasses,
+    Tcl_Size mixinc,
+    Class *const *mixins)
+{
+    HierarchyCheck hc;
+    Tcl_HashTable seen;
+    Tcl_HashEntry *hPtr;
+    Tcl_HashSearch search;
+    Class **work, *subPtr;
+    Tcl_Size numWork = 1, allocated = 16, i;
+    int isNew, result = TCL_OK;
+
+    hc.clsPtr = clsPtr;
+    hc.superc = superc;
+    hc.superclasses = superclasses;
+    hc.mixinc = mixinc;
+    hc.mixins = mixins;
+    Tcl_InitHashTable(&hc.counts, TCL_ONE_WORD_KEYS);
+    Tcl_InitHashTable(&seen, TCL_ONE_WORD_KEYS);
+    work = (Class **) Tcl_Alloc(sizeof(Class *) * allocated);
+    work[0] = clsPtr;
+    Tcl_CreateHashEntry(&seen, clsPtr, &isNew);
+
+    /*
+     * The class and everything below it: its subclasses and the classes it
+     * is mixed into, transitively.
+     */
+
+    while (numWork > 0) {
+	Class *workPtr = work[--numWork];
+	HierarchyCount *countPtr = HierarchyCountOf(&hc, workPtr);
+
+	if (countPtr->depth > TCLOO_MAX_HIERARCHY_DEPTH) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "class hierarchy too deep: more than %d levels",
+		    TCLOO_MAX_HIERARCHY_DEPTH));
+	    OO_ERROR(interp, HIERARCHY_DEPTH);
+	    result = TCL_ERROR;
+	    break;
+	}
+	if (countPtr->size > TCLOO_MAX_HIERARCHY_SIZE) {
+	    Tcl_SetObjResult(interp, Tcl_ObjPrintf(
+		    "class hierarchy too large: more than %d classes, "
+		    "counting repeats", TCLOO_MAX_HIERARCHY_SIZE));
+	    OO_ERROR(interp, HIERARCHY_SIZE);
+	    result = TCL_ERROR;
+	    break;
+	}
+	for (i = 0; i < workPtr->subclasses.num + workPtr->mixinSubs.num;
+		i++) {
+	    subPtr = (i < workPtr->subclasses.num)
+		    ? workPtr->subclasses.list[i]
+		    : workPtr->mixinSubs.list[i - workPtr->subclasses.num];
+	    Tcl_CreateHashEntry(&seen, subPtr, &isNew);
+	    if (!isNew) {
+		continue;
+	    }
+	    if (numWork == allocated) {
+		allocated *= 2;
+		work = (Class **) Tcl_Realloc(work,
+			sizeof(Class *) * allocated);
+	    }
+	    work[numWork++] = subPtr;
+	}
+    }
+
+    Tcl_Free(work);
+    Tcl_DeleteHashTable(&seen);
+    for (hPtr = Tcl_FirstHashEntry(&hc.counts, &search); hPtr != NULL;
+	    hPtr = Tcl_NextHashEntry(&search)) {
+	Tcl_Free(Tcl_GetHashValue(hPtr));
+    }
+    Tcl_DeleteHashTable(&hc.counts);
+    return result;
+}
 
 /*
  * ----------------------------------------------------------------------
@@ -3538,6 +3784,11 @@ ClassMixin_Set(
 	}
     }
 
+    if (TclOOCheckHierarchy(interp, clsPtr, -1, NULL, mixinc,
+	    mixins) != TCL_OK) {
+	goto freeAndError;
+    }
+
     TclOOClassSetMixins(interp, clsPtr, mixinc, mixins);
     Tcl_DeleteHashTable(&uniqueCheck);
     TclStackFree(interp, mixins);
@@ -3697,6 +3948,14 @@ ClassSuper_Set(
      * subclass list.
      */
 
+    if (TclOOCheckHierarchy(interp, clsPtr, superc, superclasses, -1,
+	    NULL) != TCL_OK) {
+	for (i = superc; i-- > 0 ;) {
+	    TclOODecrRefCount(superclasses[i]->thisPtr);
+	}
+	Tcl_Free(superclasses);
+	return TCL_ERROR;
+    }
     TclOOSetSuperclasses(clsPtr, superc, superclasses);
     BumpGlobalEpoch(interp, clsPtr);
 

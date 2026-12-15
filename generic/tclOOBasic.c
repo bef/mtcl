@@ -712,6 +712,10 @@ TclOO_Configurable_Constructor(
 	OO_ERROR(interp, SELF_MIXIN);
 	return TCL_ERROR;
     }
+    if (TclOOCheckHierarchy(interp, oPtr->classPtr, -1, NULL, 1,
+	    &mixin) != TCL_OK) {
+	return TCL_ERROR;
+    }
     TclOOClassSetMixins(interp, oPtr->classPtr, 1, &mixin);
     return TclNRObjectContextInvokeNext(interp, context, objc, objv, skip);
 }

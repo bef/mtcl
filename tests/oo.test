@@ -32,6 +32,7 @@ proc ::bgerrorIntercept {varName body} {
 # this test suite, interp creation and interp deletion are often used in
 # leaktests in order to leverage this sensitivity.
 
+testConstraint exec [llength [info commands exec]]
 testConstraint memory [llength [info commands memory]]
 if {[testConstraint memory]} {
     proc getbytes {} {
@@ -6842,6 +6843,138 @@ test oo-55.7 {self class in a replaced destructor after its class is gone} -setu
 } -result {1 {method not defined by a class}}
 
 rename bgerrorIntercept {}
+# Class hierarchies are walked recursively and without a visited set (the
+# call chain depends on the path taken), so their depth and the number of
+# classes a walk visits, counting repeats, are limited.
+test oo-56.1 {class hierarchy depth limit: a chain} -setup {
+    oo::class create A0
+} -body {
+    for {set i 1} {$i <= 300} {incr i} {
+	if {[catch {
+	    oo::class create A$i [list superclass A[expr {$i - 1}]]
+	} msg opts]} {
+	    break
+	}
+    }
+    list $i $msg [dict get $opts -errorcode] [info commands A$i]
+} -cleanup {
+    A0 destroy
+} -result {249 {class hierarchy too deep: more than 250 levels} {TCL OO HIERARCHY_DEPTH} {}}
+test oo-56.2 {class hierarchy depth limit: a chain built from the bottom} -setup {
+    for {set i 0} {$i <= 300} {incr i} {
+	oo::class create A$i
+    }
+} -body {
+    for {set i 300} {$i > 0} {incr i -1} {
+	if {[catch {oo::define A$i superclass A[expr {$i - 1}]} msg]} {
+	    break
+	}
+    }
+    list $i $msg [info class superclasses A$i]
+} -cleanup {
+    for {set i 0} {$i <= 300} {incr i} {
+	if {[info commands A$i] ne ""} {
+	    A$i destroy
+	}
+    }
+} -result {52 {class hierarchy too deep: more than 250 levels} ::oo::object}
+test oo-56.3 {class hierarchy size limit: a lattice} -setup {
+    oo::class create A0
+    oo::class create B0
+} -body {
+    for {set i 1} {$i <= 20} {incr i} {
+	set j [expr {$i - 1}]
+	if {[catch {
+	    oo::class create A$i [list superclass A$j B$j]
+	    oo::class create B$i [list superclass A$j B$j]
+	} msg opts]} {
+	    break
+	}
+    }
+    list $i $msg [dict get $opts -errorcode]
+} -cleanup {
+    A0 destroy
+    B0 destroy
+} -result {12 {class hierarchy too large: more than 10000 classes, counting repeats} {TCL OO HIERARCHY_SIZE}}
+test oo-56.4 {class hierarchy depth limit: through mixins} -setup {
+    oo::class create A0
+    for {set i 1} {$i <= 247} {incr i} {
+	oo::class create A$i [list superclass A[expr {$i - 1}]]
+    }
+} -body {
+    oo::class create M {mixin A247}
+    oo::class create X
+    oo::class create Y {superclass X}
+    oo::class create Z
+    oo::class create W {mixin Z}
+    list [catch {oo::class create N {superclass M}} msg] $msg \
+	[catch {oo::define X mixin A247} msg] $msg [info class mixins X] \
+	[catch {oo::define Z superclass A247} msg] $msg \
+	[info class superclasses Z]
+} -cleanup {
+    A0 destroy
+    foreach c {M X Z} {
+	if {[info commands $c] ne ""} {
+	    $c destroy
+	}
+    }
+} -result {1 {class hierarchy too deep: more than 250 levels} 1 {class hierarchy too deep: more than 250 levels} {} 1 {class hierarchy too deep: more than 250 levels} ::oo::object}
+test oo-56.5 {class hierarchy size limit in a safe interpreter} -setup {
+    set i [interp create -safe]
+} -body {
+    $i eval {
+	oo::class create A0
+	oo::class create B0
+	for {set i 1} {$i <= 50} {incr i} {
+	    set j [expr {$i - 1}]
+	    if {[catch {
+		oo::class create A$i [list superclass A$j B$j]
+		oo::class create B$i [list superclass A$j B$j]
+	    } msg]} {
+		break
+	    }
+	}
+	list $i $msg
+    }
+} -cleanup {
+    interp delete $i
+} -result {12 {class hierarchy too large: more than 10000 classes, counting repeats}}
+test oo-56.6 {destroying the base of a deep class chain with little C stack} -constraints {
+    unix exec
+} -setup {
+    set script [makeFile {
+	oo::class create A0
+	for {set i 1} {$i <= 248} {incr i} {
+	    oo::class create A$i [list superclass A[expr {$i - 1}]]
+	}
+	A248 create x
+	A0 destroy
+	puts [llength [info commands A*]][llength [info commands x]]
+    } oo-56.6.tcl]
+} -body {
+    exec sh -c {ulimit -s 128 && exec "$0" "$1"} [interpreter] $script
+} -cleanup {
+    removeFile oo-56.6.tcl
+    unset script
+} -result 00
+test oo-56.7 {destroying the first of a long chain of metaclass instances with little C stack} -constraints {
+    unix exec
+} -setup {
+    set script [makeFile {
+	oo::class create M0 {superclass oo::class}
+	for {set i 1} {$i <= 3000} {incr i} {
+	    M[expr {$i - 1}] create M$i {superclass oo::class}
+	}
+	M0 destroy
+	puts [llength [info commands M*]]
+    } oo-56.7.tcl]
+} -body {
+    exec sh -c {ulimit -s 128 && exec "$0" "$1"} [interpreter] $script
+} -cleanup {
+    removeFile oo-56.7.tcl
+    unset script
+} -result 0
+
 cleanupTests
 return
 

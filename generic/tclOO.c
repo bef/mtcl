@@ -1167,6 +1167,144 @@ ObjectRenamedTrace(
 /*
  * ----------------------------------------------------------------------
  *
+ * DeleteDeepestFirst --
+ *
+ *	Deletes the classes below a class that is being deleted (its
+ *	subclasses, the classes it is mixed into and its instances that are
+ *	classes, transitively), deepest first. Deleting a class deletes what
+ *	is below it from inside its own teardown, which recursed through
+ *	Tcl_DeleteNamespace once per level and overflowed the C stack for a
+ *	long chain of classes. In this order each class finds nothing left
+ *	below it.
+ *
+ * ----------------------------------------------------------------------
+ */
+
+typedef struct {
+    Class *clsPtr;
+    Tcl_Size next;		/* Index of the next class below to visit,
+				 * over subclasses, mixinSubs and instances. */
+} DescendantFrame;
+
+static Class *
+ClassBelow(
+    Class *clsPtr,
+    Tcl_Size *indexPtr)
+{
+    Tcl_Size i = *indexPtr;
+
+    while (1) {
+	Tcl_Size j = i - clsPtr->subclasses.num;
+	Tcl_Size k = j - clsPtr->mixinSubs.num;
+
+	i++;
+	if (j < 0) {
+	    *indexPtr = i;
+	    return clsPtr->subclasses.list[i - 1];
+	} else if (k < 0) {
+	    *indexPtr = i;
+	    return clsPtr->mixinSubs.list[j];
+	} else if (k < clsPtr->instances.num) {
+	    if (clsPtr->instances.list[k]->classPtr != NULL) {
+		*indexPtr = i;
+		return clsPtr->instances.list[k]->classPtr;
+	    }
+	} else {
+	    *indexPtr = i - 1;
+	    return NULL;
+	}
+    }
+}
+
+static void
+DeleteDeepestFirst(
+    Tcl_Interp *interp,
+    Class *clsPtr)
+{
+    Tcl_HashTable seen;
+    DescendantFrame *stack;
+    Object **order = NULL;
+    Class *belowPtr;
+    Tcl_Size top = 0, stackSize = 16, numOrder = 0, orderSize = 0, i;
+    int isNew;
+
+    /*
+     * Nothing to reorder unless something below is a class with more below
+     * it.
+     */
+
+    i = 0;
+    while ((belowPtr = ClassBelow(clsPtr, &i)) != NULL) {
+	if (belowPtr->subclasses.num || belowPtr->mixinSubs.num
+		|| belowPtr->instances.num) {
+	    break;
+	}
+    }
+    if (belowPtr == NULL) {
+	return;
+    }
+
+    /*
+     * Collect the classes below in post-order (each after everything below
+     * it), holding each, before any script can run.
+     */
+
+    Tcl_InitHashTable(&seen, TCL_ONE_WORD_KEYS);
+    Tcl_CreateHashEntry(&seen, clsPtr, &isNew);
+    stack = (DescendantFrame *)
+	    Tcl_Alloc(sizeof(DescendantFrame) * stackSize);
+    stack[0].clsPtr = clsPtr;
+    stack[0].next = 0;
+    while (top >= 0) {
+	DescendantFrame *framePtr = &stack[top];
+
+	belowPtr = ClassBelow(framePtr->clsPtr, &framePtr->next);
+	if (belowPtr == NULL) {
+	    if (top > 0) {
+		if (numOrder == orderSize) {
+		    orderSize = orderSize ? orderSize * 2 : 16;
+		    order = (Object **) Tcl_Realloc(order,
+			    sizeof(Object *) * orderSize);
+		}
+		order[numOrder++] = framePtr->clsPtr->thisPtr;
+		AddRef(framePtr->clsPtr->thisPtr);
+	    }
+	    top--;
+	    continue;
+	}
+	Tcl_CreateHashEntry(&seen, belowPtr, &isNew);
+	if (!isNew) {
+	    continue;
+	}
+	if (++top == stackSize) {
+	    stackSize *= 2;
+	    stack = (DescendantFrame *) Tcl_Realloc(stack,
+		    sizeof(DescendantFrame) * stackSize);
+	}
+	stack[top].clsPtr = belowPtr;
+	stack[top].next = 0;
+    }
+    Tcl_Free(stack);
+    Tcl_DeleteHashTable(&seen);
+
+    for (i = 0; i < numOrder; i++) {
+	Object *belowObjPtr = order[i];
+
+	if (!Destructing(belowObjPtr) && !IsRoot(belowObjPtr)
+		&& belowObjPtr->classPtr != NULL
+		&& !IsRoot(belowObjPtr->classPtr)
+		&& !(belowObjPtr->flags & DONT_DELETE)
+		&& belowObjPtr->command != NULL) {
+	    Tcl_DeleteCommandFromToken(interp, belowObjPtr->command);
+	}
+	TclOODecrRefCount(belowObjPtr);
+    }
+    Tcl_Free(order);
+}
+
+/*
+ * ----------------------------------------------------------------------
+ *
  * TclOODeleteDescendants --
  *
  *	Delete all descendants of a particular class.
@@ -1181,6 +1319,8 @@ TclOODeleteDescendants(
 {
     Class *clsPtr = oPtr->classPtr, *subclassPtr, *mixinSubclassPtr;
     Object *instancePtr;
+
+    DeleteDeepestFirst(interp, clsPtr);
 
     /*
      * Squelch classes that this class has been mixed into.

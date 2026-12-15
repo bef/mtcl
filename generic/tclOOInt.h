@@ -648,6 +648,9 @@ MODULE_SCOPE void	TclOORemoveFromSubclasses(Class *subPtr,
 			    Class *superPtr);
 MODULE_SCOPE Tcl_Obj *	TclOORenderCallChain(Tcl_Interp *interp,
 			    CallChain *callPtr);
+MODULE_SCOPE int	TclOOCheckHierarchy(Tcl_Interp *interp, Class *clsPtr,
+			    Tcl_Size superc, Class *const *superclasses,
+			    Tcl_Size mixinc, Class *const *mixins);
 MODULE_SCOPE void	TclOOSetSuperclasses(Class *clsPtr, Tcl_Size superc,
 			    Class **superclasses);
 MODULE_SCOPE void	TclOOStashContext(Tcl_Obj *objPtr,
@@ -780,6 +783,22 @@ TclOOGetContextFromCurrentStackFrame(
 /*
  * Convenience macro for generating error codes.
  */
+/*
+ * Limits of a class hierarchy (TclOOCheckHierarchy): its depth, and the
+ * number of classes a walk from one class visits, counting a class once for
+ * every path that reaches it. The walks recurse once per level wherever a
+ * class has more than one superclass or mixin, as every class delegate does;
+ * at 250 levels they need well under a 128 kB thread stack (musl's default),
+ * also with ASan.
+ */
+
+#ifndef TCLOO_MAX_HIERARCHY_DEPTH
+#define TCLOO_MAX_HIERARCHY_DEPTH 250
+#endif
+#ifndef TCLOO_MAX_HIERARCHY_SIZE
+#define TCLOO_MAX_HIERARCHY_SIZE 10000
+#endif
+
 #define OO_ERROR(interp, code) \
     Tcl_SetErrorCode((interp), "TCL", "OO", #code, (char *)NULL)
 
