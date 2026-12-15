@@ -556,12 +556,13 @@ PkgRequireCoreStep2(
     Tcl_Obj **const reqv = (Tcl_Obj **)data[2];
     const char *name = reqPtr->name; /* Name of desired package. */
 
-#ifdef TCL_HAVE_CORE_MODULES
     /*
      * The handler may have sourced a pkgIndex.tcl that replaced the entry
-     * of a core module: register the core's own again.
+     * of a static or core module: register the core's own again.
      */
 
+    TclRegisterStaticPackages(interp);
+#ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp);
 #endif
     if ((result != TCL_OK) && (result != TCL_ERROR)) {
@@ -2363,6 +2364,174 @@ Tcl_PkgInitStubsCheck(
     }
     return actualVersion;
 }
+
+/*
+ * Packages linked into the application, in the order of their registration
+ * (TclRegisterStaticPackage). Each entry is one block with its strings.
+ */
+
+typedef struct StaticPackage {
+    struct StaticPackage *nextPtr;
+    const char *package;	/* Package name, such as "msgcat". */
+    const char *version;	/* Its version. */
+    const char *prefix;		/* Prefix of its init functions, for
+				 * [load {} <prefix>]. */
+} StaticPackage;
+
+static StaticPackage *firstStaticPackagePtr = NULL;
+TCL_DECLARE_MUTEX(staticPackageMutex)
+
+static void		FreeStaticPackages(void *clientData);
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclRegisterStaticPackage --
+ *
+ *	Records a package that is linked into the application: its library
+ *	becomes loadable with [load {} <prefix>] (Tcl_StaticLibrary), and
+ *	every interpreter created from now on gets [package ifneeded <package>
+ *	<version> {load {} <prefix>}] (TclRegisterStaticPackages). May be
+ *	called before any interpreter exists, such as from an application's
+ *	main hook.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Adds the package to a process-wide list, unless it is there already;
+ *	the list is freed when Tcl is finalized.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclRegisterStaticPackage(
+    const char *package,	/* Package name. */
+    const char *version,	/* Package version. */
+    const char *prefix,		/* Prefix of the init functions. */
+    Tcl_LibraryInitProc *initProc,
+				/* Init function for a trusted interpreter. */
+    Tcl_LibraryInitProc *safeInitProc)
+				/* Init function for a safe interpreter, or
+				 * NULL if the package can't be used there. */
+{
+    StaticPackage *pkgPtr, **lastPtrPtr;
+    size_t packageLen = strlen(package) + 1, versionLen = strlen(version) + 1;
+    char *p;
+
+    Tcl_StaticLibrary(NULL, prefix, initProc, safeInitProc);
+    Tcl_MutexLock(&staticPackageMutex);
+    for (lastPtrPtr = &firstStaticPackagePtr; *lastPtrPtr != NULL;
+	    lastPtrPtr = &(*lastPtrPtr)->nextPtr) {
+	pkgPtr = *lastPtrPtr;
+	if (strcmp(pkgPtr->package, package) == 0
+		&& strcmp(pkgPtr->version, version) == 0
+		&& strcmp(pkgPtr->prefix, prefix) == 0) {
+	    Tcl_MutexUnlock(&staticPackageMutex);
+	    return;
+	}
+    }
+    if (firstStaticPackagePtr == NULL) {
+	TclCreateLateExitHandler(FreeStaticPackages, NULL);
+    }
+    pkgPtr = (StaticPackage *)Tcl_Alloc(sizeof(StaticPackage) + packageLen
+	    + versionLen + strlen(prefix) + 1);
+    p = (char *)(pkgPtr + 1);
+    memcpy(p, package, packageLen);
+    pkgPtr->package = p;
+    p += packageLen;
+    memcpy(p, version, versionLen);
+    pkgPtr->version = p;
+    p += versionLen;
+    strcpy(p, prefix);
+    pkgPtr->prefix = p;
+    pkgPtr->nextPtr = NULL;
+    *lastPtrPtr = pkgPtr;
+    Tcl_MutexUnlock(&staticPackageMutex);
+}
+
+static void
+FreeStaticPackages(
+    TCL_UNUSED(void *))
+{
+    StaticPackage *pkgPtr;
+
+    Tcl_MutexLock(&staticPackageMutex);
+    while (firstStaticPackagePtr != NULL) {
+	pkgPtr = firstStaticPackagePtr;
+	firstStaticPackagePtr = pkgPtr->nextPtr;
+	Tcl_Free(pkgPtr);
+    }
+    Tcl_MutexUnlock(&staticPackageMutex);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclRegisterStaticPackages --
+ *
+ *	Defines [package ifneeded <package> <version> {load {} <prefix>}] in
+ *	an interpreter for each package that TclRegisterStaticPackage
+ *	recorded, also in a safe interpreter (whose [load] decides whether
+ *	the package may be used there). Called when an interpreter is created
+ *	and again after each [package unknown] run, so that a pkgIndex.tcl
+ *	that declares the same version cannot replace the entry; a higher
+ *	version still wins under Tcl's rules.
+ *
+ * Results:
+ *	None; errors are ignored.
+ *
+ * Side effects:
+ *	May define [package ifneeded] entries. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclRegisterStaticPackages(
+    Tcl_Interp *interp)
+{
+    StaticPackage *pkgPtr;
+    Tcl_Obj *cmdsObj, *cmdv[5], *loadv[3], **elemv;
+    Tcl_Size elemc, i;
+    Tcl_InterpState state;
+
+    Tcl_MutexLock(&staticPackageMutex);
+    if (firstStaticPackagePtr == NULL) {
+	Tcl_MutexUnlock(&staticPackageMutex);
+	return;
+    }
+
+    /*
+     * Build the commands under the lock, run them without it.
+     */
+
+    TclNewObj(cmdsObj);
+    Tcl_IncrRefCount(cmdsObj);
+    for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL;
+	    pkgPtr = pkgPtr->nextPtr) {
+	loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
+	TclNewObj(loadv[1]);
+	loadv[2] = Tcl_NewStringObj(pkgPtr->prefix, TCL_AUTO_LENGTH);
+	cmdv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
+	cmdv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
+	cmdv[2] = Tcl_NewStringObj(pkgPtr->package, TCL_AUTO_LENGTH);
+	cmdv[3] = Tcl_NewStringObj(pkgPtr->version, TCL_AUTO_LENGTH);
+	cmdv[4] = Tcl_NewListObj(3, loadv);
+	Tcl_ListObjAppendElement(NULL, cmdsObj, Tcl_NewListObj(5, cmdv));
+    }
+    Tcl_MutexUnlock(&staticPackageMutex);
+
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    (void) TclListObjGetElements(NULL, cmdsObj, &elemc, &elemv);
+    for (i = 0; i < elemc; i++) {
+	(void) Tcl_EvalObjEx(interp, elemv[i], TCL_EVAL_GLOBAL);
+    }
+    (void) Tcl_RestoreInterpState(interp, state);
+    Tcl_DecrRefCount(cmdsObj);
+}
+
 #ifdef TCL_HAVE_CORE_MODULES
 /*
  * The core modules of this build (tclCoreModules.h, written by modular-tcl's
@@ -2551,7 +2720,7 @@ CoreModuleDir(
  *	the core requires its modules by their exact version, so a higher
  *	version does not count. Nothing is registered if there is no such
  *	directory, and nothing in a safe interpreter. Static core modules
- *	keep their pkgIndex.tcl in the zip.
+ *	are registered by the application (TclRegisterStaticPackage).
  *
  * Results:
  *	None; errors are ignored.

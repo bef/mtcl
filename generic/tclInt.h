@@ -3927,6 +3927,19 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 #define TCL_BUILD_ID_KEY "tcl::buildid"
 #endif
 
+/*
+ * Packages linked into the application (modular-tcl's static modules):
+ * TclRegisterStaticPackage records one for the process, before or after the
+ * first interpreter exists; TclRegisterStaticPackages defines their
+ * [package ifneeded] entries in an interpreter (tclPkg.c).
+ */
+
+MODULE_SCOPE void	TclRegisterStaticPackage(const char *package,
+			    const char *version, const char *prefix,
+			    Tcl_LibraryInitProc *initProc,
+			    Tcl_LibraryInitProc *safeInitProc);
+MODULE_SCOPE void	TclRegisterStaticPackages(Tcl_Interp *interp);
+
 #ifdef TCL_HAVE_CORE_MODULES
 /*
  * The core modules of this build (modular-tcl's tools/build.sh, which

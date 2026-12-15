@@ -1340,6 +1340,13 @@ Tcl_CreateInterp(void)
 #endif
 
     TOP_CB(iPtr) = NULL;
+
+    /*
+     * The packages linked into the application (TclRegisterStaticPackage),
+     * in every interpreter, safe ones too.
+     */
+
+    TclRegisterStaticPackages(interp);
     return interp;
 }
 

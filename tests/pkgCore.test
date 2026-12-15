@@ -8,6 +8,11 @@
 # library] unless the library is in zipfs, then core-<build id> in the
 # configured install directory of the script library.
 #
+# Static modules (msgcat, clock) get their entries, [load {} <prefix>], from
+# the list that the application fills before the first interpreter exists
+# (TclRegisterStaticPackage): in every interpreter, safe ones too, when it
+# is created, and again after every [package unknown] run.
+#
 # Each test runs a script file in a new process, with TCL_CORE_MODULE_DIR
 # and TCLLIBPATH as the test process has them unless the test sets them.
 #
@@ -65,6 +70,17 @@ proc runCore {script {envChanges {}}} {
 	removeFile pkgcore-fresh.tcl
     }
 }
+
+# msgcat is a static module (tools/build.sh, msgcat:static).
+testConstraint staticMsgcat [expr {[testConstraint freshProcess] && ![catch {
+    runCore {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
+} r] && $r eq "1"}]
+
+# The Safe Base (left out of the zip of the embedded profiles).
+testConstraint safeBase [expr {
+    [llength [info commands ::safe::interpCreate]]
+    || ![catch {auto_load ::safe::interpCreate} r] && $r
+}]
 
 set shlib [info sharedlibextension]
 
@@ -127,8 +143,80 @@ test pkgcore-1.6 {no core module directory: no entry, the scan finds nothing} -c
 	TCLLIBPATH {}]
 } -match glob -result {can't find package tcl::regexp*}
 
+# Section 2: static modules.
+
+test pkgcore-2.1 {static module: entry registered at startup} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {puts [package ifneeded msgcat 1.7.2]}
+} -result {load {} Msgcat}
+
+test pkgcore-2.2 {static module: first require runs no package scripts} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	package require msgcat
+	puts [list [info procs ::tclPkgUnknown] [info commands ::msgcat::mc] \
+	    [info procs ::msgcat::mc]]
+    }
+} -result {{} ::msgcat::mc {}}
+
+test pkgcore-2.3 {static module: re-asserted after the scan} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	catch {package require nosuch}
+	puts [list [package require msgcat] [info commands ::msgcat::mc] \
+	    [info procs ::msgcat::mc]]
+    }
+} -result {1.7.2 ::msgcat::mc {}}
+
+test pkgcore-2.4 {static module in a safe interpreter of the Safe Base} -constraints {
+    staticMsgcat freshProcess safeBase
+} -body {
+    runCore {
+	::safe::interpCreate s
+	puts [s eval {package require msgcat; ::msgcat::mcset de x y}]
+	::safe::interpDelete s
+    }
+} -result y
+
+test pkgcore-2.5 {static module: back after package forget} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	package forget msgcat
+	puts [list [package require msgcat] [info commands ::msgcat::mc] \
+	    [info procs ::msgcat::mc]]
+    }
+} -result {1.7.2 ::msgcat::mc {}}
+
+test pkgcore-2.6 {static non-core module: a higher version found by the scan wins} -constraints {
+    staticMsgcat freshProcess
+} -setup {
+    set dir [makeDirectory pkgcore-higher]
+    makeFile {package ifneeded msgcat 1.8 {package provide msgcat 1.8}} \
+	pkgIndex.tcl $dir
+} -body {
+    runCore {
+	catch {package require nosuch}
+	puts [package require msgcat]
+    } [list TCLLIBPATH [list $dir]]
+} -cleanup {
+    removeDirectory pkgcore-higher
+} -result 1.8
+
+test pkgcore-2.7 {static module: entry in a safe interpreter} -constraints {
+    staticMsgcat freshProcess
+} -body {
+    runCore {
+	interp create -safe s
+	puts [s eval {package ifneeded msgcat 1.7.2}]
+    }
+} -result {load {} Msgcat}
+
 # cleanup
-unset -nocomplain dir shlib freshShell
+unset -nocomplain dir shlib freshShell r
 rename runCore {}
 ::tcltest::cleanupTests
 return
