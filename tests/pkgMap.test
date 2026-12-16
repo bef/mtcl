@@ -377,6 +377,27 @@ test pkgmap-3.6 {lines naming the core's own packages skipped} -constraints {
     removeDirectory pkgmap-a
 } -result "{} {} {} 1.0\n1.3.1 ::oo::class"
 
+test pkgmap-3.7 {invalid UTF-8 skips only its line} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    writeBinary [file join $a utf8.map] [join {
+	"foo 1.0 source x.tcl"
+	"bar 1.0 source x\xFF.tcl"
+	"baz 1.0 source \xC3\xA4.tcl"
+	"qux 1.0 source \xE2\x82.tcl\r"
+	"quux 1.0 source x.tcl"
+    } \n]
+} -body {
+    mapChild [list $a] {
+	list [package versions foo] [package versions bar] \
+	    [package ifneeded baz 1.0] [package versions qux] \
+	    [package versions quux]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result [list 1.0 {} [sourceScript [file join [temporaryDirectory] pkgmap-a ä.tcl]] {} 1.0]
+
 # Section 4: the outside directory and TCL_PKGMAP_PATH.
 
 test pkgmap-4.1 {outside directory without TCL_PKGMAP_PATH: the build's} -constraints {
