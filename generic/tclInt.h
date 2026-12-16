@@ -2506,6 +2506,12 @@ enum InterpFlags {
 				 * that the script in progress has been
 				 * canceled thereby allowing the evaluation
 				 * stack for the interp to be fully unwound. */
+#ifdef TCL_MOD_COMPILE
+    INIT_RUNNING = 0x4000,	/* Tcl_Init is running for the interp: the
+				 * compile forwarders of the cold set compile
+				 * plain invocations instead of loading the
+				 * package tcl::compile. */
+#endif
     ERR_STACK_LOGGED = 0x2000	/* The errorStack already describes the
 				 * current command (an error in its execution
 				 * trace), so TclLogCommandInfo only adds to
