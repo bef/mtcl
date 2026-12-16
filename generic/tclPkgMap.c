@@ -15,7 +15,8 @@
  *	<file> is relative to the fragment's directory or absolute. Blank
  *	lines and lines whose first non-blank character is '#' are ignored; a
  *	malformed line is skipped, as is a line that names a core module of
- *	this build (those are pinned, see tclPkg.c).
+ *	this build (those are pinned, see tclPkg.c) or a static package with
+ *	its version (the copy linked into the application wins).
  *
  *	The directories, in this order: pkgmap.d in the library, when the
  *	library is in zipfs; the directories in env(TCL_PKGMAP_PATH),
@@ -289,7 +290,8 @@ ReadFragment(
  * RegisterLine --
  *
  *	Registers the [package ifneeded] entry of one line of a fragment,
- *	unless it is blank, a comment, malformed or names a core module. The
+ *	unless it is blank, a comment, malformed, names a core module or a
+ *	static package with its version. The
  *	script is built as a list, so that no character of the file name is
  *	substituted when it runs; [package ifneeded] checks the version.
  *
@@ -343,6 +345,16 @@ RegisterLine(
 	goto done;
     }
 #endif
+
+    /*
+     * A static module of the same version: the copy linked into the
+     * application wins (it is registered again after a scan). Replacing it
+     * takes a higher version.
+     */
+
+    if (TclIsStaticPackage(argv[0], argv[1])) {
+	goto done;
+    }
 
     fileObj = Tcl_NewStringObj(argv[3], TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(fileObj);

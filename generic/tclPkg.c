@@ -2608,6 +2608,50 @@ RegisterStaticPackages(
     return (int) elemc;
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclIsStaticPackage --
+ *
+ *	Tells whether a package of this name and version is linked into the
+ *	application (TclRegisterStaticPackage). Versions are compared as
+ *	[package ifneeded] does, so 1.7.2 and 1.7.2.0 are the same.
+ *
+ * Results:
+ *	1 if it is, 0 if not or if the version is not valid.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclIsStaticPackage(
+    const char *package,	/* Package name. */
+    const char *version)	/* Package version. */
+{
+    StaticPackage *pkgPtr;
+    char *vi, *si;
+    int found = 0;
+
+    if (CheckVersionAndConvert(NULL, version, &vi, NULL) != TCL_OK) {
+	return 0;
+    }
+    Tcl_MutexLock(&staticPackageMutex);
+    for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL && !found;
+	    pkgPtr = pkgPtr->nextPtr) {
+	if (strcmp(pkgPtr->package, package) == 0 && CheckVersionAndConvert(
+		NULL, pkgPtr->version, &si, NULL) == TCL_OK) {
+	    found = (CompareVersions(si, vi, NULL) == 0);
+	    Tcl_Free(si);
+	}
+    }
+    Tcl_MutexUnlock(&staticPackageMutex);
+    Tcl_Free(vi);
+    return found;
+}
+
 #ifdef TCL_HAVE_CORE_MODULES
 /*
  * The core modules of this build (tclCoreModules.h, written by modular-tcl's

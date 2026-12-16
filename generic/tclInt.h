@@ -3931,9 +3931,12 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
  * Packages linked into the application (modular-tcl's static modules):
  * TclRegisterStaticPackage records one for the process, before or after the
  * first interpreter exists; TclRegisterStaticPackages defines their
- * [package ifneeded] entries in an interpreter (tclPkg.c).
+ * [package ifneeded] entries in an interpreter; TclIsStaticPackage looks
+ * one up by name and version (tclPkg.c).
  */
 
+MODULE_SCOPE int	TclIsStaticPackage(const char *package,
+			    const char *version);
 MODULE_SCOPE void	TclRegisterStaticPackage(const char *package,
 			    const char *version, const char *prefix,
 			    Tcl_LibraryInitProc *initProc,

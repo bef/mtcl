@@ -335,6 +335,24 @@ test pkgmap-3.4 {file name with blanks and Tcl special characters} -constraints 
     removeDirectory pkgmap-a
 } -result {1.0 1}
 
+test pkgmap-3.5 {same version as a static module: line skipped, static wins} -constraints {
+    pkgmap staticMsgcat
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {msgcat 1.7.2 source m.tcl} 10-msgcat.map $a
+    makeFile {msgcat 1.7.2.0 source m.tcl} 20-msgcat.map $a
+    makeFile {package provide msgcat 1.7.2; set ::msgcatSourced 1} m.tcl $a
+} -body {
+    mapChild [list $a] {
+	set before [package ifneeded msgcat 1.7.2]
+	catch {package require nosuch}
+	list $before [package ifneeded msgcat 1.7.2] [package require msgcat] \
+	    [info exists ::msgcatSourced] [expr {{{} Msgcat} in [info loaded {}]}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{load {} Msgcat} {load {} Msgcat} 1.7.2 0 1}
+
 # Section 4: the outside directory and TCL_PKGMAP_PATH.
 
 test pkgmap-4.1 {outside directory without TCL_PKGMAP_PATH: the build's} -constraints {
