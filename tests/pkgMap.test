@@ -353,6 +353,28 @@ test pkgmap-3.5 {same version as a static module: line skipped, static wins} -co
     removeDirectory pkgmap-a
 } -result {{load {} Msgcat} {load {} Msgcat} 1.7.2 0 1}
 
+test pkgmap-3.6 {lines naming the core's own packages skipped} -constraints {
+    pkgmap freshProcess
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile [join {
+	{TclOO 1.3.1 source x.tcl}
+	{TclOO 9.9 source x.tcl}
+	{Tcl 10 source x.tcl}
+	{tcl 10 source x.tcl}
+	{foo 1.0 source x.tcl}
+    } \n] core.map $a
+    makeFile {error "x.tcl sourced"} x.tcl $a
+} -body {
+    runShell {
+	puts [list [package ifneeded TclOO 9.9] [package ifneeded Tcl 10] \
+	    [package ifneeded tcl 10] [package versions foo]]
+	puts [list [package require TclOO] [info commands ::oo::class]]
+    } [list TCL_PKGMAP_PATH $a]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result "{} {} {} 1.0\n1.3.1 ::oo::class"
+
 # Section 4: the outside directory and TCL_PKGMAP_PATH.
 
 test pkgmap-4.1 {outside directory without TCL_PKGMAP_PATH: the build's} -constraints {

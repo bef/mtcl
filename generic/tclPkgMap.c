@@ -15,8 +15,9 @@
  *	<file> is relative to the fragment's directory or absolute. Blank
  *	lines and lines whose first non-blank character is '#' are ignored; a
  *	malformed line is skipped, as is a line that names a core module of
- *	this build (those are pinned, see tclPkg.c) or a static package with
- *	its version (the copy linked into the application wins).
+ *	this build (those are pinned, see tclPkg.c), a package of the core
+ *	itself (Tcl, tcl, TclOO) or a static package with its version (the
+ *	copy linked into the application wins).
  *
  *	The directories, in this order: pkgmap.d in the library, when the
  *	library is in zipfs; the directories in env(TCL_PKGMAP_PATH),
@@ -48,6 +49,14 @@ typedef struct {
     Tcl_Interp *interp;
     Tcl_Obj *words[W_COUNT];
 } MapReader;
+
+/*
+ * Packages that the core provides or registers itself, whatever modules the
+ * build has: never taken from a map. TclOO is the alias that the core
+ * registers for tcl::oo (::tcl::OoLoad, tclOOCore.c).
+ */
+
+static const char *const corePackages[] = {"Tcl", "tcl", "TclOO", NULL};
 
 static int		CompareTails(const void *aPtr, const void *bPtr);
 static void		ReadDirectory(MapReader *readerPtr, Tcl_Obj *dirObj);
@@ -291,9 +300,10 @@ ReadFragment(
  *
  *	Registers the [package ifneeded] entry of one line of a fragment,
  *	unless it is blank, a comment, malformed, names a core module or a
- *	static package with its version. The
- *	script is built as a list, so that no character of the file name is
- *	substituted when it runs; [package ifneeded] checks the version.
+ *	package of the core itself, or names a static package with its
+ *	version. The script is built as a list, so that no character of the
+ *	file name is substituted when it runs; [package ifneeded] checks the
+ *	version.
  *
  * Results:
  *	None; an invalid line is skipped.
@@ -339,6 +349,11 @@ RegisterLine(
 	scriptc = 4;			/* source -encoding utf-8 <file> */
     } else {
 	goto done;
+    }
+    for (i = 0; corePackages[i] != NULL; i++) {
+	if (strcmp(argv[0], corePackages[i]) == 0) {
+	    goto done;
+	}
     }
 #ifdef TCL_HAVE_CORE_MODULES
     if (TclFindCoreModule(argv[0]) != NULL) {
