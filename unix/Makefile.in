@@ -321,7 +321,7 @@ GENERIC_OBJS = ${REGEXP_OBJS} tclAlloc.o \
 	tclLink.o tclListObj.o tclListTypes.o \
 	tclLiteral.o tclLoad.o tclMain.o tclNamesp.o tclNotify.o \
 	tclObj.o tclOOCore.o tclOptimize.o tclPanic.o tclParse.o tclPathObj.o \
-	tclPipe.o tclPkg.o tclPkgConfig.o tclPosixStr.o \
+	tclPipe.o tclPkg.o tclPkgConfig.o tclPkgMap.o tclPosixStr.o \
 	tclPreserve.o tclProc.o tclProcess.o tclRegexp.o \
 	tclResolve.o tclResult.o tclScan.o tclStringObj.o tclStrIdxTree.o \
 	tclStrToD.o tclThread.o \
@@ -475,6 +475,7 @@ GENERIC_SRCS = \
 	$(GENERIC_DIR)/tclPipe.c \
 	$(GENERIC_DIR)/tclPkg.c \
 	$(GENERIC_DIR)/tclPkgConfig.c \
+	$(GENERIC_DIR)/tclPkgMap.c \
 	$(GENERIC_DIR)/tclPosixStr.c \
 	$(GENERIC_DIR)/tclPreserve.c \
 	$(GENERIC_DIR)/tclProc.c \
@@ -1610,6 +1611,14 @@ tclPkgConfig.o: $(GENERIC_DIR)/tclPkgConfig.c
 		-DCFG_RUNTIME_DOCDIR="\"$(mandir)\"" \
 		-DCFG_RUNTIME_DLLFILE="\"$(TCL_LIB_FILE)\"" \
 		$(GENERIC_DIR)/tclPkgConfig.c
+
+# The package map (tclPkgMap.c, TCL_PKGMAP): its default outside directory
+# is in the install directory of the script library.
+
+tclPkgMap.o: $(GENERIC_DIR)/tclPkgMap.c
+	$(CC) -c $(CC_SWITCHES) \
+		-DCFG_INSTALL_SCRDIR="\"$(SCRIPT_INSTALL_DIR)\"" \
+		$(GENERIC_DIR)/tclPkgMap.c
 
 tclPosixStr.o: $(GENERIC_DIR)/tclPosixStr.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclPosixStr.c

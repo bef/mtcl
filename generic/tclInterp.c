@@ -625,6 +625,14 @@ RunPreInitScript(
     if (initScriptPathPtr == NULL) {
 	return TCL_ERROR;
     }
+#ifdef TCL_PKGMAP
+    /*
+     * The package map, now that tcl_library is known: init.tcl and what
+     * runs after it find the mapped packages (tclPkgMap.c).
+     */
+
+    TclPkgMapLoad(interp);
+#endif
     int result = Tcl_FSEvalFile(interp, initScriptPathPtr);
     if (result != TCL_OK) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
@@ -839,6 +847,16 @@ Tcl_Init(
     }
 
     result = RunPreInitScript(interp);
+#ifdef TCL_HAVE_CORE_MODULES
+    /*
+     * The entries of the core modules come first: loading the system
+     * encoding below may need one.
+     */
+
+    if (result == TCL_OK) {
+	TclRegisterCoreModules(interp);
+    }
+#endif
 #ifdef TCL_MOD_ENCODING
     /*
      * The system encoding may be a file that only the package
@@ -849,11 +867,6 @@ Tcl_Init(
 #endif
     TclpSetInitialEncodings(); /* Even if above failed */
 
-#ifdef TCL_REGISTER_CORE_MODULES
-    if (result == TCL_OK) {
-	TclRegisterCoreModules(interp);
-    }
-#endif
     if (result == TCL_OK) {
 	/* Callbacks registered via Tcl_RegisterPostInitProc */
 	result = TclCallPostInitProcs(interp);

@@ -6760,6 +6760,9 @@ test oo-55.1 {clearing the superclasses of oo::class} -setup {
 } -result {::oo::object ::oo::class}
 test oo-55.2 {oo::configurable: support class replaced by a configurable} -setup {
     set i [interp create]
+    # TclOO may be set up on first use (TclOO as a module): make sure
+    # ::oo::configuresupport exists in the fresh child.
+    interp eval $i {package require TclOO}
 } -body {
     interp eval $i {
 	::oo::configuresupport::configurable destroy

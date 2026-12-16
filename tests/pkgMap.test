@@ -1,0 +1,473 @@
+# Tests for the package map of a modular-tcl build (TCL_PKGMAP,
+# tclPkgMap.c): Tcl_Init reads map fragments before init.tcl runs and
+# registers a [package ifneeded] entry for each valid line. A fragment is a
+# file whose name ends in ".map"; each line is a Tcl list
+#
+#	<package> <version> load <file> ?<prefix>?
+#	<package> <version> source <file>
+#
+# with <file> relative to the fragment's directory or absolute. The
+# directories: pkgmap.d in [info library] when the library is in zipfs,
+# then those in env(TCL_PKGMAP_PATH) (separated by ':') or, when it is not
+# set, the build's directory ([::tcl::pkgconfig get pkgmapdir,install]).
+# Safe interpreters get no entries from the map.
+#
+# Most tests set env(TCL_PKGMAP_PATH) and create a child interpreter, which
+# runs Tcl_Init; a few run a script file in a new process.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# A build with the package map (tools/build.sh, pkgmap = yes).
+testConstraint pkgmap [expr {![catch {::tcl::pkgconfig get pkgmapdir,install}]}]
+# A build with core modules that has tcl::regexp as one.
+testConstraint coreModules [expr {
+    ![catch {::tcl::pkgconfig get coremodules} m] && "tcl::regexp" in $m
+}]
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+# The Safe Base (left out of the zip of the embedded profiles).
+testConstraint safeBase [expr {
+    [llength [info commands ::safe::interpCreate]]
+    || ![catch {auto_load ::safe::interpCreate} r] && $r
+}]
+# The library pkga of the dltest directory (as in load.test).
+set pkgaLib [file join [file dirname [info nameofexecutable]] dltest \
+	tcl9pkga[info sharedlibextension]]
+testConstraint pkgaLib [file readable $pkgaLib]
+
+# The plain tclsh next to the test shell where there is one.
+set freshShell [file join [file dirname [interpreter]] tclsh]
+if {![file executable $freshShell]} {
+    set freshShell [interpreter]
+}
+
+# runShell <script> ?<env>?: runs a script file in a new process and
+# returns its output (stdout and stderr). <env> is a dictionary of
+# environment variables to set for it; an empty value unsets the variable.
+proc runShell {script {envChanges {}}} {
+    set saved [array get ::env]
+    set f [makeFile $script pkgmap-fresh.tcl]
+    try {
+	dict for {name value} $envChanges {
+	    if {$value eq ""} {
+		unset -nocomplain ::env($name)
+	    } else {
+		set ::env($name) $value
+	    }
+	}
+	return [exec $::freshShell $f 2>@1]
+    } finally {
+	dict for {name value} $envChanges {
+	    unset -nocomplain ::env($name)
+	}
+	array set ::env $saved
+	removeFile pkgmap-fresh.tcl
+    }
+}
+
+# msgcat is a static module (tools/build.sh, msgcat:static), and the core
+# has the code for static packages (TCL_HAVE_STATIC_PACKAGES).
+testConstraint staticMsgcat [expr {[testConstraint freshProcess]
+    && ![catch {::tcl::pkgconfig get staticpackages} r] && $r && ![catch {
+    runShell {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
+} r] && $r eq "1"}]
+
+# The library of a fresh shell (TCL_LIBRARY unset, so its attached zip)
+# has the test fragment that the profile pkgmap-test packs into the zip's
+# pkgmap.d (tools/tests/pkgmap/00-test.map). Checked by the file, not by
+# the entry it yields, so that pkgmap-6.1 fails when the reader does not
+# read it.
+testConstraint pkgmapTestZip [expr {[testConstraint freshProcess] && ![catch {
+    runShell {puts [file exists [file join [info library] pkgmap.d 00-test.map]]} \
+	{TCL_LIBRARY {}}
+} r] && [lindex [split [string trim $r] \n] end] eq "1"}]
+
+# mapChild <dirs> <script>: creates a child interpreter with
+# env(TCL_PKGMAP_PATH) set to the directories (a list) joined by ':',
+# evaluates the script in it and returns the result.
+proc mapChild {dirs script} {
+    set saved [array get ::env TCL_PKGMAP_PATH]
+    set ::env(TCL_PKGMAP_PATH) [join $dirs :]
+    try {
+	interp create pkgmapChild
+	return [pkgmapChild eval $script]
+    } finally {
+	catch {interp delete pkgmapChild}
+	unset -nocomplain ::env(TCL_PKGMAP_PATH)
+	array set ::env $saved
+    }
+}
+
+# writeBinary <file> <data>: writes the bytes of <data> (characters
+# U+0000 to U+00FF) to <file> as they are.
+proc writeBinary {file data} {
+    set f [open $file wb]
+    puts -nonewline $f $data
+    close $f
+}
+
+# The [package ifneeded] script that a source line yields for a file.
+proc sourceScript {file} {
+    list source -encoding utf-8 [file normalize $file]
+}
+
+# Section 1: entries.
+
+test pkgmap-1.1 {source entry, file relative to the fragment} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.2 source foo.tcl} 10-foo.map $a
+    makeFile {package provide foo 1.2; set ::fooSourced 1} foo.tcl $a
+} -body {
+    set r [mapChild [list $a] {
+	list [package ifneeded foo 1.2] [package require foo] $::fooSourced
+    }]
+    list [expr {[lindex $r 0] eq [sourceScript $a/foo.tcl]}] {*}[lrange $r 1 end]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1 1.2 1}
+
+test pkgmap-1.2 {load entry with a prefix} -constraints {
+    pkgmap pkgaLib
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile [list pkga 1.0 load $pkgaLib Pkga] pkga.map $a
+} -body {
+    mapChild [list $a] {
+	list [package ifneeded pkga 1.0] [package require pkga]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result [list [list load $pkgaLib Pkga] 1.0]
+
+test pkgmap-1.3 {absolute file kept as is} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {package provide bar 2.0} bar.tcl $b
+    makeFile [list bar 2.0 source $b/bar.tcl] bar.map $a
+} -body {
+    set r [mapChild [list $a] {
+	list [package ifneeded bar 2.0] [package require bar]
+    }]
+    list [expr {[lindex $r 0] eq [list source -encoding utf-8 $b/bar.tcl]}] \
+	[lindex $r 1]
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {1 2.0}
+
+# Section 2: fragments, lines and directories.
+
+test pkgmap-2.1 {fragments of a directory in byte order of the name} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source y.tcl} 20.map $a
+    makeFile {foo 1.0 source x.tcl} 10.map $a
+} -body {
+    file tail [lindex [mapChild [list $a] {package ifneeded foo 1.0}] end]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result y.tcl
+
+test pkgmap-2.2 {directories in the order of TCL_PKGMAP_PATH} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+    makeFile {foo 1.0 source y.tcl} foo.map $b
+} -body {
+    list [file tail [lindex [mapChild [list $a $b] {package ifneeded foo 1.0}] end]] \
+	[file tail [lindex [mapChild [list $b $a] {package ifneeded foo 1.0}] end]]
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {y.tcl x.tcl}
+
+test pkgmap-2.3 {malformed lines skipped, valid ones kept} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile [join {
+	{ok1 1.0 source ok1.tcl}
+	"\{foo"
+	foo
+	{foo 1.0}
+	{foo 1.0 run x}
+	{foo notaversion source x}
+	{foo 1.0 source}
+	{foo 1.0 source x y}
+	{foo 1.0 load a b c}
+	{ok2 2.0 load ok2.so Ok2}
+	{ok3 3.0 load ok3.so}
+    } \n] bad.map $a
+} -body {
+    mapChild [list $a] {
+	list [package versions foo] [package versions ok1] \
+	    [lrange [package ifneeded ok2 2.0] 2 end] \
+	    [llength [package ifneeded ok3 3.0]]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} 1.0 Ok2 2}
+
+test pkgmap-2.4 {comments, blank lines and other file names ignored} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile [join {
+	{# foo 1.0 source c.tcl}
+	{#foo 1.0 source c.tcl}
+	"   \t#foo 1.0 source c.tcl"
+	{}
+	"  \t"
+	{bar 1.0 source b.tcl}
+    } \n] a.map $a
+    makeFile {foo 2.0 source x.tcl} foo.map~ $a
+    makeFile {foo 3.0 source x.tcl} foo.txt $a
+} -body {
+    mapChild [list $a] {
+	list [package versions foo] [package versions #foo] [package versions bar]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} {} 1.0}
+
+test pkgmap-2.5 {missing directories skipped} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+} -body {
+    mapChild [list [file join [temporaryDirectory] pkgmap-nosuch] {} $a] {
+	package versions foo
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result 1.0
+
+test pkgmap-2.6 {CRLF, BOM, trailing blanks, no final newline} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    writeBinary [file join $a crlf.map] [join {
+	"\xEF\xBB\xBFfoo 1.0 source x.tcl  "
+	"bar 1.0 source y.tcl \t"
+	""
+	"baz 1.0 source z.tcl"
+    } \r\n]
+} -body {
+    set r [mapChild [list $a] {
+	list [package ifneeded foo 1.0] [package ifneeded bar 1.0] \
+	    [package ifneeded baz 1.0]
+    }]
+    expr {$r eq [list [sourceScript $a/x.tcl] [sourceScript $a/y.tcl] \
+	[sourceScript $a/z.tcl]] ? "ok" : $r}
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result ok
+
+# Section 3: precedence, startup and file names.
+
+test pkgmap-3.1 {line naming a core module skipped} -constraints {
+    pkgmap coreModules
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "tcl::regexp 9.9 source x.tcl\nfoo 1.0 source x.tcl" core.map $a
+} -body {
+    mapChild [list $a] {
+	list [package ifneeded tcl::regexp 9.9] [package versions foo]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} 1.0}
+
+test pkgmap-3.2 {higher version of a static module wins} -constraints {
+    pkgmap staticMsgcat
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {msgcat 1.8 source m.tcl} msgcat.map $a
+    makeFile {package provide msgcat 1.8} m.tcl $a
+} -body {
+    mapChild [list $a] {package require msgcat}
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result 1.8
+
+test pkgmap-3.3 {fragments read before init.tcl} -constraints {
+    pkgmap freshProcess
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set lib [makeDirectory pkgmap-lib]
+    makeFile {foo 1.2 source foo.tcl} foo.map $a
+    makeFile {puts [package ifneeded foo 1.2]; exit} init.tcl $lib
+} -body {
+    set r [runShell {puts "init.tcl not used"} \
+	[list TCL_LIBRARY $lib TCL_PKGMAP_PATH $a]]
+    expr {$r eq [sourceScript $a/foo.tcl] ? "ok" : $r}
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-lib
+} -result ok
+
+test pkgmap-3.4 {file name with blanks and Tcl special characters} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set sub [makeDirectory {sub dir} $a]
+    set name "a \[b\] \$c \{d;e.tcl"
+    makeFile {package provide special 1.0; set ::specialFile [info script]} \
+	$name $sub
+    makeFile [list special 1.0 source [file join {sub dir} $name]] special.map $a
+} -body {
+    set r [mapChild [list $a] {
+	list [package require special] $::specialFile
+    }]
+    list [lindex $r 0] [expr {[lindex $r 1] eq [file normalize [file join $sub $name]]}]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 1}
+
+test pkgmap-3.5 {same version as a static module: line skipped, static wins} -constraints {
+    pkgmap staticMsgcat
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {msgcat 1.7.2 source m.tcl} 10-msgcat.map $a
+    makeFile {msgcat 1.7.2.0 source m.tcl} 20-msgcat.map $a
+    makeFile {package provide msgcat 1.7.2; set ::msgcatSourced 1} m.tcl $a
+} -body {
+    mapChild [list $a] {
+	set before [package ifneeded msgcat 1.7.2]
+	catch {package require nosuch}
+	list $before [package ifneeded msgcat 1.7.2] [package require msgcat] \
+	    [info exists ::msgcatSourced] [expr {{{} Msgcat} in [info loaded {}]}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{load {} Msgcat} {load {} Msgcat} 1.7.2 0 1}
+
+test pkgmap-3.6 {lines naming the core's own packages skipped} -constraints {
+    pkgmap freshProcess
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile [join {
+	{TclOO 1.3.1 source x.tcl}
+	{TclOO 9.9 source x.tcl}
+	{Tcl 10 source x.tcl}
+	{tcl 10 source x.tcl}
+	{foo 1.0 source x.tcl}
+    } \n] core.map $a
+    makeFile {error "x.tcl sourced"} x.tcl $a
+} -body {
+    runShell {
+	puts [list [package ifneeded TclOO 9.9] [package ifneeded Tcl 10] \
+	    [package ifneeded tcl 10] [package versions foo]]
+	puts [list [package require TclOO] [info commands ::oo::class]]
+    } [list TCL_PKGMAP_PATH $a]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result "{} {} {} 1.0\n1.3.1 ::oo::class"
+
+# Section 4: the outside directory and TCL_PKGMAP_PATH.
+
+test pkgmap-4.1 {outside directory without TCL_PKGMAP_PATH: the build's} -constraints {
+    pkgmap
+} -body {
+    file pathtype [::tcl::pkgconfig get pkgmapdir,install]
+} -result absolute
+
+test pkgmap-4.2 {TCL_PKGMAP_PATH read when an interpreter is created} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+    makeFile {foo 2.0 source y.tcl} foo.map $b
+    set saved [array get ::env TCL_PKGMAP_PATH]
+} -body {
+    set ::env(TCL_PKGMAP_PATH) $a
+    interp create pkgmapBefore
+    set ::env(TCL_PKGMAP_PATH) $b
+    interp create pkgmapAfter
+    list [pkgmapBefore eval {package versions foo}] \
+	[pkgmapAfter eval {package versions foo}]
+} -cleanup {
+    interp delete pkgmapBefore
+    interp delete pkgmapAfter
+    unset -nocomplain ::env(TCL_PKGMAP_PATH)
+    array set ::env $saved
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {1.0 2.0}
+
+# Section 5: safe interpreters.
+
+test pkgmap-5.1 {safe interpreter of the Safe Base: no map entries} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	::safe::interpCreate pkgmapSafe
+	set code [catch {pkgmapSafe eval {package require foo}} msg]
+	::safe::interpDelete pkgmapSafe
+	list [package versions foo] $code $msg
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 1 {can't find package foo}}
+
+test pkgmap-5.2 {safe interpreter (interp create -safe): no map entries} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	interp create -safe pkgmapSafe
+	set code [catch {pkgmapSafe eval {package require foo}} msg]
+	interp delete pkgmapSafe
+	list [package versions foo] $code $msg
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 1 {can't find package foo}}
+
+# Section 6: fragments in the zip.
+
+test pkgmap-6.1 {fragment in the zip: source entry for a file in the zip} -constraints {
+    pkgmap pkgmapTestZip
+} -body {
+    set r [runShell {
+	puts [list [package ifneeded pkgmaptest 1.0] \
+	    [package require pkgmaptest] $::pkgmaptestScript]
+    } {TCL_LIBRARY {}}]
+    lindex [split [string trim $r] \n] end
+} -result [list \
+    {source -encoding utf-8 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl} \
+    1.0 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl]
+
+# cleanup
+unset -nocomplain a b r lib sub name saved pkgaLib freshShell m
+rename runShell {}
+rename mapChild {}
+rename writeBinary {}
+rename sourceScript {}
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# End:
