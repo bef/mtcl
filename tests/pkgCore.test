@@ -11,7 +11,10 @@
 # Static modules (msgcat, clock) get their entries, [load {} <prefix>], from
 # the list that the application fills before the first interpreter exists
 # (TclRegisterStaticPackage): in every interpreter, safe ones too, when it
-# is created, and again after every [package unknown] run.
+# is created. After a [package unknown] run the entries of the static
+# packages the interpreter still knows are registered again; one removed
+# with [package forget] comes back when it is itself required, before
+# [package unknown] is called.
 #
 # Each test runs a script file in a new process, with TCL_CORE_MODULE_DIR
 # and TCLLIBPATH as the test process has them unless the test sets them.
@@ -84,6 +87,12 @@ testConstraint staticMsgcat [expr {
     [testConstraint staticMsgcatLoaded] && [testConstraint staticPackages]
 }]
 
+# tcl::regexp is a shared core module whose entry a fresh shell has.
+testConstraint sharedCoreEntry [expr {[testConstraint coreModules]
+    && [testConstraint freshProcess] && ![catch {
+    runCore {puts [package ifneeded tcl::regexp [package versions tcl::regexp]]}
+} r] && [llength $r] == 3 && [lindex $r 0] eq "load" && [lindex $r 1] ne ""}]
+
 # The Safe Base (left out of the zip of the embedded profiles).
 testConstraint safeBase [expr {
     [llength [info commands ::safe::interpCreate]]
@@ -150,6 +159,20 @@ test pkgcore-1.6 {no core module directory: no entry, the scan finds nothing} -c
     } [list TCL_CORE_MODULE_DIR [file join [temporaryDirectory] pkgcore-nosuch] \
 	TCLLIBPATH {}]
 } -match glob -result {can't find package tcl::regexp*}
+
+test pkgcore-1.7 {safe interpreter: no entries of shared core modules} -constraints {
+    coreModules freshProcess sharedCoreEntry
+} -body {
+    runCore {
+	set v [package versions tcl::regexp]
+	interp create -safe s
+	set atCreate [s eval [list package ifneeded tcl::regexp $v]]
+	# After a [package unknown] run in the safe interpreter, which
+	# re-asserts the core's entries in other interpreters.
+	s eval {proc u args {}; package unknown u; catch {package require nosuch}}
+	puts [list $atCreate [s eval [list package ifneeded tcl::regexp $v]]]
+    }
+} -result {{} {}}
 
 # Section 2: static modules.
 
