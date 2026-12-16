@@ -361,6 +361,7 @@ RegisterLine(
     }
 #endif
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
     /*
      * A static module of the same version: the copy linked into the
      * application wins (it is registered again after a scan). Replacing it
@@ -370,6 +371,7 @@ RegisterLine(
     if (TclIsStaticPackage(argv[0], argv[1])) {
 	goto done;
     }
+#endif
 
     fileObj = Tcl_NewStringObj(argv[3], TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(fileObj);

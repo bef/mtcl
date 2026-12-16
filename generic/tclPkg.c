@@ -75,8 +75,10 @@ typedef struct Require {
     const char *name;
     Package *pkgPtr;
     char *versionToProvide;
+#ifdef TCL_HAVE_STATIC_PACKAGES
     int staticTried;		/* The static packages of this name have been
 				 * registered again for this request. */
+#endif
 } Require;
 
 typedef struct RequireProcArgs {
@@ -109,8 +111,10 @@ static int		PkgRequireCoreFinal(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreCleanup(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep1(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep2(void *data[], Tcl_Interp *interp, int result);
+#ifdef TCL_HAVE_STATIC_PACKAGES
 static int		RegisterStaticPackages(Tcl_Interp *interp,
 			    const char *name, int knownOnly);
+#endif
 static int		TclNRPkgRequireProc(void *clientData, Tcl_Interp *interp,
 			    Tcl_Size reqc, Tcl_Obj *const reqv[]);
 static int		SelectPackage(void *data[], Tcl_Interp *interp, int result);
@@ -483,7 +487,9 @@ PkgRequireCore(
     TclNRAddCallback(interp, PkgRequireCoreCleanup, reqPtr, NULL, NULL, NULL);
     reqPtr->clientDataPtr = data[3];
     reqPtr->name = name;
+#ifdef TCL_HAVE_STATIC_PACKAGES
     reqPtr->staticTried = 0;
+#endif
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
 	TclNRAddCallback(interp, SelectPackage,
@@ -519,6 +525,7 @@ PkgRequireCoreStep1(
 	return TCL_OK;
     }
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
     /*
      * No registered version satisfies the request. If the package is linked
      * into the application, its entry may have gone ([package forget]) or
@@ -536,6 +543,7 @@ PkgRequireCoreStep1(
 	    return TCL_OK;
 	}
     }
+#endif
 
     /*
      * The package is not in the database. If there is a "package unknown"
@@ -587,7 +595,9 @@ PkgRequireCoreStep2(
      * it is required (PkgRequireCoreStep1).
      */
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
     (void) RegisterStaticPackages(interp, NULL, 1);
+#endif
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp);
 #endif
@@ -2391,6 +2401,7 @@ Tcl_PkgInitStubsCheck(
     return actualVersion;
 }
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
 /*
  * Packages linked into the application, in the order of their registration
  * (TclRegisterStaticPackage). Each entry is one block with its strings.
@@ -2651,6 +2662,7 @@ TclIsStaticPackage(
     Tcl_Free(vi);
     return found;
 }
+#endif /* TCL_HAVE_STATIC_PACKAGES */
 
 #ifdef TCL_HAVE_CORE_MODULES
 /*

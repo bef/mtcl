@@ -70,8 +70,10 @@ proc runShell {script {envChanges {}}} {
     }
 }
 
-# msgcat is a static module (tools/build.sh, msgcat:static).
-testConstraint staticMsgcat [expr {[testConstraint freshProcess] && ![catch {
+# msgcat is a static module (tools/build.sh, msgcat:static), and the core
+# has the code for static packages (TCL_HAVE_STATIC_PACKAGES).
+testConstraint staticMsgcat [expr {[testConstraint freshProcess]
+    && ![catch {::tcl::pkgconfig get staticpackages} r] && $r && ![catch {
     runShell {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
 } r] && $r eq "1"}]
 

@@ -71,10 +71,18 @@ proc runCore {script {envChanges {}}} {
     }
 }
 
-# msgcat is a static module (tools/build.sh, msgcat:static).
-testConstraint staticMsgcat [expr {[testConstraint freshProcess] && ![catch {
+# msgcat is a static module (tools/build.sh, msgcat:static), and the core
+# has the code for static packages (TCL_HAVE_STATIC_PACKAGES, which
+# tools/build.sh sets for a profile with a static module).
+testConstraint staticMsgcatLoaded [expr {[testConstraint freshProcess] && ![catch {
     runCore {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
 } r] && $r eq "1"}]
+testConstraint staticPackages [expr {
+    ![catch {::tcl::pkgconfig get staticpackages} r] && $r
+}]
+testConstraint staticMsgcat [expr {
+    [testConstraint staticMsgcatLoaded] && [testConstraint staticPackages]
+}]
 
 # The Safe Base (left out of the zip of the embedded profiles).
 testConstraint safeBase [expr {
@@ -245,6 +253,12 @@ test pkgcore-2.10 {static module: a forgotten entry stays forgotten after anothe
 	puts [list [expr {"msgcat" in [package names]}] [package require msgcat]]
     }
 } -result {0 1.7.2}
+
+test pkgcore-2.11 {static module: the core has the code for static packages} -constraints {
+    staticMsgcatLoaded
+} -body {
+    ::tcl::pkgconfig get staticpackages
+} -result 1
 
 # cleanup
 unset -nocomplain dir shlib freshShell r

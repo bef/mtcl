@@ -1341,12 +1341,14 @@ Tcl_CreateInterp(void)
 
     TOP_CB(iPtr) = NULL;
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
     /*
      * The packages linked into the application (TclRegisterStaticPackage),
      * in every interpreter, safe ones too.
      */
 
     TclRegisterStaticPackages(interp);
+#endif
     return interp;
 }
 
