@@ -307,6 +307,9 @@ static Tcl_ObjCmdProc2	Testset2Cmd;
 static Tcl_ObjCmdProc2	TestseterrorcodeCmd;
 static Tcl_ObjCmdProc2	TestsetobjerrorcodeCmd;
 static Tcl_ObjCmdProc2	TestsetplatformCmd;
+#ifdef TCL_HAVE_STATIC_PACKAGES
+static Tcl_ObjCmdProc2	TeststaticpackageCmd;
+#endif
 static Tcl_ObjCmdProc2	TestSizeCmd;
 static Tcl_ObjCmdProc2	TeststaticlibraryCmd;
 static Tcl_ObjCmdProc2	TesttranslatefilenameCmd;
@@ -745,6 +748,10 @@ Tcltest_Init(
 	    TestGetIntForIndexCmd, NULL, NULL);
     Tcl_CreateObjCommand2(interp, "testsetplatform", TestsetplatformCmd,
 	    NULL, NULL);
+#ifdef TCL_HAVE_STATIC_PACKAGES
+    Tcl_CreateObjCommand2(interp, "teststaticpackage", TeststaticpackageCmd,
+	    NULL, NULL);
+#endif
     Tcl_CreateObjCommand2(interp, "testsize", TestSizeCmd, NULL, NULL);
     Tcl_CreateObjCommand2(interp, "testsocket", TestSocketCmd,
 	    NULL, NULL);
@@ -5395,6 +5402,48 @@ TestsetassocdataCmd(
     return TCL_OK;
 }
 
+#ifdef TCL_HAVE_STATIC_PACKAGES
+/*
+ *----------------------------------------------------------------------
+ *
+ * TeststaticpackageCmd --
+ *
+ *	Implements "teststaticpackage package version": records the package
+ *	with TclRegisterStaticPackage as linked into the application, with
+ *	the prefix Teststatic, whose init function does nothing.
+ *
+ * Results:
+ *	A standard Tcl result.
+ *
+ * Side effects:
+ *	Every interpreter created afterwards gets the package's entry.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+TeststaticInit(
+    TCL_UNUSED(Tcl_Interp *))
+{
+    return TCL_OK;
+}
+
+static int
+TeststaticpackageCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const objv[])
+{
+    if (objc != 3) {
+	Tcl_WrongNumArgs(interp, 1, objv, "package version");
+	return TCL_ERROR;
+    }
+    return TclRegisterStaticPackage(interp, TclGetString(objv[1]),
+	    TclGetString(objv[2]), "Teststatic", TeststaticInit, NULL);
+}
+#endif
+
 /*
  *----------------------------------------------------------------------
  *

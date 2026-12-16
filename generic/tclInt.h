@@ -3945,7 +3945,8 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 
 MODULE_SCOPE int	TclIsStaticPackage(const char *package,
 			    const char *version);
-MODULE_SCOPE void	TclRegisterStaticPackage(const char *package,
+MODULE_SCOPE int	TclRegisterStaticPackage(Tcl_Interp *interp,
+			    const char *package,
 			    const char *version, const char *prefix,
 			    Tcl_LibraryInitProc *initProc,
 			    Tcl_LibraryInitProc *safeInitProc);
@@ -3972,6 +3973,7 @@ typedef struct {
 } TclCoreModuleInfo;
 MODULE_SCOPE const TclCoreModuleInfo *TclFindCoreModule(const char *package);
 MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
+MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 #endif
 
 #ifdef TCL_PKGMAP

@@ -2433,7 +2433,9 @@ static void		FreeStaticPackages(void *clientData);
  *	main hook.
  *
  * Results:
- *	None.
+ *	TCL_OK, or TCL_ERROR if the version is not a valid package version
+ *	(with a message in interp, if it is not NULL); then nothing is
+ *	recorded.
  *
  * Side effects:
  *	Adds the package to a process-wide list, unless it is there already;
@@ -2442,8 +2444,9 @@ static void		FreeStaticPackages(void *clientData);
  *----------------------------------------------------------------------
  */
 
-void
+int
 TclRegisterStaticPackage(
+    Tcl_Interp *interp,		/* For the error message; may be NULL. */
     const char *package,	/* Package name. */
     const char *version,	/* Package version. */
     const char *prefix,		/* Prefix of the init functions. */
@@ -2457,6 +2460,14 @@ TclRegisterStaticPackage(
     size_t packageLen = strlen(package) + 1, versionLen = strlen(version) + 1;
     char *p;
 
+    /*
+     * With a valid version, the [package ifneeded] entries that
+     * RegisterStaticPackages makes from the list can't fail.
+     */
+
+    if (CheckVersionAndConvert(interp, version, NULL, NULL) != TCL_OK) {
+	return TCL_ERROR;
+    }
     Tcl_StaticLibrary(NULL, prefix, initProc, safeInitProc);
     Tcl_MutexLock(&staticPackageMutex);
     for (lastPtrPtr = &firstStaticPackagePtr; *lastPtrPtr != NULL;
@@ -2466,7 +2477,7 @@ TclRegisterStaticPackage(
 		&& strcmp(pkgPtr->version, version) == 0
 		&& strcmp(pkgPtr->prefix, prefix) == 0) {
 	    Tcl_MutexUnlock(&staticPackageMutex);
-	    return;
+	    return TCL_OK;
 	}
     }
     if (firstStaticPackagePtr == NULL) {
@@ -2486,6 +2497,7 @@ TclRegisterStaticPackage(
     pkgPtr->nextPtr = NULL;
     *lastPtrPtr = pkgPtr;
     Tcl_MutexUnlock(&staticPackageMutex);
+    return TCL_OK;
 }
 
 static void
@@ -2764,7 +2776,7 @@ ExistingDir(
  *	none.
  *
  * Side effects:
- *	May change the interpreter's result.
+ *	None.
  *
  *----------------------------------------------------------------------
  */
@@ -2778,8 +2790,7 @@ CoreModuleDir(
     Tcl_Obj *pathObj, *normObj, *dirObj = NULL;
 #ifdef TCL_HAVE_BUILD_ID
     const char *id;
-    Tcl_Obj *subObj, *objv[3];
-    int i, code;
+    Tcl_Obj *subObj;
 #endif
 
     value = TclGetEnv("TCL_CORE_MODULE_DIR", &ds);
@@ -2815,18 +2826,8 @@ CoreModuleDir(
 	dirObj = ExistingDir(pathObj, subObj);
     }
     if (dirObj == NULL) {
-	objv[0] = Tcl_NewStringObj("::tcl::pkgconfig", TCL_AUTO_LENGTH);
-	objv[1] = Tcl_NewStringObj("get", TCL_AUTO_LENGTH);
-	objv[2] = Tcl_NewStringObj("scriptdir,install", TCL_AUTO_LENGTH);
-	for (i = 0; i < 3; i++) {
-	    Tcl_IncrRefCount(objv[i]);
-	}
-	code = Tcl_EvalObjv(interp, 3, objv, TCL_EVAL_GLOBAL);
-	for (i = 0; i < 3; i++) {
-	    Tcl_DecrRefCount(objv[i]);
-	}
-	if (code == TCL_OK) {
-	    pathObj = Tcl_GetObjResult(interp);
+	pathObj = TclGetInstallScriptDir();
+	if (pathObj != NULL) {
 	    Tcl_IncrRefCount(pathObj);
 	    dirObj = ExistingDir(pathObj, subObj);
 	    Tcl_DecrRefCount(pathObj);
@@ -2873,6 +2874,19 @@ TclRegisterCoreModules(
     int i;
 
     if (Tcl_IsSafe(interp)) {
+	return;
+    }
+
+    /*
+     * No directory to look for when every core module is static.
+     */
+
+    for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
+	if (!infoPtr->isStatic) {
+	    break;
+	}
+    }
+    if (infoPtr->package == NULL) {
 	return;
     }
     state = Tcl_SaveInterpState(interp, TCL_OK);
