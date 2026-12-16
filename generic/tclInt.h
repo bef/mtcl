@@ -2506,6 +2506,12 @@ enum InterpFlags {
 				 * that the script in progress has been
 				 * canceled thereby allowing the evaluation
 				 * stack for the interp to be fully unwound. */
+#ifdef TCL_MOD_COMPILE
+    INIT_RUNNING = 0x4000,	/* Tcl_Init is running for the interp: the
+				 * compile forwarders of the cold set compile
+				 * plain invocations instead of loading the
+				 * package tcl::compile. */
+#endif
     ERR_STACK_LOGGED = 0x2000	/* The errorStack already describes the
 				 * current command (an error in its execution
 				 * trace), so TclLogCommandInfo only adds to
@@ -3939,7 +3945,8 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 
 MODULE_SCOPE int	TclIsStaticPackage(const char *package,
 			    const char *version);
-MODULE_SCOPE void	TclRegisterStaticPackage(const char *package,
+MODULE_SCOPE int	TclRegisterStaticPackage(Tcl_Interp *interp,
+			    const char *package,
 			    const char *version, const char *prefix,
 			    Tcl_LibraryInitProc *initProc,
 			    Tcl_LibraryInitProc *safeInitProc);
@@ -3966,6 +3973,7 @@ typedef struct {
 } TclCoreModuleInfo;
 MODULE_SCOPE const TclCoreModuleInfo *TclFindCoreModule(const char *package);
 MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
+MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 #endif
 
 #ifdef TCL_PKGMAP

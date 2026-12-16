@@ -202,6 +202,45 @@ TclInitEmbeddedConfigurationInformation(
     Tcl_SetAssocData(interp, TCL_BUILD_ID_KEY, NULL, (void *) TCL_BUILD_ID);
 #endif
 }
+
+#ifdef TCL_HAVE_CORE_MODULES
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclGetInstallScriptDir --
+ *
+ *	The configured install directory of the script library, as
+ *	[::tcl::pkgconfig get scriptdir,install] gives it, without evaluating
+ *	a command (tclPkg.c looks for the core modules there).
+ *
+ * Results:
+ *	A new object without a reference, or NULL if the encoding of the
+ *	configuration values isn't available.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+Tcl_Obj *
+TclGetInstallScriptDir(void)
+{
+    Tcl_Encoding enc = Tcl_GetEncoding(NULL, TCL_CFGVAL_ENCODING);
+    Tcl_DString ds;
+    Tcl_Obj *dirObj;
+
+    if (enc == NULL) {
+	return NULL;
+    }
+    (void) Tcl_ExternalToUtfDString(enc, CFG_INSTALL_SCRDIR, TCL_INDEX_NONE,
+	    &ds);
+    Tcl_FreeEncoding(enc);
+    dirObj = Tcl_NewStringObj(Tcl_DStringValue(&ds), Tcl_DStringLength(&ds));
+    Tcl_DStringFree(&ds);
+    return dirObj;
+}
+#endif
 
 /*
  * Local Variables:

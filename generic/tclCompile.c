@@ -5220,7 +5220,10 @@ RecordByteCodeStats(
  *	that may load it), the forwarder returns TCL_ERROR without a trace in
  *	the interpreter, so the command is compiled as a plain invocation;
  *	the interpreter remembers that and doesn't try again (unless the
- *	package system wasn't set up yet: see CompileLoadTransient).
+ *	package system wasn't set up yet: see CompileLoadTransient). While
+ *	Tcl_Init runs for the interpreter (INIT_RUNNING), the forwarder
+ *	doesn't try to load the module at all: the init script compiles such
+ *	commands as invocations, and the module loads after startup.
  *
  *----------------------------------------------------------------------
  */
@@ -5309,6 +5312,7 @@ GetCompileHooks(
     }
     loadingPtr = (int *)Tcl_GetThreadData(&compileLoadingKey, sizeof(int));
     if (interp == NULL || *loadingPtr
+	    || (((Interp *) interp)->flags & INIT_RUNNING)
 	    || Tcl_GetAssocData(interp, COMPILE_FAILED_KEY, NULL) != NULL) {
 	return NULL;
     }

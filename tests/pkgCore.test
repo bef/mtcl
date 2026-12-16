@@ -160,6 +160,78 @@ test pkgcore-1.6 {no core module directory: no entry, the scan finds nothing} -c
 	TCLLIBPATH {}]
 } -match glob -result {can't find package tcl::regexp*}
 
+test pkgcore-1.8 {an empty TCL_CORE_MODULE_DIR counts as unset} -constraints {
+    coreModules freshProcess noCoreDir
+} -setup {
+    set saved [array get ::env]
+    set ::env(TCL_CORE_MODULE_DIR) ""
+    set ::env(TCLLIBPATH) ""
+    set f [makeFile {
+	puts [list [package versions tcl::regexp] [catch {regexp a a}]]
+    } pkgcore-empty.tcl]
+} -body {
+    exec $::freshShell $f 2>@1
+} -cleanup {
+    unset ::env(TCL_CORE_MODULE_DIR) ::env(TCLLIBPATH)
+    array set ::env $saved
+    removeFile pkgcore-empty.tcl
+    unset saved f
+} -result {{} 1}
+
+# tcl::encoding is a shared core module whose entry a fresh shell has.
+testConstraint sharedEncodingEntry [expr {[testConstraint sharedCoreEntry]
+    && ![catch {
+    runCore {puts [lindex [package ifneeded tcl::encoding \
+	[package versions tcl::encoding]] 0]}
+} r] && $r eq "load"}]
+
+test pkgcore-1.9 {entries exist before Tcl_Init loads the system encoding} -constraints {
+    sharedEncodingEntry
+} -body {
+    # Only tcl::encoding reads the table of KOI8-R; without TCLLIBPATH no
+    # scan finds it, so only the C entry can load it during Tcl_Init.
+    runCore {
+	puts [list [encoding system] [catch {package present tcl::encoding}]]
+    } {LC_ALL ru_RU.KOI8-R TCLLIBPATH {}}
+} -result {koi8-r 0}
+
+test pkgcore-1.10 {no core module directory searched in a library in zipfs} -constraints {
+    sharedCoreEntry noCoreDir
+} -setup {
+    set dir [makeDirectory pkgcore-zip]
+} -body {
+    # A copy of the library with a core-<build id>/regexp: as plain files,
+    # [info library] is searched; mounted from a zip, it is not. The
+    # caller's TCL_CORE_MODULE_DIR serves zipfs mkzip (tcl::zlib) and is
+    # unset for the children.
+    runCore [string map [list @DIR@ $dir] {
+	set d @DIR@/src
+	file copy [info library] $d/tcl_library
+	set sub core-[::tcl::pkgconfig get buildid]/regexp
+	file mkdir $d/tcl_library/$sub
+	close [open $d/tcl_library/$sub/regexp[info sharedlibextension] w]
+	zipfs mkzip @DIR@/lib.zip $d $d
+	zipfs mount @DIR@/lib.zip //zipfs:/pkgcoretest
+	unset env(TCL_CORE_MODULE_DIR)
+	set v [package versions tcl::regexp]
+	set r {}
+	foreach lib [list $d/tcl_library //zipfs:/pkgcoretest/tcl_library] {
+	    set env(TCL_LIBRARY) $lib
+	    interp create c
+	    lappend r [expr {[c eval {set tcl_library}] eq $lib}] \
+		[lindex [c eval [list package ifneeded tcl::regexp $v]] 1]
+	    interp delete c
+	}
+	zipfs unmount //zipfs:/pkgcoretest
+	puts $r
+    }]
+} -cleanup {
+    removeDirectory pkgcore-zip
+    unset dir
+} -result [list 1 [file join [temporaryDirectory] pkgcore-zip src tcl_library \
+    core-[expr {[catch {::tcl::pkgconfig get buildid} id] ? "" : $id}] \
+    regexp regexp$shlib] 1 {}]
+
 test pkgcore-1.7 {safe interpreter: no entries of shared core modules} -constraints {
     coreModules freshProcess sharedCoreEntry
 } -body {
@@ -282,6 +354,31 @@ test pkgcore-2.11 {static module: the core has the code for static packages} -co
 } -body {
     ::tcl::pkgconfig get staticpackages
 } -result 1
+
+# teststaticpackage (tclTest.c, with TCL_HAVE_STATIC_PACKAGES) calls
+# TclRegisterStaticPackage for a package whose init function does nothing.
+testConstraint teststaticpackage [llength [info commands teststaticpackage]]
+
+test pkgcore-2.12 {static package: invalid version refused, nothing recorded} -constraints {
+    teststaticpackage
+} -body {
+    set r [list [catch {teststaticpackage pkgcoreBad 1.x} m] $m]
+    interp create pkgcoreChild
+    lappend r [pkgcoreChild eval {package versions pkgcoreBad}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain r m
+} -result {1 {expected version number but got "1.x"} {}}
+
+test pkgcore-2.13 {static package: entry in an interpreter created after} -constraints {
+    teststaticpackage
+} -body {
+    teststaticpackage pkgcoreGood 1.2
+    interp create pkgcoreChild
+    pkgcoreChild eval {package ifneeded pkgcoreGood 1.2}
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {load {} Teststatic}
 
 # cleanup
 unset -nocomplain dir shlib freshShell r

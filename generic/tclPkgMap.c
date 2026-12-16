@@ -238,8 +238,9 @@ CompareTails(
  * ReadFragment --
  *
  *	Reads one fragment, as UTF-8 with any line ends; a byte order mark at
- *	its start is dropped. An encoding error ends the file, the lines
- *	before it count.
+ *	its start is dropped. The bytes are read as they are and each line is
+ *	decoded on its own, so that a line that is not valid UTF-8 is skipped
+ *	and the lines after it still count.
  *
  * Results:
  *	None; a file that can't be opened is skipped.
@@ -258,19 +259,33 @@ ReadFragment(
 {
     Tcl_Interp *interp = readerPtr->interp;
     Tcl_Channel chan;
+    Tcl_Encoding utf8;
+    Tcl_DString ds;
     Tcl_Obj *lineObj;
-    const char *line;
+    const unsigned char *bytes;
     Tcl_Size length;
     int first = 1;
 
-    chan = Tcl_FSOpenFileChannel(interp, fileObj, "r", 0);
-    if (chan == NULL) {
+    utf8 = Tcl_GetEncoding(NULL, "utf-8");
+    if (utf8 == NULL) {
 	return;
     }
-    if (Tcl_SetChannelOption(interp, chan, "-encoding", "utf-8") != TCL_OK
-	    || Tcl_SetChannelOption(interp, chan, "-translation",
+    chan = Tcl_FSOpenFileChannel(interp, fileObj, "r", 0);
+    if (chan == NULL) {
+	Tcl_FreeEncoding(utf8);
+	return;
+    }
+
+    /*
+     * One character per byte; the line ends are bytes of their own in
+     * UTF-8, so they are found as in the decoded text.
+     */
+
+    if (Tcl_SetChannelOption(interp, chan, "-encoding", "iso8859-1")
+	    != TCL_OK || Tcl_SetChannelOption(interp, chan, "-translation",
 		    "auto") != TCL_OK) {
 	(void) Tcl_Close(NULL, chan);
+	Tcl_FreeEncoding(utf8);
 	return;
     }
     while (1) {
@@ -280,17 +295,24 @@ ReadFragment(
 	    Tcl_DecrRefCount(lineObj);
 	    break;
 	}
-	line = TclGetStringFromObj(lineObj, &length);
-	if (first) {
-	    first = 0;
-	    if (length >= 3 && memcmp(line, "\xEF\xBB\xBF", 3) == 0) {
-		line += 3;		/* U+FEFF, byte order mark. */
+	bytes = Tcl_GetBytesFromObj(NULL, lineObj, &length);
+	if (bytes != NULL) {
+	    if (first && length >= 3
+		    && memcmp(bytes, "\xEF\xBB\xBF", 3) == 0) {
+		bytes += 3;		/* U+FEFF, byte order mark. */
+		length -= 3;
 	    }
+	    if (Tcl_ExternalToUtfDStringEx(NULL, utf8, (const char *) bytes,
+		    length, TCL_ENCODING_PROFILE_STRICT, &ds, NULL) == TCL_OK) {
+		RegisterLine(readerPtr, dirObj, Tcl_DStringValue(&ds));
+	    }
+	    Tcl_DStringFree(&ds);
 	}
-	RegisterLine(readerPtr, dirObj, line);
+	first = 0;
 	Tcl_DecrRefCount(lineObj);
     }
     (void) Tcl_Close(NULL, chan);
+    Tcl_FreeEncoding(utf8);
 }
 
 /*

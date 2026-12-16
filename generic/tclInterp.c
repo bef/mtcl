@@ -836,6 +836,19 @@ Tcl_Init(
     PkgName pkgName = {NULL, "tcl"};
     PkgName **names = (PkgName **) TclInitPkgFiles(interp);
     int result = TCL_ERROR;
+#ifdef TCL_MOD_COMPILE
+    /*
+     * The init script compiles a few commands of the cold set (such as
+     * [namespace which] in init.tcl) once, at its top level. Compiling them
+     * as invocations keeps the package tcl::compile out of startup: it loads
+     * on the first compile of such a command after Tcl_Init.
+     */
+
+    Interp *iPtr = (Interp *) interp;
+    int initRunning = iPtr->flags & INIT_RUNNING;
+
+    iPtr->flags |= INIT_RUNNING;
+#endif
 
     pkgName.nextPtr = *names;
     *names = &pkgName;
@@ -874,6 +887,9 @@ Tcl_Init(
 
 end:
     *names = (*names)->nextPtr;
+#ifdef TCL_MOD_COMPILE
+    iPtr->flags = (iPtr->flags & ~INIT_RUNNING) | initRunning;
+#endif
     return result;
 }
 
