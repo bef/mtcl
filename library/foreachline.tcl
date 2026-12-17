@@ -11,6 +11,10 @@
 
 proc foreachLine {varName filename body} {
     upvar 1 $varName line
+    # A name, never a command pipeline: "|x" is the file ./|x
+    if {[string index $filename 0] eq "|"} {
+	set filename ./$filename
+    }
     set f [open $filename "r"]
     try {
 	while {[gets $f line] >= 0} {

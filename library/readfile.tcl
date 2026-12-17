@@ -13,6 +13,10 @@ proc readFile {filename {mode text}} {
     set ERR [list -level 1 -errorcode [list TCL LOOKUP MODE $mode]]
     set mode [tcl::prefix match -message "mode" -error $ERR $MODES $mode]
 
+    # A name, never a command pipeline: "|x" is the file ./|x
+    if {[string index $filename 0] eq "|"} {
+	set filename ./$filename
+    }
     # Read the file
     set f [open $filename [dict get {text r binary rb} $mode]]
     try {
