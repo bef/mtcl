@@ -25,12 +25,13 @@ read_conf() {
 
 # load_profile <profile> <assoc-array-name>: read the profile's file
 # (config_file). A "base = <profile>" line makes it start from that profile's
-# settings, looked up the same way but never in the file that names it.
+# settings, looked up the same way; one of the same name is looked up only
+# in the directories after that of the file that names it (config_file).
 load_profile() {
 	local name=$1 file line depth=${3-0}
 	config_file "$name" "${4-}" || { printf 'no such profile: %s (%s)\n' "$name" "$REPLY" >&2; return 1; }
 	file=$REPLY
-	(( depth < 8 )) || { printf 'profile base chain too deep at %s\n' "$name" >&2; return 1; }
+	(( depth < 16 )) || { printf 'profile base chain too deep at %s\n' "$name" >&2; return 1; }
 	while IFS= read -r line; do
 		line=${line%%#*}
 		if [[ $line =~ ^[[:space:]]*base[[:space:]]*=[[:space:]]*([^[:space:]]+) ]]; then

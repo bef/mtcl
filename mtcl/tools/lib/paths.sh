@@ -40,17 +40,24 @@ CONFIG_PATH+=("$mtcl/config")
 paths_split "${MTCL_MODULE_PATH-}" USER_MODULE_PATH
 readonly CONFIG_PATH USER_MODULE_PATH
 
-# config_file <profile> [<skip>]: the profile's file in REPLY, the first
-# <profile>.conf in CONFIG_PATH other than the file <skip> (so that a user's
-# profile can start from the built-in one of the same name). Returns 1 with
-# REPLY the kit's would-be file if there is none.
+# config_file <profile> [<from>]: the profile's file in REPLY, the first
+# <profile>.conf in CONFIG_PATH. When <from> (the file that names the
+# profile as its base) is itself a <profile>.conf, only the directories after
+# its own are searched, so that a user's profile can start from the one of
+# the same name further down, the built-in one last. Returns 1 if there is
+# none, with REPLY the file looked for (the kit's, or <from> itself).
 config_file() {
-	local d
+	local d after=
+	[[ ${2-} != "" && ${2##*/} == "$1.conf" ]] && after=${2%/*}
 	for d in "${CONFIG_PATH[@]}"; do
+		if [[ -n $after ]]; then
+			[[ $d -ef $after ]] && after=
+			continue
+		fi
 		REPLY=$d/$1.conf
-		[[ -f $REPLY && $REPLY != "${2-}" ]] && return 0
+		[[ -f $REPLY ]] && return 0
 	done
-	REPLY=$mtcl/config/$1.conf
+	if [[ ${2-} != "" && ${2##*/} == "$1.conf" ]]; then REPLY=$2; else REPLY=$mtcl/config/$1.conf; fi
 	return 1
 }
 

@@ -9,9 +9,13 @@ shopt -s inherit_errexit nullglob extglob
 # worktree, with this kit copied over it, under another name), with another
 # build root, and compares the build IDs of the two tclsh. (Not under a name
 # with a space: Tcl's configure and make cannot build there, and build.sh
-# refuses such a path.) Scratch files in <build root>/build-buildid-test/, removed when
-# the IDs match (kept with the build logs otherwise). Prints
-# "ok buildid <id>" or "FAIL ..."; exit status 1 on a failure.
+# refuses such a path.) Both use this checkout's manifest.uuid (the commit
+# compiled into tclsh, which Tcl's Makefile writes once per checkout and
+# never updates), so the IDs match only as far as that file does. The second
+# checkout is always removed; the other scratch files in
+# <build root>/build-buildid-test/ are removed when the IDs match and kept
+# with the build logs otherwise. Prints "ok buildid <id>" or "FAIL ...";
+# exit status 1 on a failure.
 #
 # Usage: tools/buildid-test.sh [profile]   (default embedded-slim)
 
@@ -24,7 +28,6 @@ other=$scratch/idcheck-dir/other-name
 
 cleanup() {
 	git -C "$tcl_src" worktree remove --force "$other" 2>/dev/null || true
-	git -C "$tcl_src" worktree prune
 }
 trap cleanup EXIT
 

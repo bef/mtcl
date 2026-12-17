@@ -72,10 +72,31 @@ case_no_tcllib() {
 	[[ $msg == *MTCL_TCLLIB* ]] || { echo "message: $msg"; return 1; }
 }
 
+# Two directories that both shadow embedded-slim, each starting from the
+# one below it: shadow, then shadow2, then the built-in profile.
+case_two_shadows() {
+	local -A p=() b=()
+	load_profile embedded-slim p || return 1
+	[[ ${p[strip]-} == history ]] || { echo "strip is '${p[strip]-}'"; return 1; }
+	[[ ${p[zip_format]-} == stored ]] || { echo "zip_format is '${p[zip_format]-}'"; return 1; }
+	read_conf "$mtcl/config/embedded-slim.conf" b
+	[[ ${p[modules]-} == "${b[modules]}" ]] || { echo "modules are '${p[modules]-}'"; return 1; }
+}
+
+# A tcllib checkout without slim/ (upstream tcllib, or the fork's main):
+# the hint for an unknown module says so instead of "no tcllib".
+case_slim_hint() {
+	local -A c=([modules]=hashes:static) m=()
+	local msg
+	msg=$(modules_parse c m 2>&1) && { echo "modules_parse succeeded"; return 1; }
+	[[ $msg == *"no slim/ in $tcllib"* ]] || { echo "message: $msg"; return 1; }
+}
+
 cfgdir=$fixtures/cfg moddir=$fixtures/mods
 MTCL_CONFIG_PATH=$cfgdir check config-path case_config_path
 cfgdir=$fixtures/shadow
 MTCL_CONFIG_PATH=$cfgdir check shadow-base case_shadow_base
+MTCL_CONFIG_PATH=$fixtures/shadow:$fixtures/shadow2 check two-shadows case_two_shadows
 MTCL_MODULE_PATH=$moddir check module-path case_module_path
 
 # The same with the fixtures in a directory whose name has a space, inside
@@ -90,6 +111,9 @@ MTCL_CONFIG_PATH=$cfgdir MTCL_MODULE_PATH=$moddir check space space_case
 rm -rf -- "${space%/*}"
 
 MTCL_TCLLIB=/nonexistent check no-tcllib case_no_tcllib
+noslim=${MTCL_BUILD_ROOT:-$here/..}/build-paths-test/tcllib-noslim
+mkdir -p -- "$noslim/modules"
+MTCL_TCLLIB=$noslim check slim-hint case_slim_hint
 
 # A build directory or Tcl tree whose path has a space: build.sh stops
 # before configure with a message that says so.
@@ -102,6 +126,19 @@ case_space_build() {
 }
 mkdir -p -- "$space"
 check space-build case_space_build
+
+# A selected module whose directory has a space: refused before configure
+# too, since make splits the paths of modules.mk at spaces.
+case_space_module() {
+	local out rc=0 root=${MTCL_BUILD_ROOT:-$here/..}/build-paths-test/nospace
+	out=$(MTCL_BUILD_ROOT=$root MTCL_CONFIG_PATH=$fixtures/cfg MTCL_MODULE_PATH="$space/mods" \
+		"$here/build.sh" -p my-dev2 -t host 2>&1) || rc=$?
+	(( rc != 0 )) || { echo "build.sh succeeded"; return 1; }
+	[[ $out == *'a path with a space'* && $out == *hello2* ]] || { echo "message: $out"; return 1; }
+	[[ ! -e $root/build-my-dev2-host ]] || { echo "build dir created"; return 1; }
+}
+cp -R -- "$fixtures/." "$space/"
+check space-module case_space_module
 rm -rf -- "${space%/*}"
 
 (( fails == 0 ))

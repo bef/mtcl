@@ -46,7 +46,11 @@ modules_parse() {
 		[[ " $MODULE_MODES " == *" $mode "* ]] || { printf 'bad mode for module %s: %s (%s)\n' "$name" "$mode" "$MODULE_MODES" >&2; return 1; }
 		if ! module_dir "$name" dir; then
 			printf 'unknown module: %s (no %s/module.conf in %s)\n' "$name" "$name" "${MODULE_PATH[*]}" >&2
-			[[ -d $tcllib/slim ]] || printf '(tcllib/slim not searched: no tcllib at %s; set MTCL_TCLLIB)\n' "$tcllib" >&2
+			if [[ ! -d $tcllib ]]; then
+				printf '(tcllib/slim not searched: no tcllib at %s; set MTCL_TCLLIB)\n' "$tcllib" >&2
+			elif [[ ! -d $tcllib/slim ]]; then
+				printf '(tcllib/slim not searched: no slim/ in %s, which the tcllib fork has on branch mtcl; set MTCL_TCLLIB)\n' "$tcllib" >&2
+			fi
 			return 1
 		fi
 		# shellcheck disable=SC2034 # mout_ is a nameref to the caller's array

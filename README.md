@@ -18,7 +18,7 @@ Upstream's README is kept as [README.upstream.md](README.upstream.md).
 
 Every change to the core sits behind a preprocessor switch or a Makefile variable that is empty by default. Built with a plain `./configure && make`, `mtcl` gives the same Tcl as upstream, plus the bug fixes below. The build kit in [mtcl/](mtcl/) turns the switches on, one set of choices per profile.
 
-**Modules.** Eleven parts of the core can be split off into modules. Each one is compiled from the unchanged upstream sources. With `-DTCL_MOD_<NAME>` the core keeps a small replacement file (`generic/tcl*Core.c`) with the commands' entry points, and the rest goes into a package that is either linked into `tclsh` (static) or a shared library that is loaded the first time a script needs it:
+**Modules.** Eleven parts of the core can be split off into modules. Each one is compiled from the unchanged upstream sources. With `-DTCL_MOD_<NAME>` the core keeps only the commands' entry points (in a small replacement file, `generic/tcl*Core.c`, or behind `#ifdef`s in the original file), and the rest goes into a package that is either linked into `tclsh` (static) or a shared library that is loaded the first time a script needs it:
 
 | Module | Package | What it holds |
 |--------|---------|---------------|

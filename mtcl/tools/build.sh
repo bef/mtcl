@@ -126,6 +126,15 @@ main() {
 	# shellcheck disable=SC2034 # used through namerefs in tools/lib/modules.sh
 	local -A mods=()
 	modules_parse cfg mods || exit 1
+	# The Makefile fragment of the modules (modules.mk) splits their paths
+	# at spaces, as Tcl's configure does for the tree and build directory.
+	local mname mdir
+	for mname in "${!mods[@]}"; do
+		[[ ${mods[$mname]} == @(static|shared) ]] || continue
+		module_dir "$mname" mdir
+		[[ $mdir != *[[:space:]]* ]] \
+			|| die "Tcl cannot be built with a module in a path with a space: $mname in $mdir (move it, or set MTCL_MODULE_PATH or MTCL_TCLLIB)"
+	done
 	modules_core_cflags mods || exit 1
 	[[ -n $REPLY ]] && cflags+=" $REPLY"
 	# The core carries its build ID (tools/lib/buildid.sh), computed from the
