@@ -1,0 +1,210 @@
+# Tests of the module compile (the package tcl::compile): the compilers of
+# the cold set (tcl/generic/tclCompLean.h) give the same results as the
+# commands invoked uncompiled; the core loads the package on the first
+# compile of such a command; when it can't, the command is compiled as an
+# invocation without a trace in the interpreter.
+#
+# Run by tools/test.sh for a build with compile:static or compile:shared.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+testConstraint exec [llength [info commands exec]]
+
+# compiled: the script as the body of a proc (compiled). invoked: each command
+# of the script called through a variable, so none of them is compiled.
+proc compiled {script} {
+    proc ::compileTest {} $script
+    try {
+	::compileTest
+    } finally {
+	rename ::compileTest {}
+    }
+}
+proc invoked {cmd args} {
+    $cmd {*}$args
+}
+
+test compile-1.1 {the package is loaded by the first compile of such a command} {
+    compiled {format %d 1}
+    package present tcl::compile
+} 1.0
+
+set n 0
+foreach {cmd args} {
+    concat {a {b c} { d }}
+    format {%s-%5.2f-%x abc 3.14159 255}
+    linsert {{a b c} 1 x y}
+    linsert {{a b c} end x}
+    lrange {{a b c d} 1 end-1}
+    lreplace {{a b c d} 1 2 x}
+    lseq {1 10 3}
+    regexp {{b(.)d} abcde}
+    regsub {{b(.)d} abcde {<\1>}}
+    regsub {-all {[aeiou]} education _}
+    string {insert hello 2 XX}
+    string {is integer -strict 42}
+    string {is alpha abc1}
+    string {replace abcdef 1 3 X}
+    string {totitle {hello world}}
+    dict {create a 1 b 2}
+    dict {merge {a 1} {b 2 a 3}}
+    dict {remove {a 1 b 2 c 3} b}
+    dict {replace {a 1 b 2} b 5 c 6}
+    namespace {qualifiers ::a::b::c}
+    namespace {tail ::a::b::c}
+    namespace {which -command set}
+    namespace {origin set}
+    ::tcl::mathop::+ {1 2 3}
+    ::tcl::mathop::- {10 3 2}
+    ::tcl::mathop::* {2 3 4}
+    ::tcl::mathop::/ {100 5 2}
+    ::tcl::mathop::% {17 5}
+    ::tcl::mathop::** {2 3 2}
+    ::tcl::mathop::& {12 10}
+    ::tcl::mathop::| {12 10}
+    ::tcl::mathop::^ {12 10}
+    ::tcl::mathop::~ {5}
+    ::tcl::mathop::! {0}
+    ::tcl::mathop::<< {1 4}
+    ::tcl::mathop::>> {64 2}
+    ::tcl::mathop::== {1 1.0 1}
+    ::tcl::mathop::!= {1 2}
+    ::tcl::mathop::< {1 2 3}
+    ::tcl::mathop::<= {1 1 2}
+    ::tcl::mathop::> {3 2 1}
+    ::tcl::mathop::>= {3 3 1}
+    ::tcl::mathop::eq {a a}
+    ::tcl::mathop::ne {a b}
+    ::tcl::mathop::lt {a b c}
+    ::tcl::mathop::le {a a b}
+    ::tcl::mathop::gt {c b a}
+    ::tcl::mathop::ge {c c a}
+    ::tcl::mathop::in {b {a b c}}
+    ::tcl::mathop::ni {d {a b c}}
+} {
+    test compile-2.[incr n] "compiled and invoked agree: $cmd $args" {
+	list [compiled [list $cmd {*}$args]] [invoked $cmd {*}$args]
+    } [lrepeat 2 [invoked $cmd {*}$args]]
+}
+unset n cmd args
+
+test compile-3.1 {compiled error, throw and try} {
+    compiled {
+	list [catch {error msg info CODE} m o] $m [dict get $o -errorcode] \
+	    [catch {throw {A B} text} m o] $m [dict get $o -errorcode]
+    }
+} {1 msg CODE 1 text {A B}}
+test compile-3.2 {compiled tailcall} {
+    proc ::compileTail {} {tailcall list [info level]}
+    compiled {expr {[::compileTail] - [info level]}}
+} 1
+test compile-3.3 {compiled yield, yieldto and info coroutine} {
+    proc ::compileGen {} {
+	yield [info coroutine]
+	set x [yield a]
+	yieldto string cat $x
+	return done
+    }
+    list [coroutine ::compileCo ::compileGen] [::compileCo] [::compileCo b] \
+	[::compileCo] [info commands ::compileCo]
+} {::compileCo a b done {}}
+test compile-3.4 {compiled namespace code and current} {
+    namespace eval ::compileNs {
+	proc p {} {list [namespace current] [namespace code {set x}]}
+    }
+    ::compileNs::p
+} {::compileNs {::namespace inscope ::compileNs {set x}}}
+test compile-3.5 {compiled info commands and level} {
+    compiled {list [info commands ::compileTest] [expr {[info level] > 0}]}
+} {::compileTest 1}
+
+test compile-4.1 {a safe interpreter compiles through the package} -setup {
+    interp create -safe compileSafe
+} -body {
+    compileSafe eval {
+	proc p {} {list [format %03d 7] [lrange {a b c} 1 end] [string is digit 12]}
+	p
+    }
+} -cleanup {
+    interp delete compileSafe
+} -result {007 {b c} 1}
+
+# A new process, with the package not loadable: such commands are compiled as
+# invocations, and nothing is left in the result, errorInfo or errorCode. The
+# process is the build's tclsh next to tcltest's [interpreter]: the tcltest
+# application requires tcl::oo at startup (Tcl_OOInitStubs in Tcltest_Init),
+# which, with the module oo, runs the [package unknown] scan, whose index
+# scripts load this package.
+set shell [interpreter]
+if {[file tail $shell] eq "tcltest"} {
+    set shell [file join [file dirname $shell] tclsh]
+}
+# A core that finds the directory of its shared modules (an installed one:
+# core-<build id>/; a build tree run with TCL_CORE_MODULE_DIR) has this
+# package's entry from startup on (TclRegisterCoreModules) and registers it
+# again before it loads the package, so no load can fail. The probe and the
+# test run without TCL_CORE_MODULE_DIR; the test needs a shell without the
+# entry. (The probe is a script file: tclsh reading stdin compiles more and
+# loads the package anyway.)
+set savedCoreDir [array get ::env TCL_CORE_MODULE_DIR]
+unset -nocomplain ::env(TCL_CORE_MODULE_DIR)
+if {[testConstraint exec]} {
+    set probe [makeFile {
+	puts [expr {[catch {package present tcl::compile}]
+	    && [package versions tcl::compile] eq ""}]
+    } compileProbe.tcl]
+    testConstraint noCompileEntry [exec $shell $probe]
+    removeFile compileProbe.tcl
+    unset probe
+}
+test compile-5.1 {failing load is silent} -constraints {exec noCompileEntry} -setup {
+    set script [makeFile {
+	if {![catch {package present tcl::compile}]} {
+	    puts "loaded at startup"
+	    exit
+	}
+	package ifneeded tcl::compile 1.0 {error "load failed"}
+	set ::errorInfo {}
+	set ::errorCode NONE
+	proc p {} {list [format %d 42] [lrange {a b c} 1 end] [::tcl::mathop::+ 1 2]}
+	set r [p]
+	proc q {} {string is integer 7}
+	lappend r [q] $::errorInfo $::errorCode \
+	    [catch {package present tcl::compile}]
+	puts $r
+    } compileFail.tcl]
+} -body {
+    exec $shell $script
+} -cleanup {
+    removeFile compileFail.tcl
+} -result {42 {b c} 3 1 {} NONE 1}
+array set ::env $savedCoreDir
+
+# With the caller's TCL_CORE_MODULE_DIR again (tools/test.sh sets it for a
+# shared module), the package has its entry from startup on. Tcl_Init still
+# compiles the cold commands of the init script as invocations, so neither the
+# startup of the main interpreter nor that of a child interpreter loads the
+# package; the first compile of such a command afterwards does.
+test compile-6.1 {Tcl_Init doesn't load the package} -constraints exec -setup {
+    set script [makeFile {
+	set r [catch {package present tcl::compile}]
+	interp create child
+	lappend r [catch {child eval {package present tcl::compile}}]
+	interp delete child
+	proc p {} {format %d 42}
+	lappend r [p] [package present tcl::compile]
+	puts $r
+    } compileInit.tcl]
+} -body {
+    exec $shell $script
+} -cleanup {
+    removeFile compileInit.tcl
+} -result {1 1 42 1.0}
+unset shell savedCoreDir
+
+rename compiled {}
+rename invoked {}
+cleanupTests
+return

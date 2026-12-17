@@ -1,0 +1,177 @@
+# Tests for the module "socket" (package tcl::socket): loading on first use
+# through [socket], also from child and safe interpreters, asynchronous
+# connects that the core's channel driver finishes through the package, and
+# a socket on stdin (inetd), which is a TCP channel without the package. The
+# behaviour itself is covered by the core's socket.test, io.test and the
+# http tests. The package's functions are found once per process, so each
+# first-use test runs in a new process (tcltest's [interpreter]). Sockets
+# bind to 127.0.0.1 and port 0 only.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Runs a script in a new process and returns what it writes to stdout; needs
+# [exec] (not with the module exec off).
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+proc runFresh {script} {
+    set f [makeFile $script socket-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile socket-fresh.tcl
+    }
+}
+
+# The script prefix of every fresh process: [loaded] reports whether the
+# package is loaded; [echoServer] opens a server that sends each client its
+# first line back and closes, and returns its port; [exchange] connects to
+# such a server, sends a line and returns the answer.
+set prelude {
+    proc loaded {} {expr {[package provide tcl::socket] ne ""}}
+    proc echoServer {} {
+	set srv [socket -server {apply {{c a p} {
+	    chan event $c readable [list apply {{c} {
+		if {[gets $c line] >= 0} {puts $c $line}
+		close $c
+	    }} $c]
+	}}} -myaddr 127.0.0.1 0]
+	return [lindex [chan configure $srv -sockname] 2]
+    }
+    proc exchange {port line} {
+	set c [socket 127.0.0.1 $port]
+	puts $c $line
+	flush $c
+	chan event $c readable [list set ::answer($c) {}]
+	vwait ::answer($c)
+	set answer [gets $c]
+	close $c
+	return $answer
+    }
+}
+
+test socketmod-1.1 {not loaded at startup} -constraints freshProcess -body {
+    runFresh "$prelude; puts \[loaded\]"
+} -result 0
+
+test socketmod-1.2 {first call: wrong # args, then loaded} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	catch socket m
+	puts [string match {wrong # args: should be "socket *} %LIT%m]
+	puts [loaded]
+    }]"
+} -result {1
+1}
+
+test socketmod-1.3 {first call: bad option} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	catch {socket -foo x 1} m
+	puts [string match {bad option "-foo"*} %LIT%m]
+    }]"
+} -result 1
+
+test socketmod-2.1 {server and client on localhost} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	set port [echoServer]
+	puts [list [exchange %LIT%port hello] [loaded]]
+    }]"
+} -result {hello 1}
+
+test socketmod-2.2 {async connect finished by events} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	set port [echoServer]
+	set c [socket -async 127.0.0.1 %LIT%port]
+	chan event %LIT%c writable {set ::done 1}
+	vwait ::done
+	puts [list [chan configure %LIT%c -connecting] [chan configure %LIT%c -error]]
+	close %LIT%c
+    }]"
+} -result {0 {}}
+
+test socketmod-2.3 {async connect finished by the core's driver} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	set port [echoServer]
+	set c [socket -async 127.0.0.1 %LIT%port]
+	set peer [chan configure %LIT%c -peername]
+	puts [list [lindex %LIT%peer 0] [expr {[lindex %LIT%peer 2] == %LIT%port}]]
+	close %LIT%c
+    }]"
+} -result {127.0.0.1 1}
+
+test socketmod-2.4 {async connect refused} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	set srv [socket -server {} -myaddr 127.0.0.1 0]
+	set port [lindex [chan configure %LIT%srv -sockname] 2]
+	close %LIT%srv
+	set c [socket -async 127.0.0.1 %LIT%port]
+	chan event %LIT%c writable {set ::done 1}
+	vwait ::done
+	puts [chan configure %LIT%c -error]
+	close %LIT%c
+    }]"
+} -result {connection refused}
+
+test socketmod-2.5 {async connect finished by a blocking write} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	set port [echoServer]
+	set c [socket -async 127.0.0.1 %LIT%port]
+	puts %LIT%c hello
+	flush %LIT%c
+	chan event %LIT%c readable {set ::done 1}
+	vwait ::done
+	puts [list [gets %LIT%c] [chan configure %LIT%c -error]]
+	close %LIT%c
+    }]"
+} -result {hello {}}
+
+test socketmod-3.1 {a socket on stdin is a TCP channel without the package} -constraints freshProcess -setup {
+    set child [makeFile {
+	puts [list [lindex [chan configure stdin -peername] 0] \
+	    [expr {[package provide tcl::socket] ne ""}]]
+    } socket-stdin.tcl]
+} -body {
+    set srv [socket -server [list apply {{child c a p} {
+	set ::out [exec [interpreter] $child <@ $c]
+	close $c
+    }} $child] -myaddr 127.0.0.1 0]
+    set c [socket 127.0.0.1 [lindex [chan configure $srv -sockname] 2]]
+    vwait ::out
+    set ::out
+} -cleanup {
+    catch {close $c}
+    catch {close $srv}
+    removeFile socket-stdin.tcl
+    unset -nocomplain ::out child c srv
+} -result {127.0.0.1 0}
+
+test socketmod-3.2 {child interpreter} -body {
+    interp create c
+    c eval {close [socket -server x -myaddr 127.0.0.1 0]}
+} -cleanup {
+    interp delete c
+} -result {}
+
+test socketmod-3.3 {safe interpreter: hidden, first use through invokehidden, still hidden after} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	interp create -safe s
+	puts [catch {s eval {socket}} m]%LIT%m
+	set srv [s invokehidden socket -server x -myaddr 127.0.0.1 0]
+	puts [list [string match sock* %LIT%srv] [loaded]]
+	puts [catch {s eval {socket}} m]%LIT%m
+    }]"
+} -result {1invalid command name "socket"
+1 1
+1invalid command name "socket"}
+
+test socketmod-3.4 {loaded in a child that is then deleted} -constraints freshProcess -body {
+    runFresh "$prelude\n[string map {%LIT% $} {
+	interp create c
+	c eval {close [socket -server x -myaddr 127.0.0.1 0]}
+	interp delete c
+	puts [exchange [echoServer] hello]
+    }]"
+} -result hello
+
+cleanupTests
+return

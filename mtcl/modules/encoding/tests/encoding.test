@@ -1,0 +1,281 @@
+# Tests for the module "encoding" (package tcl::encoding): loading on the
+# first encoding that has a file, also from child and safe interpreters; the
+# built-in encodings and unknown names, which never load it; the escape
+# encodings, which load their sub-tables from inside the package; and the
+# system encoding taken from the locale at startup. The conversions
+# themselves are covered by the core's encoding.test, utfext.test and the
+# channel tests; encoding.test needs the CJK tables outside its tests, so
+# with the module only the distro profiles run it (embedded-slim leaves the
+# tables out and with them the whole file). The package's functions are
+# found once per process, so each test runs in a new process (tcltest's
+# [interpreter]), in the C locale unless the test sets another one.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Runs a script in a new process with LC_ALL set to locale and returns what
+# it writes to stdout; needs [exec] (not with the module exec off).
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+# Fresh processes run the plain tclsh next to the test shell where there is
+# one: the tcltest application sets up TclOO at startup, which in a build
+# with the module oo scans for packages and so creates the standard
+# channels before the script runs.
+set freshShell [file join [file dirname [interpreter]] tclsh]
+if {![file executable $freshShell]} {
+    set freshShell [interpreter]
+}
+
+proc runFresh {script {locale C} args} {
+    set f [makeFile $script encoding-fresh.tcl]
+    set saved [array get ::env LC_ALL]
+    set ::env(LC_ALL) $locale
+    try {
+	return [exec $::freshShell $f {*}$args]
+    } finally {
+	unset ::env(LC_ALL)
+	array set ::env $saved
+	removeFile encoding-fresh.tcl
+    }
+}
+
+# Which tables the build has ([encoding names] lists the files without
+# loading the package). embedded-slim has no multi-byte tables; with the
+# module off there are none.
+testConstraint cjkTables [expr {"shiftjis" in [encoding names]}]
+testConstraint tables [expr {"cp1252" in [encoding names]}]
+testConstraint noTables [expr {"cp1252" ni [encoding names]}]
+
+# The script prefix of every fresh process: [loaded] reports whether the
+# package is loaded.
+set prelude {
+    proc loaded {} {expr {[package provide tcl::encoding] ne ""}}
+}
+
+test encmod-1.1 {not loaded at startup} -constraints freshProcess -body {
+    runFresh [string cat $prelude {
+	puts [loaded]
+    }]
+} -result 0
+
+test encmod-1.2 {built-in encodings don't load it} -constraints freshProcess -body {
+    runFresh [string cat $prelude {
+	encoding convertto utf-8 x
+	encoding convertto iso8859-1 x
+	encoding convertto utf-16 x
+	puts [loaded]
+    }]
+} -result 0
+
+test encmod-1.3 {unknown name: upstream error, not loaded} -constraints freshProcess -body {
+    runFresh [string cat $prelude {
+	catch {encoding convertto nosuch x} m o
+	puts $m
+	puts [dict get $o -errorcode]
+	puts [loaded]
+    }]
+} -result {unknown encoding "nosuch"
+TCL LOOKUP ENCODING nosuch
+0}
+
+test encmod-1.4 {names list the files without loading it} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts [expr {"cp1252" in [encoding names]}][loaded]
+    }]
+} -result 10
+
+test encmod-2.1 {first table encoding loads it} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts [binary encode hex [encoding convertto cp1252 \u20ac]][loaded]
+    }]
+} -result 801
+
+test encmod-2.2 {table encoding, back} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts [expr {[encoding convertfrom cp1252 \x80] eq "\u20ac"}]
+    }]
+} -result 1
+
+test encmod-2.3 {strict profile on a character the table lacks} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	catch {encoding convertto -profile strict cp1252 \u0100} m o
+	puts $m
+	puts [dict get $o -errorcode]
+    }]
+} -result {unexpected character at index 0: 'U+000100'
+TCL ENCODING ILLEGALSEQUENCE 0}
+
+test encmod-2.4 {ascii is still the table} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts [binary encode hex [encoding convertto -profile replace ascii \xe9]][loaded]
+    }]
+} -result 3f1
+
+test encmod-2.5 {escape encoding round trip} -constraints {freshProcess cjkTables} -body {
+    runFresh [string cat $prelude {
+	set s "a\u3042b"
+	puts [expr {[encoding convertfrom iso2022-jp [encoding convertto iso2022-jp $s]] eq $s}]
+    }]
+} -result 1
+
+test encmod-2.6 {file channel with a multi-byte table} -constraints {freshProcess cjkTables} -body {
+    runFresh [string cat $prelude {
+	set f [file tempfile path]
+	chan configure $f -encoding shiftjis
+	puts -nonewline $f \u3042
+	close $f
+	set f [open $path rb]
+	set raw [binary encode hex [read $f]]
+	close $f
+	set f [open $path r]
+	chan configure $f -encoding shiftjis
+	set back [expr {[read $f] eq "\u3042"}]
+	close $f
+	file delete $path
+	puts "$raw $back"
+    }]
+} -result {82a0 1}
+
+test encmod-3.1 {child interpreter} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	interp create c
+	puts [binary encode hex [c eval {encoding convertto cp1252 \u20ac}]]
+    }]
+} -result 80
+
+test encmod-3.2 {safe interpreter, first use through invokehidden} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	interp create -safe s
+	puts [binary encode hex [s invokehidden encoding convertto cp1252 \u20ac]][loaded]
+    }]
+} -result 801
+
+test encmod-3.3 {loaded in a child that is then deleted} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	interp create c
+	c eval {encoding convertto cp1252 x}
+	interp delete c
+	puts [binary encode hex [encoding convertto iso8859-15 \u20ac]]
+    }]
+} -result a4
+
+# The system encoding from the locale. glibc ignores a locale that isn't
+# installed, and Tcl then takes the encoding from the name after the "."
+# (through its table of locale names, else any encoding with that name).
+# Tcl looks the encoding up as it starts (Tcl_FindExecutable) and again in
+# Tcl_Init; from a zip library the files are only found the second time,
+# and a name outside the table is decided the first time (utf-8, as
+# upstream).
+testConstraint zipLibrary [string match //zipfs:* [info library]]
+testConstraint fileLibrary [expr {![testConstraint zipLibrary]}]
+
+test encmod-4.1 {system encoding: table file from the locale} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [loaded]"
+    }] xx_XX.ISO-8859-15
+} -result {iso8859-15 1}
+
+test encmod-4.2 {system encoding: name outside Tcl's locale table, zip library} -constraints {freshProcess tables zipLibrary} -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [loaded]"
+    }] xx_XX.koi8-ru
+} -result {utf-8 0}
+
+test encmod-4.3 {system encoding: name outside Tcl's locale table, library files} -constraints {freshProcess tables fileLibrary} -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [loaded]"
+    }] xx_XX.koi8-ru
+} -result {koi8-ru 1}
+
+test encmod-4.4 {system encoding: ascii (musl's C locale) is iso8859-1} -constraints freshProcess -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [loaded]"
+    }] xx_XX.ASCII
+} -result {iso8859-1 0}
+
+test encmod-4.5 {system encoding: C locale} -constraints freshProcess -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [loaded]"
+    }] C
+} -result {iso8859-1 0}
+
+test encmod-4.6 {system encoding from the locale: the std channels use it} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	puts "[encoding system] [chan configure stdin -encoding] [chan configure stdout -encoding] [chan configure stderr -encoding]"
+    }] xx_XX.ISO-8859-15
+} -result {iso8859-15 iso8859-15 iso8859-15 iso8859-15}
+
+test encmod-4.7 {encoding system set to a table before the first output} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	encoding system cp1252
+	puts "[chan configure stdout -encoding] [loaded]"
+    }]
+} -result {cp1252 1}
+
+test encmod-4.8 {system encoding from the locale: argv decoded with it} -constraints {freshProcess tables} -setup {
+    # The parent passes the byte 0xa4 (iso8859-1), which is the euro sign
+    # in iso8859-15.
+    set enc [encoding system]
+    encoding system iso8859-1
+} -body {
+    runFresh [string cat $prelude {
+	puts [scan [lindex $argv 0] %c]
+    }] xx_XX.ISO-8859-15 \xa4
+} -cleanup {
+    encoding system $enc
+} -result 8364
+
+# A library whose init.tcl fails, with the table of the locale's encoding:
+# Tcl_Init tries to load the package (which fails, as init.tcl never set up
+# [package unknown]) and must keep the init error for tclsh to report.
+test encmod-4.9 {failed Tcl_Init with a table system encoding keeps its error} -constraints {freshProcess tables} -setup {
+    set lib [makeDirectory encoding-badlib]
+    file mkdir [file join $lib encoding]
+    file copy [file join [info library] encoding iso8859-15.enc] [file join $lib encoding]
+    makeFile {error boom} init.tcl $lib
+    set savedLib [array get ::env TCL_LIBRARY]
+    set ::env(TCL_LIBRARY) $lib
+} -body {
+    catch {runFresh exit xx_XX.ISO-8859-15} m
+    set m
+} -cleanup {
+    unset -nocomplain ::env(TCL_LIBRARY)
+    array set ::env $savedLib
+    removeDirectory encoding-badlib
+} -match glob -result {*initialization failed: Error sourcing Tcl initialization script from *init.tcl:*boom*}
+
+# A channel closed while its new encoding loads the package (a [load]
+# trace closes it) gives an error, not a freed channel.
+test encmod-6.1 {channel closed while -encoding loads the package} -constraints {freshProcess tables} -body {
+    runFresh [string cat $prelude {
+	set ch [file tempfile]
+	trace add execution load enter {apply {args {catch {close $::ch}}}}
+	catch {chan configure $ch -encoding cp1252 -translation lf} m
+	puts "$m [loaded]"
+    }]
+} -result {channel was closed while its encoding was loaded 1}
+
+# With the module off the table files leave the zip: a table name is
+# unknown, the built-in encodings still work.
+test encmod-5.1 {off: a table name is unknown} -constraints {freshProcess noTables} -body {
+    runFresh [string cat $prelude {
+	catch {encoding convertto cp1252 x} m
+	puts $m
+    }]
+} -result {unknown encoding "cp1252"}
+
+test encmod-5.2 {off: the built-in encodings work} -constraints {freshProcess noTables} -body {
+    runFresh [string cat $prelude {
+	puts [binary encode hex [encoding convertto utf-16le A]][binary encode hex [encoding convertto iso8859-1 \xe9]]
+    }]
+} -result 4100e9
+
+test encmod-5.3 {off: names are the built-in encodings} -constraints {freshProcess noTables} -body {
+    runFresh [string cat $prelude {
+	puts [lsort [encoding names]]
+    }]
+} -result {cesu-8 iso8859-1 ucs-2 ucs-2be ucs-2le unicode utf-16 utf-16be utf-16le utf-32 utf-32be utf-32le utf-8}
+
+cleanupTests
+return

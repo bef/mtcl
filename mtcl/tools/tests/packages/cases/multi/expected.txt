@@ -1,0 +1,9 @@
+package gamma 1.0 zip tcllib-gamma
+unmapped gamma 1.0 (index script is not a single source)
+--- zip
+tcllib-gamma/.package
+tcllib-gamma/g1.tcl
+tcllib-gamma/g2.tcl
+tcllib-gamma/pkgIndex.tcl
+--- file
+(none)

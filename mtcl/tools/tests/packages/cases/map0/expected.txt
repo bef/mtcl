@@ -1,0 +1,12 @@
+added beta (required by alpha)
+package alpha 1.2 zip tcllib-alpha
+package beta 1.0 zip tcllib-beta
+--- zip
+tcllib-alpha/.package
+tcllib-alpha/alpha.tcl
+tcllib-alpha/pkgIndex.tcl
+tcllib-beta/.package
+tcllib-beta/beta.tcl
+tcllib-beta/pkgIndex.tcl
+--- file
+(none)

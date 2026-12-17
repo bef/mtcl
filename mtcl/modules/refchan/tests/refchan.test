@@ -1,0 +1,138 @@
+# Tests for the module "refchan" (package tcl::refchan): loading on first use
+# through the core's [chan] subcommands, also into safe interpreters. The
+# behaviour itself is covered by the core's ioCmd.test, ioTrans.test and
+# iogt.test. The package's functions are found once per process, so each
+# first-use test runs in a new process (tcltest's [interpreter]).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# A reflected channel that reads "hello\n" once, as script text for a new
+# process or a child interpreter.
+set rcScript {
+    proc rc {cmd chan args} {
+	switch -- $cmd {
+	    initialize {return {initialize finalize watch read}}
+	    finalize - watch {return}
+	    read {
+		if {[incr ::rcReads] > 1} {return ""}
+		return "hello\n"
+	    }
+	}
+    }
+}
+
+# Runs a script in a new process and returns what it writes to stdout; needs
+# [exec] (not with the module exec off).
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+proc runFresh {script} {
+    set f [makeFile $script refchan-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile refchan-fresh.tcl
+    }
+}
+
+test refchan-1.1 {first call: wrong # args through the ensemble} -constraints freshProcess -body {
+    runFresh {
+	catch {chan create} msg
+	puts $msg
+    }
+} -result {wrong # args: should be "chan create mode cmdprefix"}
+
+test refchan-1.2 {first call is [chan create] in a safe interpreter} -constraints freshProcess -body {
+    runFresh [list apply {{rcScript} {
+	set s [interp create -safe]
+	$s eval $rcScript
+	puts [$s eval {
+	    set c [chan create read rc]
+	    set line [gets $c]
+	    close $c
+	    set line
+	}]
+	puts [expr {[package provide tcl::refchan] ne ""}]
+    }} $rcScript]
+} -result "hello\n1"
+
+test refchan-1.3 {first call is [chan push]} -constraints freshProcess -body {
+    runFresh {
+	proc tr {cmd handle args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize write}}
+		finalize {return}
+		write {return [string toupper [lindex $args 0]]}
+	    }
+	}
+	set f [file tempfile name]
+	chan push $f tr
+	puts -nonewline $f "hello"
+	chan pop $f
+	seek $f 0
+	puts [read $f]
+	close $f
+	file delete $name
+	puts [package present tcl::refchan]
+    }
+} -result "HELLO\n1.0"
+
+test refchan-1.4 {first call is [chan postevent] outside of a watch} -constraints freshProcess -body {
+    runFresh {
+	catch {chan postevent stdin read} msg
+	puts $msg
+    }
+} -match glob -result {can not find reflected channel named "stdin"}
+
+test refchan-1.5 {reflected channel in a child interpreter} -setup {
+    interp create c
+} -body {
+    c eval $rcScript
+    c eval {
+	set ch [chan create read rc]
+	set line [gets $ch]
+	close $ch
+	set line
+    }
+} -cleanup {
+    interp delete c
+} -result hello
+
+test refchan-1.6 {channel events through [chan postevent]} -setup {
+    interp create c
+} -body {
+    c eval {
+	proc ev {cmd chan args} {
+	    switch -- $cmd {
+		initialize {return {initialize finalize watch read}}
+		finalize {return}
+		watch {
+		    if {"read" in [lindex $args 0]} {
+			after 0 [list chan postevent $chan read]
+		    }
+		    return
+		}
+		read {
+		    if {[incr ::reads] > 1} {return ""}
+		    return "event\n"
+		}
+	    }
+	}
+	set ch [chan create read ev]
+	chan configure $ch -blocking 0
+	chan event $ch readable [list apply {{ch} {
+	    set ::got [gets $ch]
+	    chan event $ch readable {}
+	}} $ch]
+	after 2000 {set ::got timeout}
+	vwait ::got
+	close $ch
+	set ::got
+    }
+} -cleanup {
+    interp delete c
+} -result event
+
+cleanupTests
+return

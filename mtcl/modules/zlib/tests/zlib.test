@@ -1,0 +1,92 @@
+# Tests for the module "zlib" (package tcl::zlib): loading on first use
+# through the core's lazy commands and hooks, also into child and safe
+# interpreters, and zipfs writing through the package. The behaviour itself
+# is covered by the core's zlib.test and zipfs.test. Each test uses a new
+# child interpreter, so the first-use path runs every time.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# First in the file, so that it is the first use of the package in this
+# process (later tests find the functions cached).
+test zlibmod-1.0 {zipfs mkzip is the first user} -setup {
+    interp create c
+    set dir [makeDirectory zlibmod-src]
+    makeFile [string repeat "hello zipfs " 200] a.txt $dir
+    set zip [file join [temporaryDirectory] zlibmod.zip]
+} -body {
+    c eval [list zipfs mkzip $zip $dir $dir]
+    c eval [list zipfs mount $zip //zipfs:/zlibmod]
+    c eval {
+	set ch [open //zipfs:/zlibmod/a.txt]
+	set data [read $ch]
+	close $ch
+	zipfs unmount //zipfs:/zlibmod
+	list [string length $data] [package present tcl::zlib]
+    }
+} -cleanup {
+    interp delete c
+    file delete $zip
+    removeDirectory zlibmod-src
+} -result {2401 2.0.1}
+
+test zlibmod-1.1 {[zlib] loads the module into a safe interpreter} -setup {
+    interp create -safe s
+} -body {
+    list [s eval {zlib crc32 abc}] [s eval {package present tcl::zlib}]
+} -cleanup {
+    interp delete s
+} -result {891568578 2.0.1}
+test zlibmod-1.2 {first call: wrong # args through the ensemble} -setup {
+    interp create c
+} -body {
+    c eval {zlib compress}
+} -cleanup {
+    interp delete c
+} -returnCodes error -result {wrong # args: should be "zlib compress data ?level?"}
+test zlibmod-1.3 {first use is a stream: [info cmdtype]} -setup {
+    interp create c
+} -body {
+    c eval {
+	set s [zlib stream deflate]
+	set t [info cmdtype $s]
+	$s close
+	set t
+    }
+} -cleanup {
+    interp delete c
+} -result zlibStream
+test zlibmod-1.4 {round trip} -setup {
+    interp create c
+} -body {
+    c eval {
+	set data [string repeat "modular tcl " 100]
+	list [expr {[string length [zlib deflate $data]] < 100}] \
+	    [expr {[zlib gunzip [zlib gzip $data]] eq $data}]
+    }
+} -cleanup {
+    interp delete c
+} -result {1 1}
+test zlibmod-1.5 {channel transform} -setup {
+    interp create c
+    set f [makeFile {} zlibmod.gz]
+} -body {
+    c eval [list set f $f]
+    c eval {
+	set ch [open $f wb]
+	zlib push gzip $ch
+	puts -nonewline $ch [string repeat abc 1000]
+	close $ch
+	set ch [open $f rb]
+	zlib push gunzip $ch
+	set data [read $ch]
+	close $ch
+	string length $data
+    }
+} -cleanup {
+    interp delete c
+    removeFile zlibmod.gz
+} -result 3000
+cleanupTests

@@ -1,0 +1,780 @@
+# Tests for the module "oo" (package tcl::oo): TclOO is set up in an
+# interpreter on its first use, through each kind of first use, also from
+# child and safe interpreters, and with what scripts may do to ::oo before
+# it. TclOO itself is covered by the core's oo.test, ooNext2.test,
+# ooProp.test and ooUtil.test. The package is found once per process, so
+# each test runs in a new process (the build's tclsh, see runFresh).
+# Expected results that are not about loading are upstream's (a "baseline"
+# tclsh).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# embedded-slim strips the assembler and the disassembler.
+testConstraint assemble [llength [info commands ::tcl::unsupported::assemble]]
+testConstraint disassemble \
+    [llength [info commands ::tcl::unsupported::disassemble]]
+
+# The shell for runFresh: the build's tclsh next to tcltest's [interpreter],
+# because the tcltest application sets up TclOO at startup
+# (Tcl_OOInitStubs in Tcltest_Init).
+set shell [interpreter]
+if {[file tail $shell] eq "tcltest"} {
+    set shell [file join [file dirname $shell] tclsh]
+}
+
+# Runs a script in a new process and returns what it writes to stdout.
+proc runFresh {script} {
+    set f [makeFile $script oo-fresh.tcl]
+    try {
+	return [exec $::shell $f]
+    } finally {
+	removeFile oo-fresh.tcl
+    }
+}
+
+# runLoaded: runFresh with [loaded], which reports whether the package is
+# loaded in the interpreter that calls it.
+set loaded {proc loaded {} {expr {[package provide tcl::oo] ne ""}}}
+proc runLoaded {script} {
+    runFresh "$::loaded\n$script"
+}
+
+# withoutCoreDir: evaluates a script with TCL_CORE_MODULE_DIR unset, so that
+# a new process of the build tree finds no directory for the shared core
+# modules and registers no entries for them at startup.
+proc withoutCoreDir {script} {
+    set saved [array get ::env TCL_CORE_MODULE_DIR]
+    unset -nocomplain ::env(TCL_CORE_MODULE_DIR)
+    try {
+	uplevel 1 $script
+    } finally {
+	array set ::env $saved
+    }
+}
+
+# ooLoadEntry: [package ifneeded tcl::oo] is still the core's ::tcl::OoLoad
+# entry in a new process without TCL_CORE_MODULE_DIR. A core that finds the
+# directory of its shared modules (an installed one: core-<build id>/)
+# replaces it at startup with a load script (TclRegisterCoreModules), so
+# renaming ::tcl::OoLoad no longer makes first use fail there.
+testConstraint ooLoadEntry [expr {[withoutCoreDir {
+    runFresh {puts [package ifneeded tcl::oo 1.3.1]}
+}] eq "::tcl::OoLoad tcl::oo"}]
+
+test oomod-1.1 {not loaded at startup} -body {
+    runLoaded {puts [loaded]}
+} -result 0
+
+test oomod-1.2 {the commands in ::oo exist before first use} -body {
+    runLoaded {
+	puts [lsort [info commands ::oo::*]]
+	puts [loaded]
+    }
+} -result {::oo::DelegateName ::oo::InfoClass ::oo::InfoObject ::oo::SingletonInstance ::oo::Slot ::oo::UnknownDefinition ::oo::abstract ::oo::class ::oo::configurable ::oo::copy ::oo::define ::oo::objdefine ::oo::object ::oo::singleton
+0}
+
+test oomod-1.3 {[package names] lists tcl::oo and TclOO before first use} -body {
+    runLoaded {
+	set names [package names]
+	puts [list [expr {"tcl::oo" in $names}] [expr {"TclOO" in $names}]]
+	puts [loaded]
+    }
+} -result {1 1
+0}
+
+test oomod-1.4 {::tcl::OoLoad exists until TclOO is set up} -body {
+    runLoaded {
+	set before [info commands ::tcl::OoLoad]
+	oo::object new
+	puts [list $before [info commands ::tcl::OoLoad]]
+    }
+} -result {::tcl::OoLoad {}}
+
+test oomod-2.1 {first use: [oo::class create]} -body {
+    runLoaded {puts [list [oo::class create C] [loaded]]}
+} -result {::C 1}
+
+test oomod-2.2 {first use: [oo::object new]} -body {
+    runLoaded {
+	set o [oo::object new]
+	puts [list [string match ::oo::Obj* $o] [loaded]]
+    }
+} -result {1 1}
+
+test oomod-2.3 {first use: [oo::define]} -body {
+    runLoaded {puts [list [oo::define oo::object {}] [loaded]]}
+} -result {{} 1}
+
+test oomod-2.4 {first use: [info object]} -body {
+    runLoaded {puts [list [info object isa object x] [loaded]]}
+} -result {0 1}
+
+test oomod-2.5 {first use: [info class]} -body {
+    runLoaded {
+	puts [list [expr {"::oo::class" in [info class instances oo::class]}] \
+		[loaded]]
+    }
+} -result {1 1}
+
+test oomod-2.6 {first use: [package require TclOO]} -body {
+    runLoaded {
+	puts [list [package require TclOO] [package present tcl::oo] [loaded]]
+    }
+} -result {1.3.1 1.3.1 1}
+
+test oomod-2.7 {first use: [package require tcl::oo]} -body {
+    runLoaded {
+	puts [list [package require tcl::oo] [package present TclOO] [loaded]]
+    }
+} -result {1.3.1 1.3.1 1}
+
+test oomod-2.8 {[info object] in a procedure, before and after first use} -body {
+    runLoaded {
+	proc p {x} {info object isa object $x}
+	set r [p a]
+	oo::object create o
+	puts [list $r [p o] [p a]]
+    }
+} -result {0 1 0}
+
+test oomod-2.9 {first use in a coroutine: errors as upstream} -body {
+    runLoaded {
+	coroutine c apply {{} {yield; oo::class create C {constructor {} {error boom}}; C new}}
+	puts [list [catch c m] $m [loaded]]
+	set bad 0
+	foreach line [split $::errorInfo \n] {
+	    if {[string match *package* $line] || [string match *load* $line]} {
+		incr bad
+	    }
+	}
+	puts $bad
+	# Upstream's errorInfo, with < > for braces.
+	puts [string map {\{ < \} >} $::errorInfo]
+    }
+} -result {1 boom 1
+0
+boom
+    while executing
+"error boom"
+    (class "::C" constructor line 1)
+    invoked from within
+"C new"
+    (lambda term "<> <yield; oo::class create C <constructor <> <error boom>>;..." line 1)
+    invoked from within
+"apply <<> <yield; oo::class create C <constructor <> <error boom>>; C new>>"
+    invoked from within
+"c"}
+
+test oomod-2.10 {first use with wrong # args: upstream's message} -body {
+    runLoaded {
+	puts [list [catch {oo::class} m] $m $::errorCode [loaded]]
+    }
+} -result {1 {wrong # args: should be "oo::class method ?arg ...?"} {TCL WRONGARGS} 1}
+
+test oomod-3.1 {a definition command added before first use} -body {
+    runLoaded {
+	proc ::oo::define::foo {} {set ::foo ok}
+	puts [list [catch {oo::class create C {foo}} m] $m $::foo]
+    }
+} -result {0 ::C ok}
+
+test oomod-3.2 {::oo::configuresupport created before first use} -body {
+    runLoaded {
+	namespace eval ::oo::configuresupport {}
+	puts [list [catch {oo::class create C} m] $m]
+	oo::configurable create K {property p}
+	K create k
+	k configure -p 7
+	puts [k configure -p]
+    }
+} -result {0 ::C
+7}
+
+test oomod-3.3 {an import of a lazy command works before and after first use} -body {
+    runLoaded {
+	namespace eval x {namespace import ::oo::class}
+	puts [list [x::class create A] [x::class create B]]
+    }
+} -result {::A ::B}
+
+test oomod-3.4 {a lazy command renamed within ::oo still forwards} -body {
+    runLoaded {
+	rename ::oo::copy ::oo::mycopy
+	oo::object create a
+	::oo::mycopy a b
+	puts [list [info object isa object b] [info commands ::oo::copy]]
+    }
+} -result {1 ::oo::copy}
+
+# A command a script puts at one of TclOO's names before first use is kept:
+# upstream, where TclOO is set up at interpreter creation, the script's
+# command replaces TclOO's. These five TclOO creates as objects
+# (Tcl_NewObjectInstance), which needs the names to be free.
+test oomod-3.5 {commands at the names of TclOO's own classes before first use} -body {
+    runLoaded {
+	set names {
+	    ::oo::singleton ::oo::SingletonInstance ::oo::abstract
+	    ::oo::configurable ::oo::configuresupport::configurable
+	}
+	namespace eval ::oo::configuresupport {}
+	foreach name $names {
+	    proc $name {args} {return mine}
+	}
+	puts [list [catch {oo::class create C} m] $m]
+	set r {}
+	foreach name $names {
+	    lappend r [info object isa class $name] [$name x]
+	}
+	puts $r
+    }
+} -result {0 ::C
+0 mine 0 mine 0 mine 0 mine 0 mine}
+
+test oomod-3.6 {an import of a command at such a name keeps pointing to it} -body {
+    runLoaded {
+	proc ::oo::configurable {args} {return mine}
+	namespace eval x {namespace import ::oo::configurable}
+	oo::class create C
+	puts [list [info object isa class x::configurable] \
+		[catch {x::configurable create A {property p}} m] $m]
+    }
+} -result {0 0 mine}
+
+test oomod-3.7 {a command at another TclOO name before first use} -body {
+    runLoaded {
+	proc ::oo::copy {args} {return [list mine {*}$args]}
+	namespace eval x {namespace import ::oo::copy}
+	oo::object create a
+	puts [list [::oo::copy a b] [x::copy a c] [info commands ::b] \
+		[info object isa object a]]
+    }
+} -result {{mine a b} {mine a c} {} 1}
+
+# The core sets such commands aside in a namespace of its own until TclOO is
+# set up. A delete trace on a lazy command that would put a command there
+# doesn't run: the trace moves to TclOO's command, where it is upstream.
+test oomod-3.8 {a trace that would put a command where the core sets commands aside} -body {
+    runLoaded {
+	proc ::oo::define {args} {return mineD}
+	proc tr {args} {
+	    namespace eval ::tcl::OoSetAside {
+		proc 1 {} {return planted}
+		namespace export 1
+	    }
+	    namespace eval ::z {namespace import ::tcl::OoSetAside::1}
+	    rename ::oo::copy {}
+	    proc ::oo::copy {args} {return mineCopy}
+	}
+	trace add command ::oo::objdefine delete tr
+	puts [list [catch {oo::object create a} m] $m [loaded]]
+	puts [list [::oo::define] [catch {::oo::copy} m] $m \
+		[namespace children ::tcl OoSetAside*]]
+	puts [list [catch {z::1} m] $m [trace info command ::oo::objdefine]]
+    }
+} -result {0 ::a 1
+mineD 1 {wrong # args: should be "::oo::copy sourceName ?targetName? ?targetNamespace?"} {}
+1 {invalid command name "z::1"} {{delete tr}}}
+
+# TclOO creates two namespaces below ::oo::configuresupport for configurable
+# classes and objects; a script may have created them before first use.
+set configurableScript {
+    namespace eval ::oo::configuresupport::configurableobject {}
+    namespace eval ::oo::configuresupport::configurableclass {}
+    set r [string match ::oo::Obj* [oo::object new]]
+    oo::configurable create K {property p}
+    K create k
+    k configure -p 7
+    oo::objdefine k property q
+    k configure -q 3
+    list $r [k configure -p] [k configure -q]
+}
+test oomod-3.9 {configurable namespaces created before first use} -body {
+    runLoaded "puts \[eval [list $configurableScript]\]"
+} -result {1 7 3}
+
+test oomod-3.10 {the same in a safe interpreter} -body {
+    runLoaded "interp create -safe s
+	puts \[s eval [list $configurableScript]\]
+	puts \[interp exists s\]"
+} -result {1 7 3
+1}
+
+# Commands a script puts in TclOO's namespaces before first use are kept,
+# as if defined after TclOO was set up: the core sets them aside while TclOO
+# creates its commands there, so their delete traces don't fire.
+test oomod-3.11 {commands in TclOO's namespaces before first use} -body {
+    runLoaded {
+	proc ::oo::define::method {args} {return mine-method}
+	proc ::oo::objdefine::mixin {args} {return mine-mixin}
+	proc ::oo::Helpers::callback {args} {return mine-callback}
+	namespace eval ::oo::InfoObject {proc call {args} {return mine-call}}
+	namespace eval ::oo::configuresupport::configurableobject {
+	    proc property {args} {return mine-property}
+	}
+	namespace eval ::oo::configuresupport::deep {proc x {} {return mine-deep}}
+	set fired {}
+	foreach c {
+	    ::oo::define::method ::oo::objdefine::mixin ::oo::Helpers::callback
+	    ::oo::InfoObject::call
+	    ::oo::configuresupport::configurableobject::property
+	} {
+	    trace add command $c delete [list apply {{c args} {
+		lappend ::fired $c
+	    }} $c]
+	}
+	oo::class create C
+	puts [list [oo::define C method foo {} {}] [oo::objdefine C mixin] \
+		[info body ::oo::Helpers::callback] [info object call C destroy] \
+		[::oo::configuresupport::configurableobject::property] \
+		[::oo::configuresupport::deep::x]]
+	puts [list fired $fired [namespace children ::tcl OoSetAside*]]
+    }
+} -result {mine-method mine-mixin {return mine-callback} mine-call mine-property mine-deep
+fired {} {}}
+
+test oomod-3.12 {a delete trace there that would break TclOO's setup} -body {
+    runLoaded {
+	proc ::oo::define::method args {}
+	trace add command ::oo::define::method delete {apply {args {
+	    catch {rename ::oo::class {}}
+	    catch {namespace delete ::oo::Helpers}
+	}}}
+	puts [list [catch {oo::class create X} m] $m]
+	puts [list [catch {oo::object new} m] [string match ::oo::Obj* $m]]
+    }
+} -result {0 ::X
+0 1}
+
+test oomod-3.13 {the same in a safe interpreter} -body {
+    runLoaded {
+	interp create -safe s
+	puts [s eval {
+	    proc ::oo::define::method args {}
+	    trace add command ::oo::define::method delete {apply {args {
+		namespace delete ::oo::Helpers
+	    }}}
+	    list [catch {oo::class create X} m] $m
+	}]
+	puts [interp exists s]
+    }
+} -result {0 ::X
+1}
+
+# Traces on the lazy commands move to TclOO's commands without firing:
+# upstream they sit on TclOO's commands from the start.
+test oomod-3.14 {traces on lazy commands are kept and don't fire} -body {
+    runLoaded {
+	set log {}
+	trace add command ::oo::class delete {apply {args {lappend ::log delete}}}
+	trace add execution ::oo::object enter {apply {args {
+	    lappend ::log [lindex $args 0]
+	}}}
+	oo::object new
+	oo::object new
+	puts $log
+	puts [list [trace info command ::oo::class] \
+		[llength [trace info execution ::oo::object]]]
+    }
+} -result {{oo::object new} {oo::object new}
+{{delete {apply {args {lappend ::log delete}}}}} 1}
+
+test oomod-3.15 {a delete trace on a lazy command that deletes the interpreter} -body {
+    runLoaded {
+	interp create c
+	interp alias c killme {} interp delete c
+	c eval {trace add command ::oo::class delete {apply {args {killme}}}}
+	puts [list [catch {c eval {oo::object new}} m] [string match ::oo::Obj* $m]]
+	puts [interp exists c]
+    }
+} -result {0 1
+1}
+
+test oomod-3.16 {the same in a safe interpreter} -body {
+    runLoaded {
+	interp create -safe s
+	interp alias s killme {} interp delete s
+	s eval {trace add command ::oo::class delete {apply {args {killme}}}}
+	puts [list [catch {s eval {oo::object new}} m] [string match ::oo::Obj* $m]]
+	puts [interp exists s]
+    }
+} -result {0 1
+1}
+
+# First use from a trace on a lazy command while the core runs that
+# command's traces: they move to TclOO's command during the scan. A scan of
+# leave traces (last added last) restarts from the command's list each time,
+# so it stops there; the leave traces after the one that set TclOO up miss
+# that call. The first call fails, so that its leave traces run on the lazy
+# command.
+test oomod-3.17 {first use from one of two leave traces on a lazy command} -constraints ooLoadEntry -body {
+    withoutCoreDir {runLoaded {
+	rename ::tcl::OoLoad ::xx
+	set log {}
+	proc fix {args} {
+	    if {[info commands ::xx] ne ""} {
+		rename ::xx ::tcl::OoLoad
+		lappend ::log [catch {oo::class create C} m]:$m
+	    } else {
+		lappend ::log fix
+	    }
+	}
+	trace add execution ::oo::object leave fix
+	trace add execution ::oo::object leave {apply {args {lappend ::log second}}}
+	puts [catch {oo::object new}]
+	puts $log
+	set log {}
+	puts [list [string match ::oo::Obj* [oo::object new]] $log \
+		[llength [trace info execution ::oo::object]]]
+    }}
+} -result {1
+0:::C
+1 {fix second} 2}
+
+# A safe interpreter loads the package through its parent, so the parent's
+# ::tcl::OoLoad goes away for a while.
+test oomod-3.18 {the same in a safe interpreter} -constraints ooLoadEntry -body {
+    withoutCoreDir {runLoaded {
+	rename ::tcl::OoLoad ::xx
+	interp create -safe s
+	interp alias s restore {} apply {{} {
+	    if {[info commands ::xx] eq ""} {
+		return 0
+	    }
+	    rename ::xx ::tcl::OoLoad
+	    return 1
+	}}
+	s eval {
+	    set ::log {}
+	    proc fix {args} {
+		if {[restore]} {
+		    lappend ::log [catch {oo::class create C} m]:$m
+		} else {
+		    lappend ::log fix
+		}
+	    }
+	    trace add execution ::oo::object leave fix
+	    trace add execution ::oo::object leave {apply {args {
+		lappend ::log second
+	    }}}
+	}
+	puts [catch {s eval {oo::object new}}]
+	puts [s eval {set log}]
+	s eval {set log {}}
+	puts [list [string match ::oo::Obj* [s eval {oo::object new}]] \
+		[s eval {set log}] [interp exists s]]
+    }}
+} -result {1
+0:::C
+1 {fix second} 1}
+
+# A scan of enter traces goes on with the next trace, now TclOO's; the
+# leave traces are TclOO's command's, as upstream.
+test oomod-3.19 {first use from an enter trace on a lazy command} -body {
+    runLoaded {
+	set log {}
+	trace add execution ::oo::object enter {apply {args {
+	    lappend ::log first
+	}}}
+	trace add execution ::oo::object enter {apply {args {
+	    lappend ::log [catch {oo::class create C} m]:$m
+	}}}
+	trace add execution ::oo::object leave {apply {args {
+	    lappend ::log leave
+	}}}
+	puts [string match ::oo::Obj* [oo::object new]]
+	puts $log
+    }
+} -result {1
+0:::C first leave}
+
+# The same, but TclOO's setup deletes its ::oo::object again (a [package]
+# wrapper): the lazy command's traces are released while the scan is on
+# them.
+test oomod-3.20 {traces released while their enter scan runs} -body {
+    runLoaded {
+	rename ::package ::_pkg
+	proc ::package {sub args} {
+	    if {$sub eq "ifneeded"
+		    && [string match "# Already*" [lindex $args 2]]} {
+		catch {rename ::oo::object {}}
+	    }
+	    uplevel 1 [list ::_pkg $sub {*}$args]
+	}
+	set log {}
+	trace add execution ::oo::object enter {apply {args {
+	    lappend ::log first
+	}}}
+	trace add execution ::oo::object enter {apply {args {
+	    lappend ::log [catch {oo::class create C} m]:$m
+	}}}
+	puts [catch {oo::object new} m]:$m
+	puts $log
+    }
+} -result {1:invalid command name "oo::object"
+{1:package tcl::oo did not create "::oo::class"}}
+test oomod-3.20.1 {delete trace released with no trace scan running} -body {
+    runLoaded {
+	rename ::package ::_pkg
+	proc ::package {sub args} {
+	    if {$sub eq "ifneeded"
+		    && [string match "# Already*" [lindex $args 2]]} {
+		catch {rename ::oo::object {}}
+	    }
+	    uplevel 1 [list ::_pkg $sub {*}$args]
+	}
+	set log {}
+	trace add command ::oo::object delete {apply {args {
+	    lappend ::log delete
+	}}}
+	puts [catch {oo::class create C} m]:$m
+	puts $log
+    }
+} -result {1:package tcl::oo did not create "::oo::class"
+delete}
+
+# First use while a command in TclOO's namespaces is being renamed (from a
+# rename trace): TclRenameCommand still has to remove the command's old name
+# there, so the setup fails with an error and changes nothing. Upstream
+# TclOO is there already. Later first use works.
+set renameCatch {apply {args {
+    set c [catch {oo::object new} m o]
+    lappend ::r $c [expr {$c ? $m : "ok"}] [dict getdef $o -errorcode {}]
+}}}
+test oomod-3.21 {first use from a rename trace on a lazy command} -body {
+    runLoaded "
+	trace add command ::oo::copy rename [list $renameCatch]
+	rename ::oo::copy ::mycopy
+	puts \$::r
+	puts \[list \[info commands ::mycopy\] \[info commands ::oo::copy\] \[loaded\]\]
+	oo::object create a
+	puts \[list \[::mycopy a b\] \[info object isa object b\]\]"
+} -result {1 {can't set up TclOO while "::oo::copy" is being renamed} {TCL OO RENAME}
+::mycopy {} 0
+::b 1}
+
+test oomod-3.22 {the same in a safe interpreter} -body {
+    runLoaded "
+	interp create -safe c
+	c eval {trace add command ::oo::singleton rename [list $renameCatch]}
+	puts \[catch {c eval {rename ::oo::singleton ::s}} m\]:\$m
+	puts \[c eval {set ::r}\]
+	puts \[c eval {list \[info commands ::s\] \[info commands ::oo::singleton\]}\]
+	puts \[string match ::oo::Obj* \[c eval {oo::object new}\]\]
+	puts \[c eval {oo::class create K; info object isa class K}\]
+	interp delete c
+	puts done"
+} -result {0:
+1 {can't set up TclOO while "::oo::singleton" is being renamed} {TCL OO RENAME}
+::s {}
+1
+1
+done}
+
+test oomod-3.23 {a script's command in ::oo::define being renamed} -body {
+    runLoaded "
+	interp create -safe c
+	c eval {proc ::oo::define::method args {return mine}}
+	c eval {trace add command ::oo::define::method rename [list $renameCatch]}
+	puts \[catch {c eval {rename ::oo::define::method ::m}} m\]:\$m
+	puts \[c eval {set ::r}\]
+	puts \[c eval {list \[info commands ::m\] \[info commands ::oo::define::method\] \[m x\]}\]
+	puts \[c eval {oo::class create X; list \[info object isa class X\] \[m x\]}\]
+	interp delete c
+	puts done"
+} -result {0:
+1 {can't set up TclOO while "::oo::define::method" is being renamed} {TCL OO RENAME}
+::m {} mine
+1 mine
+done}
+
+test oomod-4.1 {a child interpreter loads on its own first use} -body {
+    runLoaded {
+	interp create c
+	puts [string match ::oo::Obj* [c eval {oo::object new}]]
+	puts [list [c eval {expr {[package provide tcl::oo] ne ""}}] [loaded]]
+    }
+} -result {1
+1 0}
+
+test oomod-4.2 {first use in a safe interpreter} -body {
+    runLoaded {
+	interp create -safe s
+	puts [string match ::oo::Obj* [s eval {oo::class create C; C new}]]
+    }
+} -result 1
+
+# A safe interpreter loads the package through its nearest ancestor that is
+# not safe, which then has TclOO too; its classes stay its own.
+test oomod-4.3 {[package require TclOO] in a safe interpreter} -body {
+    runLoaded {
+	interp create -safe s
+	puts [s eval {package require TclOO}]
+	s eval {oo::class create K}
+	puts [list [s eval {info object isa object K}] \
+		[info commands ::K] [info object isa object K]]
+    }
+} -result {1.3.1
+1 {} 0}
+
+# Upstream runs no destructors once an interpreter is being deleted
+# (ObjectNamespaceDeleted); the same holds for one that set up TclOO late.
+test oomod-5.1 {deleting an interpreter that set up TclOO late} -body {
+    runLoaded {
+	interp create c
+	c eval {
+	    oo::class create D {destructor {puts gone}}
+	    D create d1
+	}
+	interp delete c
+	puts [list [interp exists c] [loaded]]
+    }
+} -result {0 0}
+
+test oomod-5.2 {an interpreter deleted while a destructor runs} -body {
+    runLoaded {
+	interp create c
+	c alias killme interp delete c
+	c eval {
+	    oo::class create D {destructor {puts gone; killme; puts after}}
+	    D create d1
+	    D create d2
+	}
+	puts [list [catch {c eval {d1 destroy}} m] $m]
+	puts [interp exists c]
+    }
+} -result {gone
+1 {attempt to call eval in deleted interpreter}
+0}
+
+test oomod-6.1 {[assemble] tclooIsObject before first use} -constraints {
+    assemble
+} -body {
+    runLoaded {
+	puts [list [::tcl::unsupported::assemble {push x; tclooIsObject}] \
+		[loaded]]
+    }
+} -result {0 0}
+
+test oomod-6.2 {[assemble] tclooClass before first use} -constraints {
+    assemble
+} -body {
+    runLoaded {
+	puts [list [catch {::tcl::unsupported::assemble {push x; tclooClass}} m] \
+		$m $::errorCode [loaded]]
+    }
+} -result {1 {x does not refer to an object} {TCL LOOKUP OBJECT x} 0}
+
+test oomod-6.3 {first use: [disassemble method]} -constraints {
+    disassemble
+} -body {
+    runLoaded {
+	puts [list [catch {
+	    ::tcl::unsupported::disassemble method oo::object destroy
+	} m] $m $::errorCode [loaded]]
+    }
+} -result {1 {body not available for this kind of method} {TCL OPERATION DISASSEMBLE METHODTYPE} 1}
+
+test oomod-7.1 {[info cmdtype] of an object once loaded} -body {
+    runLoaded {
+	oo::object create o
+	puts [list [info cmdtype o] [info cmdtype ::oo::class]]
+    }
+} -result {object object}
+
+# A setup that fails: a [package] wrapper makes TclOO's own [package
+# ifneeded] fail, after TclOO has built its classes. Upstream runs that at
+# interpreter creation, before the wrapper exists, so only the first result
+# differs; afterwards the package is there, as upstream.
+set failingPackage {
+    rename ::package ::_pkg
+    proc ::package {sub args} {
+	if {$sub eq "ifneeded" && [string match "# Already*" [lindex $args 2]]} {
+	    error nope
+	}
+	uplevel 1 [list ::_pkg $sub {*}$args]
+    }
+}
+test oomod-8.1 {after a failed setup, the package is provided} -body {
+    runLoaded "$failingPackage
+	puts 1:\[catch {oo::class create C} m\]:\$m
+	puts 2:\[catch {oo::class create D} m\]:\$m
+	puts 3:\[catch {package require tcl::oo} m\]:\$m
+	puts 4:\[catch {package present TclOO} m\]:\$m
+	puts 5:\[info commands ::tcl::OoLoad\]"
+} -result {1:1:nope
+2:0:::D
+3:0:1.3.1
+4:0:1.3.1
+5:}
+
+test oomod-8.2 {the same in a safe interpreter} -body {
+    runLoaded "interp create -safe s
+	s eval [list $failingPackage]
+	puts 1:\[catch {s eval {oo::class create C}} m\]:\$m
+	puts 2:\[catch {s eval {oo::class create D}} m\]:\$m
+	puts 3:\[catch {s eval {package require tcl::oo}} m\]:\$m
+	puts 4:\[catch {s eval {package present TclOO}} m\]:\$m
+	puts 5:\[s eval {info commands ::tcl::OoLoad}\]"
+} -result {1:1:nope
+2:0:::D
+3:0:1.3.1
+4:0:1.3.1
+5:}
+
+# The same [package] wrapper deletes the interpreter instead.
+test oomod-8.3 {an interpreter deleted while TclOO is set up in it} -body {
+    runLoaded {
+	interp create c
+	interp alias c killme {} interp delete c
+	c eval {
+	    rename ::package ::_pkg
+	    proc ::package {sub args} {
+		if {$sub eq "ifneeded"
+			&& [string match "# Already*" [lindex $args 2]]} {
+		    killme
+		}
+		uplevel 1 [list ::_pkg $sub {*}$args]
+	    }
+	}
+	puts [list [catch {c eval {oo::object new}}] [interp exists c] [loaded]]
+    }
+} -result {1 0 0}
+
+# [package present] of TclOO or tcl::oo is a first use: a core with TclOO
+# built in has both packages from the start. In a new process, since the
+# tcltest application sets up TclOO in every interpreter it creates.
+test oo-present-1.1 {package present TclOO before first use} -body {
+    runLoaded {
+	puts [list [package present TclOO] [package present tcl::oo] [loaded]]
+	interp create c
+	puts [list [c eval {package present tcl::oo}] [c eval {package present TclOO}]]
+    }
+} -result {1.3.1 1.3.1 1
+1.3.1 1.3.1}
+test oo-present-1.2 {package present TclOO in a safe interpreter} -body {
+    runLoaded {
+	interp create -safe s
+	puts [s eval {package present TclOO}]
+    }
+} -result 1.3.1
+test oo-present-1.3 {package present of a version TclOO isn't} -body {
+    runLoaded {
+	puts [catch {package present TclOO 2} m]
+	puts $m
+    }
+} -result {1
+version conflict for package "TclOO": have 1.3.1, need 2}
+
+unset loaded shell configurableScript failingPackage renameCatch
+rename runFresh {}
+rename runLoaded {}
+rename withoutCoreDir {}
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# End:

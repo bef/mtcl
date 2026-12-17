@@ -1,7 +1,7 @@
 /*
  * tclPkgMap.c --
  *
- *	The package map (modular-tcl's profile key pkgmap, TCL_PKGMAP): map
+ *	The package map (the mtcl profile key pkgmap, TCL_PKGMAP): map
  *	fragments that Tcl_Init reads before init.tcl runs, so that the
  *	packages they name load without the script machinery of [package
  *	unknown]. A fragment is a file whose name ends in ".map"; each line

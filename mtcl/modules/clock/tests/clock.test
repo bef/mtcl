@@ -1,0 +1,68 @@
+# Tests for the module "clock" (package tcl::clock): the format/scan engine,
+# loaded on first use or by [package require], with the localised formats
+# that keep their result in the merged message catalogue. The behaviour
+# itself is covered by the core's clock*.test. Each test runs in a new
+# process (tcltest's [interpreter]), so the engine is loaded there first.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Runs a script in a new process and returns what it writes to stdout.
+proc runFresh {script} {
+    set f [makeFile $script clock-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile clock-fresh.tcl
+    }
+}
+
+test clockmod-1.1 {localised formats through the lazy commands} -body {
+    runFresh {
+	puts [clock format 0 -format %x -gmt 1]
+	puts [clock format 0 -format %c -gmt 1]
+	puts [clock format 0 -format {%x %X} -gmt 1]
+    }
+} -result {01/01/1970
+Thu Jan  1 00:00:00 1970
+01/01/1970 00:00:00}
+
+test clockmod-1.2 {localised formats after [package require tcl::clock]} -body {
+    runFresh {
+	puts [expr {[package require tcl::clock] ne ""}]
+	puts [clock format 0 -format %x -gmt 1]
+	puts [clock scan 01/02/1970 -format %x -gmt 1]
+    }
+} -result {1
+01/01/1970
+86400}
+
+test clockmod-1.3 {a localised format is cached: the same result again} -body {
+    runFresh {
+	foreach i {1 2 3} {
+	    lappend r [clock format 86400 -format %x -gmt 1]
+	}
+	puts $r
+    }
+} -result {01/02/1970 01/02/1970 01/02/1970}
+
+test clockmod-1.4 {localised formats of a locale defined by the script} -body {
+    runFresh {
+	package require msgcat
+	namespace eval ::tcl::clock {
+	    ::msgcat::mcmset xx_clockmod {
+		DATE_FORMAT "%d.%m.%Y"
+		TIME_FORMAT "%H.%M"
+	    }
+	}
+	puts [clock format 0 -format {%x %X} -gmt 1 -locale xx_clockmod]
+	puts [clock scan "02.01.1970 00.00" -format {%x %X} -gmt 1 \
+		-locale xx_clockmod]
+    }
+} -result {01.01.1970 00.00
+86400}
+
+cleanupTests
+return

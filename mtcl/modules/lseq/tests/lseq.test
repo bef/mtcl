@@ -1,0 +1,117 @@
+# Tests for the module "lseq" (package tcl::lseq): loading on first use
+# through the core's [lseq] command and through a compiled [lseq] (the
+# arithSeries instruction), also from child and safe interpreters, and series
+# values that outlive the interpreter that loaded the package. The behaviour
+# itself is covered by the core's lseq.test, listTypes.test and
+# abstractlist.test. The package's functions are found once per process, so
+# each first-use test runs in a new process (tcltest's [interpreter]).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Runs a script in a new process and returns what it writes to stdout; needs
+# [exec] (not with the module exec off).
+testConstraint freshProcess [expr {![catch {exec [interpreter] << exit}]}]
+proc runFresh {script} {
+    set f [makeFile $script lseq-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile lseq-fresh.tcl
+    }
+}
+
+# [lseq] is compiled inline only when the cold compilers are there: the
+# module compile (static or shared). With compile:off, or the part
+# cold_compilers stripped, a compiled [lseq] is a plain command call. With
+# compile:script the compiler is built in but this constraint is false.
+testConstraint inlineLseq [expr {"tcl::compile" in [package names]}]
+
+test lseqmod-1.1 {not loaded at startup} -constraints freshProcess -body {
+    runFresh {
+	puts [expr {[package provide tcl::lseq] ne ""}]
+    }
+} -result 0
+
+test lseqmod-1.2 {first call through [eval]: wrong # args} -constraints freshProcess -body {
+    runFresh {
+	catch {eval lseq} msg
+	puts $msg
+	puts [expr {[package provide tcl::lseq] ne ""}]
+    }
+} -result {wrong # args: should be "lseq n ??op? n ??by? n??"
+1}
+
+test lseqmod-1.3 {first call not compiled (command name in a variable): bad number} -constraints freshProcess -body {
+    runFresh {
+	set cmd lseq
+	catch {$cmd 1 foo} msg
+	puts $msg
+	puts [expr {[package provide tcl::lseq] ne ""}]
+    }
+} -result {expected number but got "foo"
+1}
+
+test lseqmod-2.1 {first call compiled} -constraints freshProcess -body {
+    runFresh {
+	proc p {} {lseq 1 to 5 by 2}
+	puts [p]
+    }
+} -result {1 3 5}
+
+test lseqmod-2.2 {doubles} -constraints freshProcess -body {
+    runFresh {
+	puts [lseq 0 1 0.25]
+    }
+} -result {0.0 0.25 0.5 0.75 1.0}
+
+test lseqmod-2.3 {compiled bad number fails before the package loads; a later call loads it} -constraints {freshProcess inlineLseq} -body {
+    runFresh {
+	proc q {} {lseq 1 x 3}
+	catch q msg
+	puts $msg
+	puts [expr {[package provide tcl::lseq] ne ""}]
+	puts [lseq 3]
+    }
+} -result {expected number but got "x"
+0
+0 1 2}
+
+test lseqmod-3.1 {operations on a series} -constraints freshProcess -body {
+    runFresh {
+	set s [lseq 10 0 -2]
+	puts [list [llength $s] [lindex $s 2] [lrange $s 1 2] [lreverse $s] \
+		[lsearch $s 4] [expr {6 in $s}] "$s"]
+    }
+} -result {6 6 {8 6} {0 2 4 6 8 10} 3 1 {10 8 6 4 2 0}}
+
+test lseqmod-3.2 {a series outlives the child interpreter that loaded the package} -constraints freshProcess -body {
+    runFresh {
+	interp create c
+	set s [c eval {lseq 5}]
+	interp delete c
+	puts [list [llength $s] [lindex $s end] [lreverse $s]]
+    }
+} -result {5 4 {4 3 2 1 0}}
+
+test lseqmod-3.3 {child interpreter} -setup {
+    interp create c
+} -body {
+    c eval {lseq 2 5}
+} -cleanup {
+    interp delete c
+} -result {2 3 4 5}
+
+test lseqmod-3.4 {first use compiled, in a safe interpreter} -constraints freshProcess -body {
+    runFresh {
+	interp create -safe s
+	puts [s eval {proc p {} {lseq 3}; p}]
+	puts [s eval {lseq 1 3}]
+    }
+} -result {0 1 2
+1 2 3}
+
+cleanupTests
+return

@@ -1,0 +1,6 @@
+@/mylib: staged directory mylib is the name of a shared module of the profile
+exit 1
+--- zip
+(none)
+--- file
+(none)
