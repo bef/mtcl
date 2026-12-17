@@ -24,7 +24,11 @@ shopt -s inherit_errexit nullglob extglob
 
 profile=${1:-embedded-slim}
 scratch=$broot/build-buildid-test
-other=$scratch/idcheck-dir/other-name
+other=$scratch/idcheck-dir/m-tree
+# The second build root sorts on the other side of its Tcl tree than the
+# first one does, so that the ID cannot depend on the order of the paths.
+first=$(printf '%s\n' "$broot/build-$profile-host/x" "$tcl_src/generic/x" | sort | head -n1)
+if [[ $first == "$tcl_src"/* ]]; then otherroot=$scratch/idcheck-dir/a-root; else otherroot=$scratch/idcheck-dir/z-root; fi
 
 cleanup() {
 	git -C "$tcl_src" worktree remove --force "$other" 2>/dev/null || true
@@ -41,7 +45,7 @@ buildid() {
 
 cleanup
 rm -rf -- "$scratch"
-mkdir -p -- "${other%/*}" "$scratch/other-root"
+mkdir -p -- "${other%/*}" "$otherroot"
 printf 'puts [::tcl::pkgconfig get buildid]\n' >"$scratch/id.tcl"
 git -C "$tcl_src" worktree add -q --detach "$other" HEAD
 # The commit compiled into tclsh (tclUuid.h) comes from manifest.uuid, which
@@ -52,7 +56,7 @@ git -C "$tcl_src" worktree add -q --detach "$other" HEAD
 (cd -- "$mtcl" && tar -cf - --exclude='./build-*' .) | (cd -- "$other/mtcl" && tar -xf -)
 
 here=$(buildid "$mtcl/tools" "$broot")
-there=$(buildid "$other/mtcl/tools" "$scratch/other-root")
+there=$(buildid "$other/mtcl/tools" "$otherroot")
 if [[ -n $here && $here == "$there" ]]; then
 	printf 'ok buildid %s\n' "$here"
 	cleanup

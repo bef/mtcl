@@ -68,7 +68,7 @@ buildid_compute() {
 			seen[$word]=1
 		done
 	done
-	mapfile -t files < <(printf '%s\n' "${!seen[@]}" | sort)
+	files=("${!seen[@]}")
 	mapfile -t lines < <(buildid_sha256 "${files[@]}")
 	mapfile -t -n1 version < <("${cc[@]}" --version)
 	buildid_paths "$bdir" "$stamp"
@@ -77,6 +77,9 @@ buildid_compute() {
 		buildid_paths "$bdir" "${lines[i]}"
 		lines[i]=$REPLY
 	done
+	# Sorted after the mapping, in the C locale, so that the order does not
+	# depend on where the build directory is or on the user's locale.
+	mapfile -t lines < <(printf '%s\n' "${lines[@]}" | LC_ALL=C sort -k2)
 	line=$(printf '%s\n' "${lines[@]}" "stamp $stamp" \
 		"triple $("${cc[@]}" -dumpmachine)" "compiler ${version[0]-}" | buildid_sha256)
 	REPLY=${line:0:16}
