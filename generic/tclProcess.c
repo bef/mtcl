@@ -35,12 +35,20 @@ typedef struct ProcessInfo {
 				 * number. */
     Tcl_Obj *msg;		/* Error message. */
     Tcl_Obj *error;		/* Error code. */
+    int waiting;		/* A thread waits for the process without
+				 * holding infoTablesMutex; nobody else frees
+				 * the structure meanwhile. */
+    int detached;		/* Taken out of the tables while a thread
+				 * waited (pid reused); that thread frees it. */
 } ProcessInfo;
 
 static Tcl_HashTable infoTablePerPid;
 static Tcl_HashTable infoTablePerResolvedPid;
 static int infoTablesInitialized = 0;	/* 0 means not yet initialized. */
 TCL_DECLARE_MUTEX(infoTablesMutex)
+static Tcl_Condition infoWaitCond = NULL;
+				/* Notified when a thread stops waiting for a
+				 * process without the mutex. */
 
 /*
  * Prototypes for functions defined later in this file:
@@ -50,6 +58,8 @@ static void		InitProcessInfo(ProcessInfo *info, Tcl_Pid pid,
 			    Tcl_Size resolvedPid);
 static void		FreeProcessInfo(ProcessInfo *info);
 static int		RefreshProcessInfo(ProcessInfo *info, int options);
+static ProcessInfo *	WaitProcessInfo(Tcl_Pid pid, int options);
+static void		ForgetProcessInfo(ProcessInfo *info);
 static TclProcessWaitStatus WaitProcessStatus(Tcl_Pid pid, Tcl_Size resolvedPid,
 			    int options, int *codePtr, Tcl_Obj **msgPtr,
 			    Tcl_Obj **errorObjPtr);
@@ -96,6 +106,8 @@ InitProcessInfo(
     info->code = 0;
     info->msg = NULL;
     info->error = NULL;
+    info->waiting = 0;
+    info->detached = 0;
 }
 
 /*
@@ -178,6 +190,117 @@ RefreshProcessInfo(
 
 	return 0;
     }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * WaitProcessInfo --
+ *
+ *	Refresh the info of the process pid. Called with infoTablesMutex held.
+ *	A wait that can block (options without WNOHANG) runs without the
+ *	mutex, so that one long-running child does not stall subprocess
+ *	handling in every other thread. Another thread that wants to wait for
+ *	the same process waits until that wait is over; one that only polls
+ *	(WNOHANG) sees no change meanwhile.
+ *
+ * Results:
+ *	The info of pid, or NULL if pid is not in the table. The caller must
+ *	use ForgetProcessInfo, not just FreeProcessInfo, to free a detached
+ *	info (one that is no longer in the tables).
+ *
+ * Side effects:
+ *	May release and retake infoTablesMutex, and block.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static ProcessInfo *
+WaitProcessInfo(
+    Tcl_Pid pid,		/* Process id. */
+    int options)		/* Options passed to WaitProcessStatus. */
+{
+    Tcl_HashEntry *entry;
+    ProcessInfo *info;
+    TclProcessWaitStatus status;
+    int code = 0;
+    Tcl_Obj *msg = NULL, *error = NULL;
+
+    while (1) {
+	entry = Tcl_FindHashEntry(&infoTablePerPid, pid);
+	if (entry == NULL) {
+	    return NULL;
+	}
+	info = (ProcessInfo *) Tcl_GetHashValue(entry);
+	if (!info->waiting) {
+	    break;
+	}
+	if (options & WNOHANG) {
+	    /*
+	     * Another thread waits for it: no change yet.
+	     */
+
+	    return info;
+	}
+	Tcl_ConditionWait(&infoWaitCond, &infoTablesMutex, NULL);
+    }
+
+    if (info->status != TCL_PROCESS_UNCHANGED || (options & WNOHANG)) {
+	RefreshProcessInfo(info, options);
+	return info;
+    }
+
+    info->waiting = 1;
+    Tcl_MutexUnlock(&infoTablesMutex);
+    status = WaitProcessStatus(info->pid, info->resolvedPid, options, &code,
+	    &msg, &error);
+    Tcl_MutexLock(&infoTablesMutex);
+    info->waiting = 0;
+    info->status = status;
+    if (status != TCL_PROCESS_UNCHANGED) {
+	info->code = code;
+	info->msg = msg;
+	info->error = error;
+	if (msg) {
+	    Tcl_IncrRefCount(msg);
+	}
+	if (error) {
+	    Tcl_IncrRefCount(error);
+	}
+    }
+    Tcl_ConditionNotify(&infoWaitCond);
+    return info;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ForgetProcessInfo --
+ *
+ *	Take an info out of the tables, unless it was detached, and free it.
+ *	Called with infoTablesMutex held.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+ForgetProcessInfo(
+    ProcessInfo *info)		/* Structure to free. */
+{
+    Tcl_HashEntry *entry;
+
+    if (!info->detached) {
+	entry = Tcl_FindHashEntry(&infoTablePerPid, info->pid);
+	if (entry && Tcl_GetHashValue(entry) == info) {
+	    Tcl_DeleteHashEntry(entry);
+	}
+	entry = Tcl_FindHashEntry(&infoTablePerResolvedPid,
+		INT2PTR(info->resolvedPid));
+	if (entry && Tcl_GetHashValue(entry) == info) {
+	    Tcl_DeleteHashEntry(entry);
+	}
+    }
+    FreeProcessInfo(info);
 }
 
 /*
@@ -528,22 +651,39 @@ ProcessStatusObjCmd(
 	* Return a dict with all child process statuses.
 	*/
 
+	Tcl_Pid *pids;
+	Tcl_Size numInfos = 0;
+
+	/*
+	 * Collect the pids first: a blocking wait releases the mutex, and
+	 * the tables may change meanwhile.
+	 */
+
 	dict = Tcl_NewDictObj();
 	Tcl_MutexLock(&infoTablesMutex);
+	pids = (Tcl_Pid *)Tcl_Alloc(
+		(infoTablePerResolvedPid.numEntries + 1) * sizeof(Tcl_Pid));
 	for (entry = Tcl_FirstHashEntry(&infoTablePerResolvedPid, &search);
 		entry != NULL; entry = Tcl_NextHashEntry(&search)) {
 	    info = (ProcessInfo *) Tcl_GetHashValue(entry);
-	    RefreshProcessInfo(info, options);
-
-	    if (info->purge && autopurge) {
+	    pids[numInfos++] = info->pid;
+	}
+	for (i = 0; i < numInfos; i++) {
+	    info = WaitProcessInfo(pids[i], options);
+	    if (info == NULL) {
+		continue;
+	    }
+	    if ((info->purge && autopurge) || info->detached) {
 		/*
 		 * Purge entry.
 		 */
 
-		Tcl_DeleteHashEntry(entry);
-		entry = Tcl_FindHashEntry(&infoTablePerPid, info->pid);
-		Tcl_DeleteHashEntry(entry);
-		FreeProcessInfo(info);
+		if (info->detached) {
+		    Tcl_DictObjPut(NULL, dict,
+			    Tcl_NewIntObj(info->resolvedPid),
+			    BuildProcessStatusObj(info));
+		}
+		ForgetProcessInfo(info);
 	    } else {
 		/*
 		 * Add to result.
@@ -554,6 +694,7 @@ ProcessStatusObjCmd(
 	    }
 	}
 	Tcl_MutexUnlock(&infoTablesMutex);
+	Tcl_Free(pids);
     } else {
 	/*
 	 * Only return statuses of provided processes.
@@ -583,17 +724,22 @@ ProcessStatusObjCmd(
 	    }
 
 	    info = (ProcessInfo *) Tcl_GetHashValue(entry);
-	    RefreshProcessInfo(info, options);
+	    info = WaitProcessInfo(info->pid, options);
+	    if (info == NULL) {
+		continue;
+	    }
 
-	    if (info->purge && autopurge) {
+	    if ((info->purge && autopurge) || info->detached) {
 		/*
 		 * Purge entry.
 		 */
 
-		Tcl_DeleteHashEntry(entry);
-		entry = Tcl_FindHashEntry(&infoTablePerPid, info->pid);
-		Tcl_DeleteHashEntry(entry);
-		FreeProcessInfo(info);
+		if (info->detached) {
+		    Tcl_DictObjPut(NULL, dict,
+			    Tcl_NewIntObj(info->resolvedPid),
+			    BuildProcessStatusObj(info));
+		}
+		ForgetProcessInfo(info);
 	    } else {
 		/*
 		 * Add to result.
@@ -843,7 +989,15 @@ TclProcessCreated(
 	if (entry2) {
 	    Tcl_DeleteHashEntry(entry2);
 	}
-	FreeProcessInfo(info);
+	if (info->waiting) {
+	    /*
+	     * The thread that waits for the old process frees it.
+	     */
+
+	    info->detached = 1;
+	} else {
+	    FreeProcessInfo(info);
+	}
     }
 
     /*
@@ -907,9 +1061,11 @@ TclProcessWait(
     entry = Tcl_FindHashEntry(&infoTablePerPid, pid);
     if (!entry) {
 	/*
-	 * Unknown process, just call WaitProcessStatus and return.
+	 * Unknown process, just call WaitProcessStatus and return. It may
+	 * block, so not with the mutex.
 	 */
 
+	Tcl_MutexUnlock(&infoTablesMutex);
 	result = WaitProcessStatus(pid, TclpGetPid(pid), options, codePtr,
 		msgObjPtr, errorObjPtr);
 	if (msgObjPtr && *msgObjPtr) {
@@ -918,7 +1074,6 @@ TclProcessWait(
 	if (errorObjPtr && *errorObjPtr) {
 	    Tcl_IncrRefCount(*errorObjPtr);
 	}
-	Tcl_MutexUnlock(&infoTablesMutex);
 	return result;
     }
 
@@ -933,12 +1088,24 @@ TclProcessWait(
 	return TCL_PROCESS_UNCHANGED;
     }
 
-    RefreshProcessInfo(info, options);
+    info = WaitProcessInfo(pid, options);
+    if (info == NULL || (info->purge && !info->detached)) {
+	/*
+	 * Purged, or already reported to another thread, while this one
+	 * waited for its turn.
+	 */
+
+	Tcl_MutexUnlock(&infoTablesMutex);
+	return TCL_PROCESS_UNCHANGED;
+    }
     if (info->status == TCL_PROCESS_UNCHANGED) {
 	/*
 	 * No change, stop there.
 	 */
 
+	if (info->detached) {
+	    ForgetProcessInfo(info);
+	}
 	Tcl_MutexUnlock(&infoTablesMutex);
 	return TCL_PROCESS_UNCHANGED;
     }
@@ -964,16 +1131,12 @@ TclProcessWait(
 	Tcl_IncrRefCount(*errorObjPtr);
     }
 
-    if (autopurge) {
+    if (autopurge || info->detached) {
 	/*
 	 * Purge now.
 	 */
 
-	Tcl_DeleteHashEntry(entry);
-	entry = Tcl_FindHashEntry(&infoTablePerResolvedPid,
-		INT2PTR(info->resolvedPid));
-	Tcl_DeleteHashEntry(entry);
-	FreeProcessInfo(info);
+	ForgetProcessInfo(info);
     } else {
 	/*
 	 * Eventually purge. Subsequent calls will return
