@@ -130,6 +130,30 @@ test mathfunc-divmod.10 {divmod: valid args: bignum} {
     divmod 15151515151515151515151515151515151515151515151515151515 \
 	    -4444444444444444444444444444444444444444444444
 } {-3409090910 -4040404040404040404040404040404040402525252525}
+test mathfunc-divmod.11 {divmod: smallest wide integer by -1} {
+    # Used to trap (SIGFPE) in the Tcl_WideInt path.
+    divmod -9223372036854775808 -1
+} {9223372036854775808 0}
+test mathfunc-divmod.12 {divmod: smallest wide integer by -1, unshared} {
+    divmod [expr {-1 << 63}] [expr {-1}]
+} {9223372036854775808 0}
+test mathfunc-divmod.13 {divmod: smallest wide integer by 1 and -2} {
+    list [divmod -9223372036854775808 1] [divmod -9223372036854775808 -2]
+} {{-9223372036854775808 0} {4611686018427387904 0}}
+test mathfunc-divmod.14 {divmod: exact division with a negative quotient} {
+    list [divmod -8 2] [divmod 8 -2] [divmod -6 3] [divmod -7 2] [divmod 7 -2]
+} {{-4 0} {-4 0} {-2 0} {-4 1} {-4 -1}}
+test mathfunc-divmod.15 {divmod agrees with / and %} {
+    set bad {}
+    foreach a {-9 -8 -7 -1 0 1 7 8 9} {
+	foreach b {-4 -3 -2 -1 1 2 3 4} {
+	    if {[divmod $a $b] ne [list [expr {$a / $b}] [expr {$a % $b}]]} {
+		lappend bad $a $b [divmod $a $b]
+	    }
+	}
+    }
+    set bad
+} {}
 
 # erf tests
 test mathfunc-erf.1 {erf: no args} -body {
