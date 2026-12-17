@@ -667,14 +667,35 @@ ClockFmtObj_DupInternalRep(
  * Take and release a reference to a format/scan storage. TclClockScan and
  * TclClockFormat hold one while they walk its tokens, since callbacks may
  * free the format object that owns the storage (or its representation).
+ *
+ * The storage is shared by every thread, so its result size hint
+ * (fmtMinAlloc) is read and raised only under ClockFmtMutex: a hint that
+ * grew between sizing a result buffer and computing its end made the
+ * format write past the buffer. ClockFmtScnStoragePreserve returns the hint.
  */
 
-static inline void
+static inline size_t
 ClockFmtScnStoragePreserve(
     ClockFmtScnStorage *fss)
 {
+    size_t minAlloc;
+
     Tcl_MutexLock(&ClockFmtMutex);
     fss->objRefCount++;
+    minAlloc = fss->fmtMinAlloc;
+    Tcl_MutexUnlock(&ClockFmtMutex);
+    return minAlloc;
+}
+
+static inline void
+ClockFmtScnStorageRaiseMinAlloc(
+    ClockFmtScnStorage *fss,
+    size_t minAlloc)
+{
+    Tcl_MutexLock(&ClockFmtMutex);
+    if (fss->fmtMinAlloc < minAlloc) {
+	fss->fmtMinAlloc = minAlloc;
+    }
     Tcl_MutexUnlock(&ClockFmtMutex);
 }
 
@@ -3458,6 +3479,7 @@ TclClockFormat(
     ClockFormatToken *tok;
     const ClockFormatTokenMap *map;
     char resMem[MIN_FMT_RESULT_BLOCK_ALLOC];
+    size_t minAlloc;
     int ret = TCL_ERROR;
 
     /* get localized format */
@@ -3469,17 +3491,17 @@ TclClockFormat(
 	    || !(tok = fss->fmtTok)) {
 	return TCL_ERROR;
     }
-    ClockFmtScnStoragePreserve(fss);
+    minAlloc = ClockFmtScnStoragePreserve(fss);
 
     /* result container object */
     dateFmt->resMem = resMem;
     dateFmt->resEnd = dateFmt->resMem + sizeof(resMem);
-    if (fss->fmtMinAlloc > sizeof(resMem)) {
-	dateFmt->resMem = (char *)Tcl_AttemptAlloc(fss->fmtMinAlloc);
+    if (minAlloc > sizeof(resMem)) {
+	dateFmt->resMem = (char *)Tcl_AttemptAlloc(minAlloc);
 	if (dateFmt->resMem == NULL) {
 	    goto release;
 	}
-	dateFmt->resEnd = dateFmt->resMem + fss->fmtMinAlloc;
+	dateFmt->resEnd = dateFmt->resMem + minAlloc;
     }
     dateFmt->output = dateFmt->resMem;
     *dateFmt->output = '\0';
@@ -3619,8 +3641,9 @@ TclClockFormat(
 	}
 	/* save last used buffer length */
 	if (dateFmt->resMem != resMem
-		&& fss->fmtMinAlloc < size + MIN_FMT_RESULT_BLOCK_DELTA) {
-	    fss->fmtMinAlloc = size + MIN_FMT_RESULT_BLOCK_DELTA;
+		&& minAlloc < size + MIN_FMT_RESULT_BLOCK_DELTA) {
+	    ClockFmtScnStorageRaiseMinAlloc(fss,
+		    size + MIN_FMT_RESULT_BLOCK_DELTA);
 	}
 	result->bytes[result->length] = '\0';
 	Tcl_SetObjResult(opts->interp, result);

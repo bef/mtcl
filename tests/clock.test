@@ -39280,6 +39280,35 @@ test clock-82.7 {scan with month names containing U+023A and U+2C65} -setup {
     interp delete $i
 } -result {error 946684800 949363200 949363200}
 
+testConstraint testthread [llength [info commands testthread]]
+test clock-82.8 {format in threads with a shared format and growing output} -constraints {
+    testthread
+} -body {
+    # Threads share the parsed format and its hint for the result buffer
+    # size; one that grew the hint while another was between allocating
+    # its buffer and computing its end made that one write past the buffer
+    # (heap-buffer-overflow under ASan).
+    set script {
+	set bad 0
+	for {set k 1} {$k <= 600} {incr k} {
+	    set n [expr {$k * 8 + %T}]
+	    set zone [string repeat A $n]+0
+	    set r [clock format 0 -format "%%Z clock-82.8" -timezone $zone]
+	    if {$r ne "[string repeat A $n] clock-82.8"} {
+		incr bad
+	    }
+	}
+	if {$bad} {
+	    error "$bad wrong results"
+	}
+    }
+    set ids {}
+    for {set t 0} {$t < 8} {incr t} {
+	lappend ids [testthread create -joinable [string map [list %T $t %% %] $script]]
+    }
+    lmap id $ids {testthread join $id}
+} -result {0 0 0 0 0 0 0 0}
+
 # cleanup
 
 rename test {}
