@@ -387,6 +387,8 @@ respectively.
 The overall result of \fBforeachLine\fR is the empty string (assuming no
 errors from I/O or from evaluating the body of the loop); the file will be
 closed prior to the procedure returning.
+Unlike \fBopen\fR, a \fIfilename\fR that starts with \fB|\fR names a file
+in the current directory, never a command pipeline.
 .VE TIP670
 .\" COMMAND: readFile
 .TP
@@ -398,6 +400,8 @@ The second argument says how to read in the file, either as \fBtext\fR
 (as uninterpreted bytes). The default is \fBtext\fR. When read as text, this
 will include any trailing newline.
 The file will be closed prior to the procedure returning.
+Unlike \fBopen\fR, a \fIfilename\fR that starts with \fB|\fR names a file
+in the current directory, never a command pipeline.
 .VE TIP670
 .\" COMMAND: writeFile
 .TP
@@ -410,6 +414,8 @@ The optional second argument says how to write to the file, either as
 If a trailing newline is required, it will need to be provided in
 \fIcontents\fR. The result of this command is the empty string; the file will
 be closed prior to the procedure returning.
+Unlike \fBopen\fR, a \fIfilename\fR that starts with \fB|\fR names a file
+in the current directory, never a command pipeline.
 .VE TIP670
 .SH "VARIABLES"
 .PP

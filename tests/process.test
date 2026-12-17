@@ -332,6 +332,63 @@ test process-7.3 {child killed} -constraints {win} -body {
     tcl::process autopurge 1
 }
 
+# Blocking waits in other threads
+#
+# The process table is shared by every thread. A blocking wait for one
+# child used to hold its mutex, so exec in every other thread stalled until
+# that child exited.
+
+testConstraint testthread [llength [info commands testthread]]
+proc process8Elapsed {script} {
+    set t [clock milliseconds]
+    uplevel 1 $script
+    expr {[clock milliseconds] - $t}
+}
+test process-8.1 {exec waiting in another thread does not stall exec here} -constraints {
+    testthread unix
+} -setup {
+    set id [testthread create -joinable [list exec [interpreter] $path(sleep) 3 > /dev/null]]
+    after 500
+} -body {
+    set ms [process8Elapsed {exec [interpreter] $path(exit) 0}]
+    expr {$ms < 2000 ? "ok" : "exec took $ms ms"}
+} -cleanup {
+    testthread join $id
+    unset id ms
+} -result ok
+test process-8.2 {status -wait in another thread does not stall exec here} -constraints {
+    testthread unix
+} -setup {
+    set pid [exec [interpreter] $path(sleep) 3 &]
+    set id [testthread create -joinable [list tcl::process status -wait $pid]]
+    after 500
+} -body {
+    set ms [process8Elapsed {exec [interpreter] $path(exit) 0}]
+    expr {$ms < 2000 ? "ok" : "exec took $ms ms"}
+} -cleanup {
+    testthread join $id
+    tcl::process purge
+    unset id ms pid
+} -result ok
+test process-8.3 {two threads wait for the same child} -constraints {
+    testthread unix
+} -setup {
+    tcl::process autopurge 0
+    set pid [exec [interpreter] $path(sleep) 1 &]
+    set id [testthread create -joinable [string map [list %P $pid] {
+	if {[lindex [tcl::process status -wait %P] 1] ne "0"} {
+	    error "wrong status"
+	}
+    }]]
+} -body {
+    list [lindex [tcl::process status -wait $pid] 1] [testthread join $id]
+} -cleanup {
+    tcl::process purge
+    tcl::process autopurge 1
+    unset id pid
+} -result {0 0}
+rename process8Elapsed {}
+
 removeFile $path(exit)
 removeFile $path(sleep)
 

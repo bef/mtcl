@@ -27,6 +27,10 @@ proc writeFile {args} {
 	}
     }
 
+    # A name, never a command pipeline: "|x" is the file ./|x
+    if {[string index $filename 0] eq "|"} {
+	set filename ./$filename
+    }
     # Write the file
     set f [open $filename [dict get {text w binary wb} $mode]]
     try {

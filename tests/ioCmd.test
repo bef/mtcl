@@ -4710,6 +4710,53 @@ test iocmd.foreachLine-2.5 "foreachLine procedure: behaviour" -setup {
     removeFile $f
 } -returnCodes error -result {line too long}
 
+# The helpers name files, never command pipelines: a name that starts with
+# "|" is a file in the current directory.
+proc iocmdPipeNameSetup {} {
+    set dir [makeDirectory iocmdPipeName]
+    set ::iocmdPwd [pwd]
+    cd $dir
+    return $dir
+}
+proc iocmdPipeNameCleanup {dir} {
+    cd $::iocmdPwd
+    removeDirectory iocmdPipeName
+}
+test iocmd.pipeName-1.1 "writeFile: a name starting with | is a file" -constraints unix -setup {
+    set dir [iocmdPipeNameSetup]
+} -body {
+    catch {writeFile {|touch pwned} data}
+    lsort [glob -nocomplain -tails -directory $dir *]
+} -cleanup {
+    iocmdPipeNameCleanup $dir
+} -result {{|touch pwned}}
+test iocmd.pipeName-1.2 "readFile: a name starting with | is a file" -constraints unix -setup {
+    set dir [iocmdPipeNameSetup]
+    set f [open [file join $dir {|touch pwned}] w]
+    puts -nonewline $f "File\nContents"
+    close $f
+} -body {
+    list [catch {readFile {|touch pwned}} msg] $msg \
+	[lsort [glob -nocomplain -tails -directory $dir *]]
+} -cleanup {
+    iocmdPipeNameCleanup $dir
+} -result {0 {File
+Contents} {{|touch pwned}}}
+test iocmd.pipeName-1.3 "foreachLine: a name starting with | is a file" -constraints unix -setup {
+    set dir [iocmdPipeNameSetup]
+    set f [open [file join $dir {|touch pwned}] w]
+    puts -nonewline $f "a\nbb"
+    close $f
+} -body {
+    set lines {}
+    list [catch {foreachLine var {|touch pwned} {lappend lines $var}} msg] \
+	$lines [lsort [glob -nocomplain -tails -directory $dir *]]
+} -cleanup {
+    iocmdPipeNameCleanup $dir
+} -result {0 {a bb} {{|touch pwned}}}
+rename iocmdPipeNameSetup {}
+rename iocmdPipeNameCleanup {}
+
 # ### ### ### ######### ######### #########
 
 # ### ### ### ######### ######### #########
