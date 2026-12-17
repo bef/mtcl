@@ -55,7 +55,7 @@ test pkgconfig-2.5 {error: query with to many arguments} {
     set msg
 } {wrong # args: should be "::tcl::pkgconfig subcommand ?arg?"}
 
-# A build ID: only in builds made by modular-tcl's tools/build.sh
+# A build ID: only in builds made by mtcl/tools/build.sh
 # (TCL_HAVE_BUILD_ID), which compile it into the core and its modules.
 testConstraint buildid [expr {![catch {::tcl::pkgconfig get buildid}]}]
 test pkgconfig-3.1 {build ID: 16 hex digits} buildid {

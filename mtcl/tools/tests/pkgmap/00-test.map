@@ -1,0 +1,4 @@
+# Test fragment that the profile pkgmap-test packs into its zip
+# (pkgmap_files): tools/pkgmap-smoke.sh (check zip-source) and
+# tcl/tests/pkgMap.test (pkgmap-6.1) look for its package.
+pkgmaptest 1.0 source pkgmaptest.tcl

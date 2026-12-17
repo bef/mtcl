@@ -1,0 +1,8 @@
+package oddlib 1.0 zip oddlib
+unmapped oddlib 1.0 (file name not safe for a map line)
+--- zip
+oddlib/.package
+oddlib/odd name.tcl
+oddlib/pkgIndex.tcl
+--- file
+(none)

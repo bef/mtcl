@@ -1,0 +1,6 @@
+@/clash/encoding: staged directory encoding is taken by the Tcl library in the zip
+exit 1
+--- zip
+(none)
+--- file
+(none)

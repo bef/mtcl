@@ -1,0 +1,60 @@
+# Tests for the module "unicode" (package tcl::unicode): loading on first
+# use through the core's lazy commands and hooks, also into child and safe
+# interpreters. The behaviour itself is covered by the core's
+# unicodeNormalize.test and grapheme.test. Each test uses a new child
+# interpreter, so the first-use path runs every time.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+test unicode-1.1 {grapheme command loads the module into a safe interpreter} -setup {
+    interp create -safe s
+} -body {
+    list [s eval {::tcl::unsupported::grapheme length "éx"}] \
+	[s eval {package present tcl::unicode}]
+} -cleanup {
+    interp delete s
+} -result {2 1.0}
+test unicode-1.2 {normalization in a safe interpreter} -setup {
+    interp create -safe s
+} -body {
+    string length [s eval {unicode tonfd é}]
+} -cleanup {
+    interp delete s
+} -result 2
+test unicode-1.3 {first call: wrong # args through the ensemble} -setup {
+    interp create c
+} -body {
+    c eval {::tcl::unsupported::grapheme next}
+} -cleanup {
+    interp delete c
+} -returnCodes error -result {wrong # args: should be "::tcl::unsupported::grapheme next string indexVar"}
+test unicode-1.4 {first call keeps errorInfo free of the loading} -setup {
+    interp create c
+} -body {
+    c eval {
+	catch {::tcl::unsupported::grapheme length} msg opts
+	dict get $opts -errorinfo
+    }
+} -cleanup {
+    interp delete c
+} -match glob -result {wrong # args: should be "::tcl::unsupported::grapheme length string"
+    while executing*}
+test unicode-1.5 {grapheme split: string of the abstract list} -setup {
+    interp create c
+} -body {
+    c eval {::tcl::unsupported::grapheme split "a{b} c"}
+} -cleanup {
+    interp delete c
+} -result {a \{ b \} { } c}
+test unicode-1.6 {normalization in a child interpreter} -setup {
+    interp create c
+} -body {
+    expr {[c eval {unicode tonfc "e\u0301"}] eq "\u00e9"}
+} -cleanup {
+    interp delete c
+} -result 1
+
+cleanupTests

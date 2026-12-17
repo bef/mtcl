@@ -1,146 +1,125 @@
-# README:  Tcl
+# mtcl: a modular Tcl 9.1 for small systems
 
-This is the **Tcl 9.1.1** source distribution.
+mtcl is a fork of Tcl (the development branch, 9.1, upstream `main`) that aims at the smallest Tcl interpreter that still loads ordinary Tcl 9 extensions and packages. It is meant for embedded Linux (musl on ARM, MIPS and RISC-V) and also builds on x86_64 and arm64 Linux and on macOS.
 
-You can get any source release of Tcl from [our distribution
-site](https://sourceforge.net/projects/tcl/files/Tcl/).
+Most of the interpreter stays as it is. What changes is that large or rarely used parts of the core can be left out, linked in, or built as a library that is loaded on first use, and that this is decided when Tcl is built. A script does not notice the difference: `regexp`, `clock format` or `oo::class` work as before, whether the code behind them is in `tclsh` or in a module loaded at that moment.
 
-9.1 (in development, daily build)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/linux-build.yml/badge.svg?branch=main)](https://github.com/tcltk/tcl/actions/workflows/linux-build.yml?query=branch%3Amain)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/win-build.yml/badge.svg?branch=main)](https://github.com/tcltk/tcl/actions/workflows/win-build.yml?query=branch%3Amain)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/mac-build.yml/badge.svg?branch=main)](https://github.com/tcltk/tcl/actions/workflows/mac-build.yml?query=branch%3Amain)
-<br>
-9.0 (production release, daily build)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/linux-build.yml/badge.svg?branch=core-9-0-branch)](https://github.com/tcltk/tcl/actions/workflows/linux-build.yml?query=branch%3Acore-9-0-branch)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/win-build.yml/badge.svg?branch=core-9-0-branch)](https://github.com/tcltk/tcl/actions/workflows/win-build.yml?query=branch%3Acore-9-0-branch)
-[![Build Status](https://github.com/tcltk/tcl/actions/workflows/mac-build.yml/badge.svg?branch=core-9-0-branch)](https://github.com/tcltk/tcl/actions/workflows/mac-build.yml?query=branch%3Acore-9-0-branch)
+Upstream's README is kept as [README.upstream.md](README.upstream.md).
 
-## Contents
- 1. [Introduction](#intro)
- 2. [Documentation](#doc)
- 3. [Compiling and installing Tcl](#build)
- 4. [Development tools](#devtools)
- 5. [Tcl newsgroup](#complangtcl)
- 6. [The Tcler's Wiki](#wiki)
- 7. [Mailing lists](#email)
- 8. [Support and Training](#support)
- 9. [Tracking Development](#watch)
- 10. [Thank You](#thanks)
+## Branches
 
-## <a id="intro">1.</a> Introduction
-Tcl provides a powerful platform for creating integration applications that
-tie together diverse applications, protocols, devices, and frameworks.
-When paired with the Tk toolkit, Tcl provides the fastest and most powerful
-way to create GUI applications that run on PCs, Unix, and macOS.
-Tcl can also be used for a variety of web-related tasks and for creating
-powerful command languages for applications.
+| Branch | What it is |
+|--------|------------|
+| `main` | A plain mirror of upstream `main`. Nothing of ours goes here. |
+| `mtcl` | The fork: upstream plus everything below. Upstream is merged in from time to time. |
+| `mtcl-*` | Feature and fix branches, merged into `mtcl` when done. |
 
-Tcl is maintained, enhanced, and distributed freely by the Tcl community.
-Source code development and tracking of bug reports and feature requests
-take place at [core.tcl-lang.org](https://core.tcl-lang.org/).
-Tcl/Tk release and mailing list services are [hosted by
-SourceForge](https://sourceforge.net/projects/tcl/)
-with the Tcl Developer Xchange hosted at
-[www.tcl-lang.org](https://www.tcl-lang.org).
+## How it differs from upstream
 
-Tcl is a freely available open-source package.  You can do virtually
-anything you like with it, such as modifying it, redistributing it,
-and selling it either in whole or in part.  See the file
-`license.terms` for complete information.
+Every change to the core sits behind a preprocessor switch or a Makefile variable that is empty by default. Built with a plain `./configure && make`, `mtcl` gives the same Tcl as upstream, plus the bug fixes below. The build kit in [mtcl/](mtcl/) turns the switches on, one set of choices per profile.
 
-## <a id="doc">2.</a> Documentation
-Extensive documentation is available on our website.
-The home page for this release, including new features, is
-[here](https://www.tcl-lang.org/software/tcltk/9.1.html).
-Detailed release notes can be found at the
-[file distributions page](https://sourceforge.net/projects/tcl/files/Tcl/)
-by clicking on the relevant version.
+**Modules.** Eleven parts of the core can be split off into modules. Each one is compiled from the unchanged upstream sources. With `-DTCL_MOD_<NAME>` the core keeps only the commands' entry points (in a small replacement file, `generic/tcl*Core.c`, or behind `#ifdef`s in the original file), and the rest goes into a package that is either linked into `tclsh` (static) or a shared library that is loaded the first time a script needs it:
 
-Information about Tcl itself can be found at the [Developer
-Xchange](https://www.tcl-lang.org/about/).
-There have been many Tcl books on the market.  Many are mentioned in
-[the Wiki](https://wiki.tcl-lang.org/_/ref?N=25206).
+| Module | Package | What it holds |
+|--------|---------|---------------|
+| `clock` | `tcl::clock` | the format and scan engine behind `clock format`, `scan` and `add` |
+| `compile` | `tcl::compile` | the bytecode compilers of rarely used commands (`generic/tclCompLean.h`) |
+| `encoding` | `tcl::encoding` | reading encoding files, the table and escape encodings (the core keeps utf-8, iso8859-1, utf-16/32 and ucs-2) |
+| `exec` | `tcl::exec` | `exec`, `open "\|..."` and `tcl::process` (the core keeps `chan pipe` and `pid`) |
+| `lseq` | `tcl::lseq` | `lseq` and arithmetic series values |
+| `oo` | `tcl::oo` | TclOO |
+| `refchan` | `tcl::refchan` | reflected channels and transforms (`chan create`, `chan push`) |
+| `regexp` | `tcl::regexp` | the regex engine and the `Tcl_RegExp*` API behind `regexp`, `regsub` and the `-regexp` options |
+| `socket` | `tcl::socket` | the `socket` command (the core keeps the TCP channel driver) |
+| `unicode` | `tcl::unicode` | utf8proc: normalisation and the grapheme commands (the core keeps character classes and case mappings in a 23 kB table) |
+| `zlib` | `tcl::zlib` | the `zlib` command and deflate (the core keeps inflate, which zipfs needs) |
 
-The complete set of reference manual entries for Tcl 9.1 is [online,
-here](https://www.tcl-lang.org/man/tcl9.1/).
+A core module is tied to the core it was built with by a build ID (`::tcl::pkgconfig get buildid`). Installed copies go to `lib/tcl9.1/core-<build id>/`, so several builds can share one prefix, and a module from another build is refused rather than loaded.
 
-### <a id="doc.unix"></a> Unix man pages
-The `doc` subdirectory in this release contains a complete set of
-reference manual entries for Tcl.  Files with extension "`.1`" are for
-programs (for example, `tclsh.1`); files with extension "`.3`" are for C
-library procedures; and files with extension "`.n`" describe Tcl
-commands.  The file "`doc/Tcl.n`" gives a quick summary of the Tcl
-language syntax.  To print any of the man pages on Unix, cd to the
-"doc" directory and invoke your favorite variant of troff using the
-normal -man macros, for example
+**Parts that can be removed.** `-DTCL_NO_ASSEMBLER`, `TCL_NO_DISASSEMBLER`, `TCL_NO_OPTIMIZER`, `TCL_NO_ICU` and `TCL_NO_HISTORY` leave out `tcl::unsupported::assemble`, the disassembler, the bytecode optimiser, the ICU bridge and `history`.
 
-		groff -man -Tpdf Tcl.n >output.pdf
+**Package map.** With `-DTCL_PKGMAP` the core finds packages without the script machinery of `package unknown`, which costs about 300 kB of heap the first time it runs. Core and static modules are registered from C. Other packages are listed in map fragments, plain text files with one line per package (`<package> <version> load|source <file> [prefix]`):
 
-to print Tcl.n to PDF.  If Tcl has been installed correctly and your "man" program
-supports it, you should be able to access the Tcl manual entries using the
-normal "man" mechanisms, such as
+    json 1.3.5 source tcllib-json/json.tcl
+    hashes 1.0 load /usr/lib/hashes1.0/libhashes.so Hashes
 
-		man Tcl
+The core reads the fragments in `pkgmap.d/` inside the attached zip and in one directory outside it (`::tcl::pkgconfig get pkgmapdir,install`, or the directories in `TCL_PKGMAP_PATH`). A package that no fragment names is still found through `pkgIndex.tcl` as before.
 
-## <a id="build">3.</a> Compiling and installing Tcl
-There are brief notes in the `unix/README`, `win/README`, and `macosx/README`
-about compiling on these different platforms.  There is additional information
-about building Tcl from sources
-[online](https://www.tcl-lang.org/doc/howto/compile.html).
+**Smaller library archive.** The Makefile variables `ZIP_EXCLUDE` (leave groups of files out of the zip attached to `tclsh`) and `ZIP_OVERLAY` (copy directories over it) trim the script library. `library/minimal/` holds a smaller `init.tcl` for such builds.
 
-## <a id="news">4.</a> News feeds
+**Memory.** `-DTCL_THREAD_ALLOC_OBJS_ONLY` uses the system `malloc` for everything except the per-thread `Tcl_Obj` caches, in place of the threaded "zippy" allocator, which accounted for about a third of the heap of a small script. `-DTCL_REGEXP_CACHE_SIZE=<n>` sets how many compiled regular expressions each interpreter keeps.
 
-You can keep up with the latest happenings in the Tcl world via
-[fosstodon](https://fosstodon.org/@tcl_tk) or
-[X](https://twitter.com/TclLang) feeds.
+**Bug fixes.** About 150 memory and security bugs fixed, most of them reachable from a safe interpreter: channel stacks and reflected channels, traces on deleted commands, TclOO, the regex engine, `binary`, `glob`, `zipfs` archive checks and more. Each fix comes with a test. Some of them may turn up upstream later.
 
-## <a id="complangtcl">5.</a> Tcl newsgroup
-There is a USENET newsgroup, "`comp.lang.tcl`", intended for the exchange of
-information about Tcl, Tk, and related applications.  The newsgroup is a
-great place to ask general information questions.  For bug reports, please
-see the "Support and bug fixes" section below.
+## What goes on here
 
-## <a id="wiki">6.</a> Tcl'ers Wiki
-There is a [wiki-based open community site](https://wiki.tcl-lang.org/)
-covering all aspects of Tcl/Tk.
+This repository holds the changes to Tcl itself and, under [mtcl/](mtcl/), the kit that builds it: profiles, the modules, the SDK for C modules and the scripts that build, test, install and run a profile. Changes come in on `mtcl-*` branches, which are merged once their tests pass. Planned or in progress:
 
-It is dedicated to the Tcl programming language and its extensions.  A
-wealth of useful information can be found there.  It contains code
-snippets, references to papers, books, and FAQs, as well as pointers to
-development tools, extensions, and applications.  You can also recommend
-additional URLs by editing the wiki yourself.
+- C versions of Tcl's script libraries, after `msgcat` and the package lookup above;
+- slim C ports of tcllib packages, in the [tcllib fork](https://github.com/bef/tcllib) (`slim/`, branch `mtcl`);
+- the cross targets (Bootlin musl toolchains under qemu-user) and measurements per target.
 
-## <a id="email">7.</a> Mailing lists
-Several mailing lists are hosted at SourceForge to discuss development or use
-issues (like Macintosh and Windows topics).  For more information and to
-subscribe, visit [here](https://sourceforge.net/projects/tcl/) and go to the
-Mailing Lists page.
+## Quickstart
 
-## <a id="support">8.</a> Support and Training
-We are very interested in receiving bug reports, patches, and suggestions for
-improvements.  We prefer that you send this information to us as tickets
-entered into [our issue tracker](https://core.tcl-lang.org/tcl/reportlist).
+You need bash 5.1 or later, a C compiler, make and Info-ZIP `zip`. Clone this fork and, beside it, the tcllib fork (only needed for tcllib packages and the slim C ports):
 
-We will log and follow-up on each bug, although we cannot promise a
-specific turn-around time.  Enhancements may take longer and may not happen
-at all unless there is widespread support for them (we're trying to
-slow the rate at which Tcl/Tk turns into a kitchen sink).  It's very
-difficult to make incompatible changes to Tcl/Tk at this point, due to
-the size of the installed base.
+    git clone -b mtcl https://github.com/bef/mtcl tcl
+    git clone -b mtcl https://github.com/bef/tcllib tcllib
+    cd tcl/mtcl
 
-The Tcl community is too large for us to provide much individual support for
-users.  If you need help we suggest that you post questions to `comp.lang.tcl`
-or ask a question on [Stack
-Overflow](https://stackoverflow.com/questions/tagged/tcl).  We read the
-newsgroup and will attempt to answer esoteric questions for which no one else
-is likely to know the answer.  In addition, see the wiki for [links to other
-organizations](https://wiki.tcl-lang.org/training) that offer Tcl/Tk training.
+A **drop-in Tcl for a normal Linux system** (profile `distro`): shared `libtcl`, the script library as plain files, every module a shared library.
 
-## <a id="watch">9.</a> Tracking Development
-Tcl is developed in public.  You can keep an eye on how Tcl is changing at
-[core.tcl-lang.org](https://core.tcl-lang.org/).
+    tools/build.sh -p distro
+    tools/install.sh -p distro -d "$PWD/build-stage"    # without -d: into the configured prefix
 
-## <a id="thanks">10.</a> Thank You
-We'd like to express our thanks to the Tcl community for all the
-helpful suggestions, bug reports, and patches we have received.
-Tcl/Tk has improved vastly and will continue to do so with your help.
+An **embedded build** (profile `embedded-slim`): a single `tclsh` with the trimmed library attached as a zip, `msgcat` and `clock` linked in, the other modules shared beside it.
+
+    tools/build.sh -p embedded-slim
+    tools/run.sh -p embedded-slim script.tcl       # any Tcl script of yours
+    tools/test.sh -p embedded-slim                # the Tcl test suite
+
+Builds go to `build-<profile>-host/` in `mtcl/`, or below `MTCL_BUILD_ROOT` if you set it. With [just](https://github.com/casey/just) installed, `just build embedded-slim` does the same. `-t linux-musl-arm64` (and `-armv7`, `-mipsel`, `-riscv64`) cross-builds once the Bootlin toolchains are in `/opt/bootlin`; [mtcl/README.md](mtcl/README.md) has the details.
+
+### Choosing modules
+
+A profile is a short file in `mtcl/config/`. It starts from another profile and says how each module is built:
+
+    # mtcl/config/my-device.conf
+    base = embedded-slim
+    modules += regexp:static oo:off socket:off
+
+The modes are `static` (linked into `tclsh`), `shared` (a library beside it, loaded on first use), `off` (left out) and `script` (the upstream build, nothing split off). A later entry for the same module wins, so `+=` changes only the modules it names.
+
+### Adding tcllib packages
+
+The key `packages` takes tcllib packages by name, or a directory or file of your own, and puts each one into the zip or beside `tclsh`:
+
+    base = embedded-slim
+    pkgmap = yes
+    packages = json uri cmdline:file      # zip is the default; :file puts it beside tclsh
+
+That is the profile `embedded-tcllib`. The build adds what those packages require from tcllib, writes their map fragment, loads each one once to check it, and `tools/test.sh` runs tcllib's own tests against them. Where a slim C port exists in the tcllib fork, select it as a module and the build leaves the tcllib script version out:
+
+    modules += hashes:static      # md5, sha1, sha256 and crc32 in C
+
+### Your own modules and profiles
+
+They don't have to live in this checkout. `MTCL_MODULE_PATH` and `MTCL_CONFIG_PATH` name directories (separated by `:`) that are searched before `mtcl/modules/` and `mtcl/config/`, and a profile there can start from a built-in one. A module is a directory with a `module.conf` and its C files; `mtcl/modules/hello/` is the template, and [mtcl/sdk/README.md](mtcl/sdk/README.md) explains the keys. From `tcl/mtcl`, a copy of it as the module `greet` and a profile that builds it:
+
+    mkdir -p ../../own/modules ../../own/config
+    cp -R modules/hello ../../own/modules/greet
+    cd ../../own/modules/greet
+    mv hello.c greet.c && mv tests/hello.test tests/greet.test
+    sed -i -e s/hello/greet/g -e s/Hello/Greet/g module.conf greet.c tests/greet.test
+    cd ../../../tcl/mtcl
+    printf 'base = embedded-slim\nmodules += greet:shared\n' >../../own/config/my-dev.conf
+    export MTCL_MODULE_PATH=$PWD/../../own/modules MTCL_CONFIG_PATH=$PWD/../../own/config
+    tools/build.sh -p my-dev
+    echo 'package require greet; puts [greet::greet]' >../../own/greet.tcl
+    tools/run.sh -p my-dev ../../own/greet.tcl
+
+(On macOS, `sed -i ''` instead of `sed -i`.) Built `shared`, a module gets a map fragment of its own, so the first `package require` loads it without a scan. Built `static`, it is registered with the core and costs nothing until it is required. Any stubs-enabled Tcl 9 extension also loads with `load` as usual.
+
+## Licence
+
+The same as Tcl's: see [license.terms](license.terms).

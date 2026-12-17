@@ -1,0 +1,4 @@
+ok1 1.0 source ok1.tcl
+foo 1.0 source xÿ.tcl
+ok2 2.0 source ok2.tcl
+bad 1.0 run x.tcl

@@ -1,0 +1,17 @@
+bad-brace.map:2: malformed list: unmatched open brace in list
+bad-core-alias.map:1: names core package TclOO
+bad-core-alias.map:2: names core package Tcl
+bad-core-alias.map:3: names core package tcl
+bad-core-module.map:1: names core module tcl::regexp
+bad-empty-file.map:1: empty file name
+bad-keyword.map:1: unknown keyword "run" (load or source)
+bad-load-extra.map:1: expected 4 or 5 words, got 6
+bad-load-suffix.map:1: load file data.bin has no .so suffix
+bad-missing-file.map:1: no such file: ./nonexistent.tcl
+bad-one-word.map:1: expected 4 or 5 words, got 1
+bad-source-extra.map:1: source takes exactly 4 words, got 5
+bad-source-no-file.map:1: expected 4 or 5 words, got 3
+bad-two-words.map:1: expected 4 or 5 words, got 2
+bad-utf8.map:2: invalid UTF-8
+bad-utf8.map:4: unknown keyword "run" (load or source)
+bad-version.map:1: invalid version "notaversion"

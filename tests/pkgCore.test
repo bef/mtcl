@@ -1,4 +1,4 @@
-# Tests for the core modules of a modular-tcl build (modules with
+# Tests for the core modules of an mtcl build (modules with
 # core_cflags that are static or shared): the core registers a [package
 # ifneeded] entry for each shared core module in C at startup
 # (TclRegisterCoreModules), requires them by their exact version and
@@ -27,7 +27,7 @@ if {"::tcltest" ni [namespace children]} {
     namespace import -force ::tcltest::*
 }
 
-# A build with core modules (tools/build.sh, TCL_HAVE_CORE_MODULES) that
+# A build with core modules (mtcl/tools/build.sh, TCL_HAVE_CORE_MODULES) that
 # has tcl::regexp as one.
 testConstraint coreModules [expr {
     ![catch {::tcl::pkgconfig get coremodules} m] && "tcl::regexp" in $m
@@ -74,9 +74,9 @@ proc runCore {script {envChanges {}}} {
     }
 }
 
-# msgcat is a static module (tools/build.sh, msgcat:static), and the core
+# msgcat is a static module (mtcl/tools/build.sh, msgcat:static), and the core
 # has the code for static packages (TCL_HAVE_STATIC_PACKAGES, which
-# tools/build.sh sets for a profile with a static module).
+# mtcl/tools/build.sh sets for a profile with a static module).
 testConstraint staticMsgcatLoaded [expr {[testConstraint freshProcess] && ![catch {
     runCore {package require msgcat; puts [expr {{{} Msgcat} in [info loaded]}]}
 } r] && $r eq "1"}]

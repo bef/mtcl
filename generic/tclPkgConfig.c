@@ -126,7 +126,7 @@
 #endif
 
 /*
- * The build ID (modular-tcl's tools/build.sh): a hash of what the core is
+ * The build ID (mtcl/tools/build.sh): a hash of what the core is
  * built from. Modules that use the core's internal structures compare it
  * with their own (AssocData TCL_BUILD_ID_KEY) and refuse another core.
  */
@@ -136,7 +136,7 @@
 #endif
 
 /*
- * The core modules of the build (modular-tcl's tools/build.sh, which writes
+ * The core modules of the build (mtcl/tools/build.sh, which writes
  * tclCoreModules.h): their package names, for scripts and tests.
  */
 

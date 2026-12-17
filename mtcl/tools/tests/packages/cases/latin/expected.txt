@@ -1,0 +1,8 @@
+package latin 1.0 file latin
+unmapped latin 1.0 (index script sources with an encoding other than utf-8)
+--- zip
+(none)
+--- file
+latin/.package
+latin/latin.tcl
+latin/pkgIndex.tcl

@@ -1,0 +1,6 @@
+@/mylib/mylib.tcl: not <name>-<version>.tm
+exit 1
+--- zip
+(none)
+--- file
+(none)

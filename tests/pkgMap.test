@@ -1,4 +1,4 @@
-# Tests for the package map of a modular-tcl build (TCL_PKGMAP,
+# Tests for the package map of an mtcl build (TCL_PKGMAP,
 # tclPkgMap.c): Tcl_Init reads map fragments before init.tcl runs and
 # registers a [package ifneeded] entry for each valid line. A fragment is a
 # file whose name ends in ".map"; each line is a Tcl list
@@ -23,7 +23,7 @@ if {"::tcltest" ni [namespace children]} {
     namespace import -force ::tcltest::*
 }
 
-# A build with the package map (tools/build.sh, pkgmap = yes).
+# A build with the package map (mtcl/tools/build.sh, pkgmap = yes).
 testConstraint pkgmap [expr {![catch {::tcl::pkgconfig get pkgmapdir,install}]}]
 # A build with core modules that has tcl::regexp as one.
 testConstraint coreModules [expr {
@@ -70,7 +70,7 @@ proc runShell {script {envChanges {}}} {
     }
 }
 
-# msgcat is a static module (tools/build.sh, msgcat:static), and the core
+# msgcat is a static module (mtcl/tools/build.sh, msgcat:static), and the core
 # has the code for static packages (TCL_HAVE_STATIC_PACKAGES).
 testConstraint staticMsgcat [expr {[testConstraint freshProcess]
     && ![catch {::tcl::pkgconfig get staticpackages} r] && $r && ![catch {
@@ -79,7 +79,7 @@ testConstraint staticMsgcat [expr {[testConstraint freshProcess]
 
 # The library of a fresh shell (TCL_LIBRARY unset, so its attached zip)
 # has the test fragment that the profile pkgmap-test packs into the zip's
-# pkgmap.d (tools/tests/pkgmap/00-test.map). Checked by the file, not by
+# pkgmap.d (mtcl/tools/tests/pkgmap/00-test.map). Checked by the file, not by
 # the entry it yields, so that pkgmap-6.1 fails when the reader does not
 # read it.
 testConstraint pkgmapTestZip [expr {[testConstraint freshProcess] && ![catch {

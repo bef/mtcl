@@ -1,0 +1,6 @@
+@/mylib: staged directory mylib already exists and was not staged by packages.tcl
+exit 1
+--- zip
+(none)
+--- file
+mylib/keep

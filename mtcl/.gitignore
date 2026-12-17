@@ -1,0 +1,8 @@
+# Build directories (MTCL_BUILD_ROOT defaults to this directory)
+/build-*/
+# The Tcl tree's .gitignore hides these; here they are sources and fixtures.
+!config/exports/*
+!tools/tests/**/*.so
+!tools/tests/**/
+!modules/**/Makefile
+!sdk/**

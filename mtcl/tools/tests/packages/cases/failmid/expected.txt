@@ -1,0 +1,10 @@
+OUT/file/badidx/pkgIndex.tcl: broken
+exit 1
+--- zip
+(none)
+--- file
+badidx/.package
+badidx/pkgIndex.tcl
+mylib/.package
+mylib/mylib.tcl
+mylib/pkgIndex.tcl

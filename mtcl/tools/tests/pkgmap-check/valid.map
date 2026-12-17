@@ -1,0 +1,7 @@
+# a valid fragment
+
+ok1 1.0 source ok1.tcl
+ok2 2.0 load ok2.so Ok2
+ok3 3.0 load ok3.so
+   # indented comment
+  ok4 1.0 source {ok1.tcl}  

@@ -1,0 +1,42 @@
+# Tests for the template module "hello".
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+package require hello 1.0
+
+test hello-1.1 {greet without a name} {
+    hello::greet
+} {Hello, world!}
+test hello-1.2 {greet with a name} {
+    hello::greet Tcl
+} {Hello, Tcl!}
+test hello-1.3 {greet: wrong # args} -body {
+    hello::greet a b
+} -returnCodes error -result {wrong # args: should be "hello::greet ?name?"}
+test hello-1.4 {greet: error code} -body {
+    catch {hello::greet ""} msg opts
+    list $msg [dict get $opts -errorcode]
+} -result {{empty name} {HELLO EMPTY}}
+test hello-2.1 {count is per interpreter} -setup {
+    interp create child
+    child eval {package require hello}
+} -body {
+    set before [hello::count]
+    hello::greet
+    list [expr {[hello::count] - $before}] [child eval hello::count]
+} -cleanup {
+    interp delete child
+} -result {1 0}
+test hello-2.2 {commands are exported} -setup {
+    namespace eval ::hellotest {namespace import ::hello::*}
+} -body {
+    ::hellotest::greet x
+} -cleanup {
+    namespace delete ::hellotest
+} -result {Hello, x!}
+
+cleanupTests
+return

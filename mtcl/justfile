@@ -1,0 +1,49 @@
+# Standard tasks for an mtcl build. The recipes only call tools/;
+# all build logic lives there, so everything also works without just.
+# Build directories go to $MTCL_BUILD_ROOT (default: this directory).
+# Run `just` (or `just --list`) for an overview.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+profile := "baseline"
+target := "host"
+
+# List the recipes
+default:
+    @just --list
+
+# Configure and build tclsh into build-<profile>-<target>/
+build profile=profile target=target:
+    tools/build.sh -p {{profile}} -t {{target}}
+
+# Run the Tcl test suite (qemu-user for cross targets); extra arguments go to tcltest, e.g. just test baseline host -file 'string*'
+[positional-arguments]
+test profile=profile target=target *testflags: (build profile target)
+    tools/test.sh -p "$1" -t "$2" -- "${@:3}"
+
+# The same with the slow tests (config/slow-tests.conf), for the final review of a milestone
+[positional-arguments]
+test-all profile=profile target=target *testflags: (build profile target)
+    tools/test.sh -p "$1" -t "$2" -a -- "${@:3}"
+
+# Install a profile without zipfs (distro, distro-test) like Tcl's make install, with its core modules in core-<build id>/; destdir is optional
+install profile=profile target=target destdir="":
+    tools/install.sh -p {{profile}} -t {{target}} {{ if destdir != "" { "-d " + destdir } else { "" } }}
+
+# The test suite and module tests against the installed tree (after just install)
+[positional-arguments]
+test-installed profile=profile target=target *testflags:
+    tools/test.sh -p "$1" -t "$2" -i -- "${@:3}"
+
+# Run tclsh for a build (through qemu-user on cross targets), e.g. just run lean linux-musl-arm64 script.tcl
+[positional-arguments]
+run profile=profile target=target *args: (build profile target)
+    tools/run.sh -p "$1" -t "$2" "${@:3}"
+
+# Remove one build directory
+clean profile=profile target=target:
+    rm -rf -- "${MTCL_BUILD_ROOT:-.}/build-{{profile}}-{{target}}"
+
+# Remove all build directories
+distclean:
+    rm -rf -- "${MTCL_BUILD_ROOT:-.}"/build-*/

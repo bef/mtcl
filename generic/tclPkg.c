@@ -2678,8 +2678,8 @@ TclIsStaticPackage(
 
 #ifdef TCL_HAVE_CORE_MODULES
 /*
- * The core modules of this build (tclCoreModules.h, written by modular-tcl's
- * tools/build.sh), ended by an entry without a package.
+ * The core modules of this build (tclCoreModules.h, written by
+ * mtcl/tools/build.sh), ended by an entry without a package.
  */
 
 #include "tclCoreModules.h"
@@ -2766,7 +2766,7 @@ ExistingDir(
  *	it. The first of these that is a directory: the environment variable
  *	TCL_CORE_MODULE_DIR (a build tree, whose pkgs/ has that layout);
  *	core-<build ID> in [info library], unless the library is in zipfs
- *	(modular-tcl's tools/install.sh puts the modules there); core-<build
+ *	(mtcl/tools/install.sh puts the modules there); core-<build
  *	ID> in the configured install directory of the script library (the
  *	modules belong to the binary, while TCL_LIBRARY may point at another
  *	script library, such as the source tree's in TEA's make test).

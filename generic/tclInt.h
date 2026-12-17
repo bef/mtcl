@@ -3926,7 +3926,7 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 
 #ifdef TCL_HAVE_BUILD_ID
 /*
- * The build ID (modular-tcl's tools/build.sh, tclBuildId.h), kept as
+ * The build ID (mtcl/tools/build.sh, tclBuildId.h), kept as
  * interpreter AssocData under this key (tclPkgConfig.c).
  */
 
@@ -3935,8 +3935,8 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 
 #ifdef TCL_HAVE_STATIC_PACKAGES
 /*
- * Packages linked into the application (modular-tcl's static modules,
- * tools/build.sh sets TCL_HAVE_STATIC_PACKAGES for a profile with one):
+ * Packages linked into the application (mtcl's static modules,
+ * mtcl/tools/build.sh sets TCL_HAVE_STATIC_PACKAGES for a profile with one):
  * TclRegisterStaticPackage records one for the process, before or after the
  * first interpreter exists; TclRegisterStaticPackages defines their
  * [package ifneeded] entries in an interpreter; TclIsStaticPackage looks
@@ -3955,7 +3955,7 @@ MODULE_SCOPE void	TclRegisterStaticPackages(Tcl_Interp *interp);
 
 #ifdef TCL_HAVE_CORE_MODULES
 /*
- * The core modules of this build (modular-tcl's tools/build.sh, which
+ * The core modules of this build (mtcl/tools/build.sh, which
  * writes their table to tclCoreModules.h): modules built from the core's
  * sources, static or shared. The core registers the [package ifneeded]
  * entries of the shared ones and requires them by their exact version
@@ -3978,7 +3978,7 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 
 #ifdef TCL_PKGMAP
 /*
- * The package map (modular-tcl's profile key pkgmap): Tcl_Init reads the map
+ * The package map (the mtcl profile key pkgmap): Tcl_Init reads the map
  * fragments, the *.map files in pkgmap.d of a library in zipfs and in the
  * directories of env(TCL_PKGMAP_PATH) or else TCL_PKGMAP_DIR, and registers
  * a [package ifneeded] entry for each line (tclPkgMap.c). The default of

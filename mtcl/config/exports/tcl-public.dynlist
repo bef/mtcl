@@ -1,0 +1,7 @@
+/* Symbols a static tclsh exports for extensions that call Tcl directly,
+   without stubs (GNU ld --dynamic-list). Stubs extensions need none of them.
+   Everything else (internal Tcl*, Tclp*, utf8proc, zlib) stays local. */
+{
+	Tcl_*;
+	TclBN_*;
+};

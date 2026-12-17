@@ -1,0 +1,170 @@
+# Tests for the module "regexp" (package tcl::regexp): loading on the first
+# pattern through each of the core's users of the Tcl_RegExp* API, also
+# from child and safe interpreters, and patterns that the bytecode compiler
+# turns into glob patterns, which don't load the package. The behaviour
+# itself is covered by the core's reg.test, regexp.test, regexpComp.test and
+# the -regexp tests of lsearch, switch, var and zipfs. The package's
+# functions are found once per process, so each first-use test runs in a new
+# process (tcltest's [interpreter]).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+testConstraint testobj [llength [info commands testobj]]
+
+# [regexp] turns a literal pattern into a glob match only when its inline
+# compiler is there, one of the cold set: the module compile (static or
+# shared). With compile:off, or the part cold_compilers stripped, a compiled
+# [regexp] is a plain command call and loads the package. With
+# compile:script the compiler is built in but this constraint is false.
+testConstraint inlineRegexp [expr {"tcl::compile" in [package names]}]
+
+# Runs a script in a new process and returns what it writes to stdout.
+proc runFresh {script} {
+    set f [makeFile $script regexp-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile regexp-fresh.tcl
+    }
+}
+
+# The script prefix that reports whether the package is loaded.
+set loaded {proc loaded {} {expr {[package provide tcl::regexp] ne ""}}}
+
+test regexpmod-1.1 {not loaded at startup} -body {
+    runFresh "$loaded; puts \[loaded\]"
+} -result 0
+
+test regexpmod-1.2 {first use: [regexp] loads the package} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	puts [regexp {a(b+)c} xxabbbcyy m s]
+	puts [list %LIT%m %LIT%s [loaded]]
+    }]"
+} -result {1
+abbbc bbb 1}
+
+test regexpmod-1.3 {first use: a bad pattern loads the package, then fails} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	puts [catch {regexp {a(} x} msg]
+	puts [list %LIT%msg $::errorCode [loaded]]
+    }]"
+} -result {1
+{cannot compile regular expression pattern: parentheses () not balanced} {REGEXP REG_EPAREN {parentheses () not balanced}} 1}
+
+test regexpmod-1.4 {first use: [regsub]} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	puts [regsub -all {o+} foooboo 0]
+	puts [loaded]
+    }]"
+} -result {f0b0
+1}
+
+test regexpmod-1.5 {first use: [lsearch -regexp] (compiles without an interpreter first)} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	puts [lsearch -all -regexp {apple banana cherry} {^b.n|rr}]
+	puts [loaded]
+    }]"
+} -result {1 2
+1}
+
+test regexpmod-1.6 {first use: [lsearch -regexp] with a bad pattern} -body {
+    runFresh {
+	puts [catch {lsearch -regexp {a b} {a(}} msg]
+	puts $msg
+    }
+} -result {1
+cannot compile regular expression pattern: parentheses () not balanced}
+
+test regexpmod-1.7 {first use: [switch -regexp] in a procedure} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	proc p {s} {
+	    switch -regexp -matchvar m -- %LIT%s {
+		{^a(.)c$} {return [lindex %LIT%m 1]}
+		default {return none}
+	    }
+	}
+	puts [list [p abc] [p xyz] [loaded]]
+    }]"
+} -result {b none 1}
+
+test regexpmod-1.8 {first use: [array names -regexp]} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	array set A {x1 1 y2 2 x3 3}
+	puts [list [lsort [array names A -regexp {^x}]] [loaded]]
+    }]"
+} -result {{x1 x3} 1}
+
+test regexpmod-1.9 {first use: a pattern from a variable, at run time} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	set re {(\d+)-(\d+)}
+	puts [list [regexp -inline %LIT%re a12-34b] [loaded]]
+    }]"
+} -result {{12-34 12 34} 1}
+
+test regexpmod-2.1 {patterns compiled to glob patterns don't load the package} -constraints inlineRegexp -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	proc p {s} {
+	    list [regexp {^abc} %LIT%s] [regexp {xyz} %LIT%s] \
+		[switch -regexp -- %LIT%s {^ab {expr 1}}]
+	}
+	puts [list [p abcxyz] [loaded]]
+    }]"
+} -result {{1 1 1} 0}
+
+test regexpmod-2.2 {a glob-compiled pattern, then a real one} -constraints inlineRegexp -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	proc p {s} {regexp {^abc} %LIT%s}
+	proc q {s} {regexp {^a+c} %LIT%s}
+	puts [list [p abc] [loaded] [q aac] [loaded]]
+    }]"
+} -result {1 0 1 1}
+
+test regexpmod-3.1 {first use in a child interpreter} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	set i [interp create]
+	puts [interp eval %LIT%i {regexp -inline {\d+} abc123}]
+	puts [list [loaded] [interp eval %LIT%i {expr {[package provide tcl::regexp] ne ""}}]]
+	puts [regexp {b+} abbc]
+    }]"
+} -result {123
+0 1
+1}
+
+test regexpmod-3.2 {first use in a safe interpreter loads through its parent} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	set i [interp create -safe]
+	puts [interp eval %LIT%i {regsub -all {[aeiou]} education _}]
+	puts [interp eval %LIT%i {lsearch -regexp {x yy zzz} {^z+$}}]
+    }]"
+} -result {_d_c_t__n
+2}
+
+test regexpmod-3.3 {a safe grandchild of a safe interpreter} -body {
+    runFresh "$loaded\n[string map {%LIT% $} {
+	set i [interp create -safe]
+	interp eval %LIT%i {set j [interp create -safe]}
+	puts [interp eval %LIT%i {interp eval %LIT%j {regexp {^(a|b)+$} abba}}]
+    }]"
+} -result 1
+
+test regexpmod-4.1 {the regexp object type is registered once loaded} -constraints {
+    testobj
+} -body {
+    runFresh {
+	set before [expr {"regexp" in [testobj types]}]
+	regexp {a+b} aab
+	puts [list $before [expr {"regexp" in [testobj types]}]]
+    }
+} -result {0 1}
+
+unset loaded
+rename runFresh {}
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# End:

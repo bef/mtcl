@@ -1,0 +1,109 @@
+# Tests for the module "exec" (package tcl::exec): loading on first use
+# through the core's [exec], [open "|..."], [pid] and [tcl::process], also
+# from child and safe interpreters. The behaviour itself is covered by the
+# core's exec.test, process.test, pid.test and io tests. The package's
+# functions are found once per process, so each first-use test runs in a new
+# process (tcltest's [interpreter]).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Runs a script in a new process and returns what it writes to stdout.
+proc runFresh {script} {
+    set f [makeFile $script exec-fresh.tcl]
+    try {
+	return [exec [interpreter] $f]
+    } finally {
+	removeFile exec-fresh.tcl
+    }
+}
+
+test execmod-1.1 {not loaded at startup; [pid] needs no package} -body {
+    runFresh {
+	set f [open [info script]]
+	puts [list [expr {[pid] == [pid]}] [pid $f]]
+	close $f
+	puts [expr {[package provide tcl::exec] ne ""}]
+	catch {pid nosuchchannel} msg
+	puts $msg
+	catch {pid a b} msg
+	puts $msg
+    }
+} -result {1 {}
+0
+can not find channel named "nosuchchannel"
+wrong # args: should be "pid ?channel?"}
+
+test execmod-1.2 {first call: wrong # args through [exec]} -body {
+    runFresh {
+	catch {exec} msg
+	puts $msg
+	puts [expr {[package provide tcl::exec] ne ""}]
+    }
+} -result {wrong # args: should be "exec ?-option ...? arg ?arg ...?"
+1}
+
+test execmod-1.3 {first call: wrong # args through the [tcl::process] ensemble} -body {
+    runFresh {
+	catch {tcl::process purge a b} msg
+	puts $msg
+    }
+} -result {wrong # args: should be "tcl::process purge ?pids?"}
+
+test execmod-1.4 {first call is [open "|..."]; [pid] of the pipe} -body {
+    runFresh {
+	set f [open "|[list [info nameofexecutable]]" r+]
+	puts $f {puts [string toupper hello]; exit}
+	flush $f
+	puts [gets $f]
+	puts [llength [pid $f]]
+	close $f
+    }
+} -result "HELLO\n1"
+
+test execmod-1.5 {first call is [tcl::process list], then [exec] in the background} -body {
+    runFresh {
+	puts [tcl::process list]
+	tcl::process autopurge 0
+	set p [exec [info nameofexecutable] << exit &]
+	while {[lindex [tcl::process status $p] 1] eq ""} {after 10}
+	puts [list [expr {$p in [tcl::process list]}] [lindex [tcl::process status $p] 1]]
+	tcl::process purge $p
+	puts [expr {$p in [tcl::process list]}]
+    }
+} -result "\n1 0\n0"
+
+test execmod-1.6 {first call in a child interpreter} -body {
+    runFresh {
+	set i [interp create]
+	puts [$i eval {exec [info nameofexecutable] << {puts child}}]
+	puts [exec [info nameofexecutable] << {puts parent}]
+	interp delete $i
+    }
+} -result "child\nparent"
+
+test execmod-1.7 {first call in a safe interpreter, through a hidden command} -body {
+    runFresh {
+	set s [interp create -safe]
+	puts [interp invokehidden $s exec [info nameofexecutable] << {puts safe}]
+	puts [catch {$s eval {exec echo}} msg]
+	puts $msg
+    }
+} -result {safe
+1
+invalid command name "exec"}
+
+test execmod-1.8 {errors of a child process} -body {
+    runFresh {
+	catch {exec [info nameofexecutable] << {exit 3}} msg opts
+	puts [list $msg [lreplace [dict get $opts -errorcode] 1 1]]
+	catch {exec /nonexistent/program} msg
+	puts $msg
+    }
+} -result {{child process exited abnormally} {CHILDSTATUS 3}
+couldn't execute "/nonexistent/program": no such file or directory}
+
+cleanupTests
+return
