@@ -585,6 +585,25 @@ test incr-4.1 {increment non-existing array element [Bug 1445454]} -body {
 } -cleanup {
     rename x {}
 } -result 1
+
+test incr-5.1 {compiled incr past the wide range promotes to a bignum} -body {
+    proc x {} {set i 9223372036854775807; incr i}
+    x
+} -cleanup {
+    rename x {}
+} -result 9223372036854775808
+test incr-5.2 {compiled decrement past the wide range promotes to a bignum} -body {
+    proc x {} {set i -9223372036854775808; incr i -1}
+    x
+} -cleanup {
+    rename x {}
+} -result -9223372036854775809
+test incr-5.3 {compiled incr past the wide range, shared value} -body {
+    proc x {} {set i 9223372036854775807; set j $i; list [incr i 2] $j}
+    x
+} -cleanup {
+    rename x {}
+} -result {9223372036854775809 9223372036854775807}
 
 # cleanup
 ::tcltest::cleanupTests
