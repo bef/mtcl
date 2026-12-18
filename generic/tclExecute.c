@@ -3780,7 +3780,6 @@ TEBCresume(
 
     {
 	Tcl_Obj *incrPtr;
-	Tcl_WideInt w;
 	long increment;
 
 #ifndef REMOVE_DEPRECATED_OPCODES
@@ -3940,24 +3939,10 @@ TEBCresume(
 			}
 			goto doneIncr;
 		    }
-		    w = (Tcl_WideInt)augend;
-
-		    if (Tcl_IsShared(objPtr)) {
-			objPtr->refCount--;	/* We know it's shared. */
-			TclNewIntObj(objResultPtr, w + increment);
-			Tcl_IncrRefCount(objResultPtr);
-			varPtr->value.objPtr = objResultPtr;
-		    } else {
-			objResultPtr = objPtr;
-
-			/*
-			 * We know the sum value is outside the Tcl_WideInt range;
-			 * use macro form that doesn't range test again.
-			 */
-
-			TclSetIntObj(objPtr, w+increment);
-		    }
-		    goto doneIncr;
+		    /*
+		     * The sum is outside the Tcl_WideInt range: fall through to
+		     * TclIncrObj below, which promotes to a bignum.
+		     */
 		}	/* end if (type == TCL_NUMBER_INT) */
 	    }
 	    if (Tcl_IsShared(objPtr)) {
