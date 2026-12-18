@@ -59,7 +59,7 @@ Profiles live in `config/<profile>.conf`; the keys are described in `config/base
 | `linux-musl-x86_64` | `musl-gcc` (Debian `musl-tools`) | natively |
 | `linux-musl-arm64`, `-armv7`, `-mipsel`, `-riscv64` | Bootlin musl toolchains, `stable-2026.08-1` | through qemu-user |
 
-The target, not the profile, decides the libc. With `-t host` every profile except `static` and `lean-static` links `tclsh` and the shared modules dynamically against the build machine's own libc, for example `tools/build.sh -p embedded-slim -t host` (glibc on Linux, libSystem on macOS); `embedded-slim` passes the test suite and `loadtest.sh` there.
+The target, not the profile, decides the libc. With `-t host` every profile except `static` and `lean-static` links `tclsh` and the shared modules dynamically against the build machine's own libc, for example `tools/build.sh -p embedded-slim -t host` (glibc on Linux, libSystem on macOS); `embedded-slim` passes the test suite and `loadtest.sh` there. The profiles `embedded-slimlib` (slim tcllib modules `hashes` and `json` linked in), `embedded-slimlib-shared` (the same as loadable libraries) and `memdebug-slimlib` (for heap measurements only) collect the slim tcllib modules; later modules get appended to them. `embedded-hashes` and `embedded-hashes-shared` are the single-module examples.
 
 ## Cross toolchains
 
