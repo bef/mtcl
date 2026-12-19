@@ -123,6 +123,203 @@ test libindex-1.7 {errors} -constraints {
 	[catch {::tcl::LibAutoIndex lookup} m3] $m3
 } -result {1 {wrong # args: should be "::tcl::LibAutoIndex subcommand arg"} 1 {bad subcommand "bogus": must be lookup or names} 1 {wrong # args: should be "::tcl::LibAutoIndex subcommand arg"}}
 
+# The minimal init.tcl with the table. Each test runs in a new child
+# interpreter (not safe), which runs init.tcl.
+
+# A user's autoload directory whose tclIndex defines parray as a proc that
+# returns "user".
+set userDir [makeDirectory libindexuser]
+makeFile {proc parray args {return user}} up.tcl $userDir
+makeFile "# Tcl autoload index file, version 2.0
+set auto_index(parray) \[list source \[file join \$dir up.tcl\]\]" tclIndex $userDir
+
+test libindex-2.1 {auto_index gets a library entry only when it is loaded} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	auto_load_index
+	set before [info exists auto_index(parray)]
+	catch parray
+	list $before [info exists auto_index(parray)] [expr {$auto_index(parray)
+	    eq [dict get [::tcl::LibAutoIndex lookup parray] parray]}]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 1 1}
+test libindex-2.2 {auto_load sets the entries of the whole file} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	list [auto_load tcl_findLibrary] [info exists auto_index(auto_mkindex)]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 1}
+test libindex-2.3 {a second library command, auto_path unchanged} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	list [auto_load parray] [auto_load_index] [auto_load readFile] \
+	    [llength [info procs readFile]]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 0 1 1}
+test libindex-2.4 {a library file left out of the zip} -constraints {
+    libAutoIndex wordAbsent
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	list [catch {tcl_wordBreakAfter a 0} m o] $m [dict get $o -errorcode]
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {invalid command name "tcl_wordBreakAfter"} {TCL LOOKUP COMMAND tcl_wordBreakAfter}}
+test libindex-2.5 {a user tclIndex before the library wins} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval [list set userDir $userDir]
+    $i eval {
+	set auto_path [list $userDir {*}$auto_path]
+	parray x
+    }
+} -cleanup {
+    interp delete $i
+} -result user
+test libindex-2.6 {a user tclIndex after the library loses, then wins} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval [list set userDir $userDir]
+    $i eval {
+	lappend auto_path $userDir
+	catch parray m
+	auto_reset
+	set auto_path [list $userDir {*}$auto_path]
+	list $m [parray x]
+    }
+} -cleanup {
+    interp delete $i
+} -result {{wrong # args: should be "parray a ?pattern?"} user}
+test libindex-2.7 {auto_path without the library} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	set auto_path [lsearch -all -inline -not -exact $auto_path \
+	    [info library]]
+	list [catch parray m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {invalid command name "parray"}}
+test libindex-2.8 {auto_noload; a safe interpreter} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+    set s [interp create -safe]
+} -body {
+    list [$i eval {
+	set auto_noload 1
+	list [catch parray m] $m
+    }] [catch {$s eval parray} m] $m
+} -cleanup {
+    interp delete $i
+    interp delete $s
+} -result {{1 {invalid command name "parray"}} 1 {invalid command name "parray"}}
+test libindex-2.9 {a library outside zipfs: its tclIndex is read} -constraints {
+    libAutoIndex
+} -setup {
+    set plainDir [makeDirectory libindexplain]
+    file copy -force [file join [info library] parray.tcl] $plainDir
+    makeFile {proc parray args {return plain}} myparray.tcl $plainDir
+    makeFile "# Tcl autoload index file, version 2.0
+set auto_index(parray) \[list source \[file join \$dir myparray.tcl\]\]" \
+	tclIndex $plainDir
+    set i [interp create]
+} -body {
+    $i eval [list set plainDir $plainDir]
+    $i eval {
+	set tcl_library $plainDir
+	set auto_path [list $plainDir]
+	parray x
+    }
+} -cleanup {
+    interp delete $i
+    removeDirectory libindexplain
+} -result plain
+test libindex-2.10 {auto_import of an autoloaded namespace} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	set before [llength [info procs ::tcl::tm::add]]
+	namespace eval libindexns {namespace import ::tcl::tm::*}
+	list $before [llength [info procs ::tcl::tm::add]]
+    }
+} -cleanup {
+    interp delete $i
+} -result {0 1}
+test libindex-2.11 {auto_reset forgets a loaded library command} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	catch parray
+	auto_reset
+	set gone [info procs parray]
+	catch parray
+	list $gone [info procs parray]
+    }
+} -cleanup {
+    interp delete $i
+} -result {{} parray}
+test libindex-2.12 {auto_reset after auto_path changed} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	catch parray
+	lappend auto_path [file join [info library] nosuchdir]
+	auto_load readFile
+	auto_reset
+	list [info procs parray] [info procs readFile]
+    }
+} -cleanup {
+    interp delete $i
+} -result {{} {}}
+test libindex-2.13 {the library stays indexed after it leaves auto_path} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+} -body {
+    $i eval {
+	auto_load_index
+	set auto_path {}
+	set r [list [catch parray m] $m]
+	auto_reset
+	set auto_path {}
+	lappend r [catch readFile m] $m
+    }
+} -cleanup {
+    interp delete $i
+} -result {1 {wrong # args: should be "parray a ?pattern?"} 1 {invalid command name "readFile"}}
+
+removeDirectory libindexuser
 rename libIndexRead {}
 rename libScript {}
 cleanupTests

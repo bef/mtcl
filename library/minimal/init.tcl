@@ -8,6 +8,18 @@
 #   time it is needed: the interactive part of "unknown" (running programs,
 #   history substitution, command abbreviation) and tcl::CopyDirectory.
 #   auto_execok is lazy in library/init.tcl already (autoexecok.tcl).
+# - The library's own autoload index comes from a table in C
+#   (::tcl::LibAutoIndex, generic/tclLibIndex.c) when the core has it, the
+#   library is in zipfs and the interpreter is not safe. auto_load_index
+#   then skips the library's tclIndex, and auto_load and auto_import look
+#   names up in the table, so auto_index only holds the entries of library
+#   files that were loaded. At the library's place in auto_path,
+#   auto_load_index sets the entries the table has to the library's script,
+#   as reading its tclIndex would, so the first auto_path directory that
+#   defines a name still wins. ::tcl::auto_libtable says whether the table
+#   is in use: from the first auto_load_index that meets the library on
+#   auto_path until auto_reset, as entries read from its tclIndex would
+#   stay in auto_index.
 # - Proc bodies carry no comments, because a proc keeps its body text.
 # - auto_qualify uses no regular expression: each compiled regular expression
 #   stays in the per-thread regexp cache, and costs kilobytes of heap.
@@ -177,11 +189,27 @@ proc auto_load {cmd {namespace {}}} {
     if {![info exists auto_path]} {
 	return 0
     }
-    if {![auto_load_index]} {
-	return 0
+    if {[auto_load_index]} {
+	foreach name $nameList $_sub_load_cmd
     }
-
-    foreach name $nameList $_sub_load_cmd
+    if {[info exists ::tcl::auto_libtable] && $::tcl::auto_libtable} {
+	foreach name $nameList {
+	    if {[info exists auto_index($name)]} {
+		continue
+	    }
+	    foreach {n script} [::tcl::LibAutoIndex lookup $name] {
+		if {![info exists auto_index($n)]} {
+		    set auto_index($n) $script
+		}
+	    }
+	    if {[info exists auto_index($name)]} {
+		namespace inscope :: $auto_index($name)
+		if {[namespace which -command $name] ne ""} {
+		    return 1
+		}
+	    }
+	}
+    }
 
     return 0
 }
@@ -196,18 +224,36 @@ proc ::tcl::Pkg::source {filename} {
 
 proc auto_load_index {} {
     variable ::tcl::auto_oldpath
-    global auto_index auto_path
+    variable ::tcl::auto_libtable
+    global auto_index auto_path tcl_library
 
     if {[info exists auto_oldpath] && ($auto_oldpath eq $auto_path)} {
 	return 0
     }
+    if {![info exists auto_oldpath]} {
+	set auto_libtable 0
+    }
     set auto_oldpath $auto_path
 
     set issafe [interp issafe]
+    set libdir ""
+    if {!$issafe && [info exists tcl_library]
+	    && [string match //zipfs:/* $tcl_library]
+	    && [llength [info commands ::tcl::LibAutoIndex]]} {
+	set libdir [file normalize $tcl_library]
+    }
     for {set i [expr {[llength $auto_path] - 1}]} {$i >= 0} {incr i -1} {
 	set dir [lindex $auto_path $i]
 	set f ""
-	if {$issafe} {
+	if {$libdir ne "" && [file normalize $dir] eq $libdir} {
+	    set auto_libtable 1
+	    foreach name [::tcl::LibAutoIndex names *] {
+		if {[info exists auto_index($name)]} {
+		    set auto_index($name) \
+			[dict get [::tcl::LibAutoIndex lookup $name] $name]
+		}
+	    }
+	} elseif {$issafe} {
 	    catch {source [file join $dir tclIndex]}
 	} elseif {[catch {set f [open [file join $dir tclIndex]]}]} {
 	    continue
@@ -290,6 +336,20 @@ proc auto_import {pattern} {
     set patternList [auto_qualify $pattern $ns]
 
     auto_load_index
+    if {[info exists ::tcl::auto_libtable] && $::tcl::auto_libtable} {
+	foreach pattern $patternList {
+	    foreach name [::tcl::LibAutoIndex names $pattern] {
+		if {[info exists auto_index($name)]} {
+		    continue
+		}
+		foreach {n script} [::tcl::LibAutoIndex lookup $name] {
+		    if {![info exists auto_index($n)]} {
+			set auto_index($n) $script
+		    }
+		}
+	    }
+	}
+    }
 
     foreach pattern $patternList {
 	foreach name [array names auto_index $pattern] {
