@@ -342,6 +342,28 @@ oldcmd old.tcl" tclIndex $oldDir
     removeDirectory libindexold
     removeDirectory libindexbad
 } -result {old 1 {wrong # args: should be "parray a ?pattern?"} 1 {BAD/tclIndex isn't a proper Tcl index file}}
+test libindex-2.15 {auto_load tries the names in order, library or not} -constraints {
+    libAutoIndex
+} -setup {
+    set orderDir [makeDirectory libindexorder]
+    makeFile {set ::userLoaded 1; namespace eval ::tm {proc add args {}}} \
+	um.tcl $orderDir
+    makeFile "# Tcl autoload index file, version 2.0
+set auto_index(::tm::add) \[list source \[file join \$dir um.tcl\]\]" \
+	tclIndex $orderDir
+    set i [interp create]
+} -body {
+    $i eval [list set orderDir $orderDir]
+    $i eval {
+	set auto_path [list $orderDir {*}$auto_path]
+	auto_load_index
+	list [namespace eval ::tcl {auto_load tm::add}] \
+	    [info exists ::userLoaded] [llength [info procs ::tcl::tm::add]]
+    }
+} -cleanup {
+    interp delete $i
+    removeDirectory libindexorder
+} -result {1 0 1}
 
 removeDirectory libindexuser
 rename libIndexRead {}

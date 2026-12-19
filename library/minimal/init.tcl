@@ -186,6 +186,14 @@ proc auto_load {cmd {namespace {}}} {
     if {$cmd ni $nameList} {lappend nameList $cmd}
 
     foreach name $nameList [set _sub_load_cmd {
+	if {![info exists auto_index($name)]
+		&& [info exists ::tcl::auto_oldpath] && $::tcl::auto_libtable} {
+	    foreach {n script} [::tcl::LibAutoIndex lookup $name] {
+		if {![info exists auto_index($n)]} {
+		    set auto_index($n) $script
+		}
+	    }
+	}
 	if {[info exists auto_index($name)]} {
 	    namespace inscope :: $auto_index($name)
 	    if {[namespace which -command $name] ne ""} {
@@ -197,27 +205,11 @@ proc auto_load {cmd {namespace {}}} {
     if {![info exists auto_path]} {
 	return 0
     }
-    if {[auto_load_index]} {
-	foreach name $nameList $_sub_load_cmd
+    if {![auto_load_index]} {
+	return 0
     }
-    if {[info exists ::tcl::auto_libtable] && $::tcl::auto_libtable} {
-	foreach name $nameList {
-	    if {[info exists auto_index($name)]} {
-		continue
-	    }
-	    foreach {n script} [::tcl::LibAutoIndex lookup $name] {
-		if {![info exists auto_index($n)]} {
-		    set auto_index($n) $script
-		}
-	    }
-	    if {[info exists auto_index($name)]} {
-		namespace inscope :: $auto_index($name)
-		if {[namespace which -command $name] ne ""} {
-		    return 1
-		}
-	    }
-	}
-    }
+
+    foreach name $nameList $_sub_load_cmd
 
     return 0
 }
