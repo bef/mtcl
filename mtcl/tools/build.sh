@@ -252,7 +252,7 @@ main() {
 		makeargs+=("ZIP_EXCLUDE=${paths# }")
 	fi
 	# init = standard (default) | minimal: minimal packs tcl/library/minimal
-	# (a smaller init.tcl plus initlazy.tcl) over the library in the zip.
+	# (a smaller init.tcl, initlazy.tcl, autoload.tcl) over the library in the zip.
 	# It finds the library's commands in a table in C (TCL_LIB_AUTOINDEX,
 	# tcl/generic/tclLibIndex.h) instead of reading library/tclIndex, so
 	# the table must match tclIndex, and no overlay may bring a tclIndex of
