@@ -206,6 +206,7 @@ test pkgcore-1.10 {no core module directory searched in a library in zipfs} -con
     # unset for the children.
     runCore [string map [list @DIR@ $dir] {
 	set d @DIR@/src
+	file mkdir $d
 	file copy [info library] $d/tcl_library
 	set sub core-[::tcl::pkgconfig get buildid]/regexp
 	file mkdir $d/tcl_library/$sub
