@@ -8,6 +8,9 @@
 #   time it is needed: the interactive part of "unknown" (running programs,
 #   history substitution, command abbreviation) and tcl::CopyDirectory.
 #   auto_execok is lazy in library/init.tcl already (autoexecok.tcl).
+# - Reading a tclIndex file (tcl::ReadAutoIndex) is in autoload.tcl, which
+#   auto_load_index sources the first time an auto_path directory has one;
+#   with the library's table below that is rare.
 # - The library's own autoload index comes from a table in C
 #   (::tcl::LibAutoIndex, generic/tclLibIndex.c) when the core has it, the
 #   library is in zipfs and the interpreter is not safe. auto_load_index
@@ -55,6 +58,11 @@ if {![interp issafe] && $tcl_platform(os) eq "Darwin"
 if {[namespace which -command exec] eq ""} {
     set auto_noexec 1
 }
+
+# The directory of this file, where auto_load_index finds autoload.tcl: the
+# startup script (Tcl_Init) sets tcl_library to it before sourcing this
+# file. No file or info command here: their first use costs heap.
+set ::tcl::auto_initdir $::tcl_library
 
 if {[namespace which -command tclLog] eq ""} {
     proc tclLog {string} {
@@ -256,43 +264,14 @@ proc auto_load_index {} {
 	} elseif {$issafe} {
 	    catch {source [file join $dir tclIndex]}
 	} elseif {![catch {open [file join $dir tclIndex]} f]} {
+	    if {[info commands ::tcl::ReadAutoIndex] eq ""} {
+		uplevel #0 [list ::tcl::Pkg::source \
+			[file join $::tcl::auto_initdir autoload.tcl]]
+	    }
 	    ::tcl::ReadAutoIndex $dir $f
 	}
     }
     return 1
-}
-
-# ::tcl::ReadAutoIndex --
-# Reads the tclIndex file of an auto_path directory into auto_index, from the
-# open channel f, which it closes: the part of auto_load_index in
-# library/init.tcl that reads one file. A proc of its own, so that it is
-# only compiled when an auto_path directory has a tclIndex.
-
-proc ::tcl::ReadAutoIndex {dir f} {
-    global auto_index
-    set error [catch {
-	fconfigure $f -encoding utf-8 -eofchar \x1A
-	set id [gets $f]
-	if {$id eq "# Tcl autoload index file, version 2.0"} {
-	    eval [read $f]
-	} elseif {$id eq "# Tcl autoload index file: each line identifies a Tcl"} {
-	    while {[gets $f line] >= 0} {
-		if {([string index $line 0] eq "#") \
-			|| ([llength $line] != 2)} {
-		    continue
-		}
-		set name [lindex $line 0]
-		set auto_index($name) \
-			"::tcl::Pkg::source [file join $dir [lindex $line 1]]"
-	    }
-	} else {
-	    error "[file join $dir tclIndex] isn't a proper Tcl index file"
-	}
-    } msg opts]
-    close $f
-    if {$error} {
-	return -options $opts $msg
-    }
 }
 
 # auto_qualify --
