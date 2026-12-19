@@ -244,8 +244,8 @@ proc auto_load_index {} {
     }
     for {set i [expr {[llength $auto_path] - 1}]} {$i >= 0} {incr i -1} {
 	set dir [lindex $auto_path $i]
-	set f ""
-	if {$libdir ne "" && [file normalize $dir] eq $libdir} {
+	if {$libdir ne "" && [string match //zipfs:/* $dir]
+		&& [file normalize $dir] eq $libdir} {
 	    set auto_libtable 1
 	    foreach name [::tcl::LibAutoIndex names *] {
 		if {[info exists auto_index($name)]} {
@@ -255,37 +255,44 @@ proc auto_load_index {} {
 	    }
 	} elseif {$issafe} {
 	    catch {source [file join $dir tclIndex]}
-	} elseif {[catch {set f [open [file join $dir tclIndex]]}]} {
-	    continue
-	} else {
-	    set error [catch {
-		fconfigure $f -encoding utf-8 -eofchar \x1A
-		set id [gets $f]
-		if {$id eq "# Tcl autoload index file, version 2.0"} {
-		    eval [read $f]
-		} elseif {$id eq "# Tcl autoload index file: each line identifies a Tcl"} {
-		    while {[gets $f line] >= 0} {
-			if {([string index $line 0] eq "#") \
-				|| ([llength $line] != 2)} {
-			    continue
-			}
-			set name [lindex $line 0]
-			set auto_index($name) \
-				"::tcl::Pkg::source [file join $dir [lindex $line 1]]"
-		    }
-		} else {
-		    error "[file join $dir tclIndex] isn't a proper Tcl index file"
-		}
-	    } msg opts]
-	    if {$f ne ""} {
-		close $f
-	    }
-	    if {$error} {
-		return -options $opts $msg
-	    }
+	} elseif {![catch {open [file join $dir tclIndex]} f]} {
+	    ::tcl::ReadAutoIndex $dir $f
 	}
     }
     return 1
+}
+
+# ::tcl::ReadAutoIndex --
+# Reads the tclIndex file of an auto_path directory into auto_index, from the
+# open channel f, which it closes: the part of auto_load_index in
+# library/init.tcl that reads one file. A proc of its own, so that it is
+# only compiled when an auto_path directory has a tclIndex.
+
+proc ::tcl::ReadAutoIndex {dir f} {
+    global auto_index
+    set error [catch {
+	fconfigure $f -encoding utf-8 -eofchar \x1A
+	set id [gets $f]
+	if {$id eq "# Tcl autoload index file, version 2.0"} {
+	    eval [read $f]
+	} elseif {$id eq "# Tcl autoload index file: each line identifies a Tcl"} {
+	    while {[gets $f line] >= 0} {
+		if {([string index $line 0] eq "#") \
+			|| ([llength $line] != 2)} {
+		    continue
+		}
+		set name [lindex $line 0]
+		set auto_index($name) \
+			"::tcl::Pkg::source [file join $dir [lindex $line 1]]"
+	    }
+	} else {
+	    error "[file join $dir tclIndex] isn't a proper Tcl index file"
+	}
+    } msg opts]
+    close $f
+    if {$error} {
+	return -options $opts $msg
+    }
 }
 
 # auto_qualify --

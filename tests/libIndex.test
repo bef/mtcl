@@ -318,6 +318,30 @@ test libindex-2.13 {the library stays indexed after it leaves auto_path} -constr
 } -cleanup {
     interp delete $i
 } -result {1 {wrong # args: should be "parray a ?pattern?"} 1 {invalid command name "readFile"}}
+test libindex-2.14 {user tclIndex: old format, bad file} -constraints {
+    libAutoIndex
+} -setup {
+    set oldDir [makeDirectory libindexold]
+    makeFile {proc oldcmd args {return old}} old.tcl $oldDir
+    makeFile "# Tcl autoload index file: each line identifies a Tcl
+oldcmd old.tcl" tclIndex $oldDir
+    set badDir [makeDirectory libindexbad]
+    makeFile "not an index" tclIndex $badDir
+    set i [interp create]
+} -body {
+    $i eval [list set oldDir $oldDir]
+    $i eval [list set badDir $badDir]
+    $i eval {
+	set auto_path [list $oldDir {*}$auto_path]
+	set r [list [oldcmd] [catch parray m] $m]
+	lappend auto_path $badDir
+	lappend r [catch nosuchcmd m] [string map [list $badDir BAD] $m]
+    }
+} -cleanup {
+    interp delete $i
+    removeDirectory libindexold
+    removeDirectory libindexbad
+} -result {old 1 {wrong # args: should be "parray a ?pattern?"} 1 {BAD/tclIndex isn't a proper Tcl index file}}
 
 removeDirectory libindexuser
 rename libIndexRead {}
