@@ -3992,6 +3992,16 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 MODULE_SCOPE void	TclPkgMapLoad(Tcl_Interp *interp);
 #endif
 
+#ifdef TCL_LIB_AUTOINDEX
+/*
+ * The autoload index of the script library as a table (the mtcl profile key
+ * init = minimal): ::tcl::LibAutoIndex, which the minimal init.tcl asks in
+ * place of the library's tclIndex (tclLibIndex.c).
+ */
+
+MODULE_SCOPE void	TclLibIndexInit(Tcl_Interp *interp);
+#endif
+
 #ifdef TCL_MOD_UNICODE
 /*
  * Functions of utf8proc that the core's Unicode normalization (tclEncoding.c)

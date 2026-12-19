@@ -253,10 +253,19 @@ main() {
 	fi
 	# init = standard (default) | minimal: minimal packs tcl/library/minimal
 	# (a smaller init.tcl plus initlazy.tcl) over the library in the zip.
+	# It finds the library's commands in a table in C (TCL_LIB_AUTOINDEX,
+	# tcl/generic/tclLibIndex.h) instead of reading library/tclIndex, so
+	# the table must match tclIndex, and no overlay may bring a tclIndex of
+	# its own into the library.
 	local -a overlays=()
 	case ${cfg[init]-standard} in
 		standard) ;;
-		minimal) overlays+=("$tcl_src/library/minimal") ;;
+		minimal)
+			overlays+=("$tcl_src/library/minimal")
+			cflags+=" -DTCL_LIB_AUTOINDEX"
+			"$mtcl/tools/mklibindex.sh" -c "$tcl_src/library/tclIndex" "$tcl_src/generic/tclLibIndex.h" \
+				|| die "the library's autoload table is out of date"
+			;;
 		*) die "init must be standard or minimal (profile $profile)" ;;
 	esac
 	(( ${#pmfiles[@]} )) && overlays+=("$bdir/pkgmap-vfs")
@@ -289,6 +298,12 @@ main() {
 	local pmchanged=0
 	pkgmap_overlay "$bdir" "${pmfiles[@]}" || exit 1
 	pmchanged=$REPLY
+	if [[ ${cfg[init]-standard} == minimal ]]; then
+		local dir
+		for dir in "${overlays[@]}"; do
+			[[ -e $dir/tclIndex ]] && die "overlay $dir brings a tclIndex; the library's autoload index is generated from library/tclIndex only"
+		done
+	fi
 	(( ${#overlays[@]} )) && makeargs+=("ZIP_OVERLAY=${overlays[*]}")
 	modules_stamp mods || exit 1
 	local modstamp=$REPLY

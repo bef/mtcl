@@ -318,7 +318,7 @@ GENERIC_OBJS = ${REGEXP_OBJS} tclAlloc.o \
 	tclGrapheme.o tclHash.o tclHistory.o \
 	tclIcu.o tclIndexObj.o tclInterp.o tclIO.o tclIOCmd.o \
 	tclIORChan.o tclIORTrans.o tclIOGT.o tclIOSock.o tclIOUtil.o \
-	tclLink.o tclListObj.o tclListTypes.o \
+	tclLibIndex.o tclLink.o tclListObj.o tclListTypes.o \
 	tclLiteral.o tclLoad.o tclMain.o tclNamesp.o tclNotify.o \
 	tclObj.o tclOOCore.o tclOptimize.o tclPanic.o tclParse.o tclPathObj.o \
 	tclPipe.o tclPkg.o tclPkgConfig.o tclPkgMap.o tclPosixStr.o \
@@ -459,6 +459,7 @@ GENERIC_SRCS = \
 	$(GENERIC_DIR)/tclIOUtil.c \
 	$(GENERIC_DIR)/tclIORChan.c \
 	$(GENERIC_DIR)/tclIORTrans.c \
+	$(GENERIC_DIR)/tclLibIndex.c \
 	$(GENERIC_DIR)/tclLink.c \
 	$(GENERIC_DIR)/tclListObj.c \
 	$(GENERIC_DIR)/tclListTypes.c \
@@ -1619,6 +1620,12 @@ tclPkgMap.o: $(GENERIC_DIR)/tclPkgMap.c
 	$(CC) -c $(CC_SWITCHES) \
 		-DCFG_INSTALL_SCRDIR="\"$(SCRIPT_INSTALL_DIR)\"" \
 		$(GENERIC_DIR)/tclPkgMap.c
+
+# The library's autoload index as a table (tclLibIndex.c, TCL_LIB_AUTOINDEX),
+# generated from library/tclIndex by mtcl/tools/mklibindex.sh.
+
+tclLibIndex.o: $(GENERIC_DIR)/tclLibIndex.c $(GENERIC_DIR)/tclLibIndex.h
+	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclLibIndex.c
 
 tclPosixStr.o: $(GENERIC_DIR)/tclPosixStr.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclPosixStr.c

@@ -1,0 +1,133 @@
+# Tests for the library's autoload index as a C table (TCL_LIB_AUTOINDEX,
+# tclLibIndex.c), which builds with the minimal init.tcl (the mtcl profile
+# key init = minimal) use in place of the library's tclIndex. The command
+#
+#	::tcl::LibAutoIndex lookup <name>
+#	::tcl::LibAutoIndex names <pattern>
+#
+# gives the auto_index entries of the file that defines <name> (every name
+# of that file with its script), or the names that match <pattern>. An
+# entry whose file is not in [info library] counts as absent. A safe
+# interpreter gets nothing.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+testConstraint libAutoIndex [llength [info commands ::tcl::LibAutoIndex]]
+# word.tcl is left out of the zip of embedded-slim (zip_exclude).
+testConstraint wordAbsent [expr {
+    ![file exists [file join [info library] word.tcl]]
+}]
+
+# The entries of a tclIndex file as a dict name -> file, read with string
+# commands (each line: set auto_index(<name>) [list ::tcl::Pkg::source
+# [file join $dir <file>]]).
+proc libIndexRead {path} {
+    set f [open $path]
+    set lines [split [read $f] \n]
+    close $f
+    set d {}
+    foreach line $lines {
+	if {![string match {set auto_index(*} $line]} {
+	    continue
+	}
+	set name [string range $line 15 [expr {[string first ") " $line] - 1}]]
+	set file [string trimright [lindex $line end] \]]
+	dict set d $name $file
+    }
+    return $d
+}
+proc libScript {file} {
+    list ::tcl::Pkg::source [file join [info library] $file]
+}
+
+test libindex-1.1 {lookup: a file with one command} -constraints {
+    libAutoIndex
+} -body {
+    expr {[::tcl::LibAutoIndex lookup parray] eq
+	    [list parray [libScript parray.tcl]]}
+} -result 1
+test libindex-1.2 {lookup: every name of the file, one script} -constraints {
+    libAutoIndex
+} -body {
+    set r [::tcl::LibAutoIndex lookup tcl_findLibrary]
+    set want {}
+    dict for {n f} [libIndexRead [file join [info library] tclIndex]] {
+	if {$f eq "auto.tcl"} {
+	    lappend want $n
+	}
+    }
+    list [expr {[lsort [dict keys $r]] eq [lsort $want]}] \
+	[lsort -unique [dict values $r]] [expr {[dict values $r] ne ""}]
+} -result [list 1 [list [libScript auto.tcl]] 1]
+test libindex-1.3 {lookup: absent file, unknown name} -constraints {
+    libAutoIndex wordAbsent
+} -body {
+    list [::tcl::LibAutoIndex lookup tcl_wordBreakAfter] \
+	[::tcl::LibAutoIndex lookup nosuchcommand]
+} -result {{} {}}
+test libindex-1.4 {the table matches the library's tclIndex} -constraints {
+    libAutoIndex
+} -body {
+    set idx [libIndexRead [file join [info library] tclIndex]]
+    set bad {}
+    dict for {n f} $idx {
+	set r [::tcl::LibAutoIndex lookup $n]
+	if {![dict exists $r $n] || [dict get $r $n] ne [libScript $f]} {
+	    lappend bad $n
+	}
+    }
+    list $bad [expr {
+	[lsort [::tcl::LibAutoIndex names *]] eq [lsort [dict keys $idx]]
+    }]
+} -result {{} 1}
+test libindex-1.5 {a safe interpreter gets nothing} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create -safe]
+} -body {
+    if {"::tcl::LibAutoIndex" in [$i hidden]} {
+	list [$i invokehidden ::tcl::LibAutoIndex lookup parray] \
+	    [$i invokehidden ::tcl::LibAutoIndex names *]
+    } else {
+	$i eval {
+	    list [::tcl::LibAutoIndex lookup parray] \
+		[::tcl::LibAutoIndex names *]
+	}
+    }
+} -cleanup {
+    interp delete $i
+} -result {{} {}}
+test libindex-1.6 {names: a pattern} -constraints {
+    libAutoIndex
+} -body {
+    set want {}
+    foreach n [dict keys [libIndexRead [file join [info library] tclIndex]]] {
+	if {[string match ::tcl::tm::* $n]} {
+	    lappend want $n
+	}
+    }
+    expr {[lsort [::tcl::LibAutoIndex names ::tcl::tm::*]] eq [lsort $want]
+	&& [llength $want]}
+} -result 1
+test libindex-1.7 {errors} -constraints {
+    libAutoIndex
+} -body {
+    list [catch {::tcl::LibAutoIndex} m1] $m1 \
+	[catch {::tcl::LibAutoIndex bogus x} m2] $m2 \
+	[catch {::tcl::LibAutoIndex lookup} m3] $m3
+} -result {1 {wrong # args: should be "::tcl::LibAutoIndex subcommand arg"} 1 {bad subcommand "bogus": must be lookup or names} 1 {wrong # args: should be "::tcl::LibAutoIndex subcommand arg"}}
+
+rename libIndexRead {}
+rename libScript {}
+cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# End:

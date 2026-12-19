@@ -938,6 +938,9 @@ TclInterpInit(
 	    NULL, NULL);
     Tcl_CreateObjCommand2(interp, INIT_AUTO_PATH_CMD, InitAutoPathObjCmd,
 	    NULL, NULL);
+#ifdef TCL_LIB_AUTOINDEX
+    TclLibIndexInit(interp);
+#endif
     return TCL_OK;
 }
 
