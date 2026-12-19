@@ -31,6 +31,8 @@
 #include "tclLibIndex.h"
 
 #define LIB_INDEX_SIZE	(sizeof(tclLibIndex) / sizeof(tclLibIndex[0]))
+#define ENTRY_NAME(i)	(tclLibIndexNames + tclLibIndex[i].name)
+#define ENTRY_FILE(i)	(tclLibIndexFiles + tclLibIndex[i].file)
 
 static Tcl_ObjCmdProc2 LibAutoIndexObjCmd;
 
@@ -94,9 +96,10 @@ LibAutoIndexObjCmd(
     enum { OPT_LOOKUP, OPT_NAMES };
     int index;
     size_t i;
-    const char *arg, *file, *lastFile = NULL;
+    const char *arg;
+    unsigned file, lastFile = 0;
     Tcl_Obj *libObj, *pathObj, *scriptObj, *resultObj;
-    int lastOk = 0;
+    int lastOk = -1;
 
     if (objc != 3) {
 	Tcl_WrongNumArgs(interp, 1, objv, "subcommand arg");
@@ -115,7 +118,7 @@ LibAutoIndexObjCmd(
 
     if (index == OPT_LOOKUP) {
 	for (i = 0; i < LIB_INDEX_SIZE; i++) {
-	    if (strcmp(tclLibIndex[i].name, arg) == 0) {
+	    if (strcmp(ENTRY_NAME(i), arg) == 0) {
 		break;
 	    }
 	}
@@ -123,7 +126,7 @@ LibAutoIndexObjCmd(
 	    goto done;
 	}
 	file = tclLibIndex[i].file;
-	pathObj = LibFilePath(libObj, file);
+	pathObj = LibFilePath(libObj, ENTRY_FILE(i));
 	if (pathObj == NULL) {
 	    goto done;
 	}
@@ -133,20 +136,20 @@ LibAutoIndexObjCmd(
 	Tcl_ListObjAppendElement(NULL, scriptObj, pathObj);
 	Tcl_DecrRefCount(pathObj);
 	for (i = 0; i < LIB_INDEX_SIZE; i++) {
-	    if (strcmp(tclLibIndex[i].file, file) == 0) {
+	    if (tclLibIndex[i].file == file) {
 		Tcl_ListObjAppendElement(NULL, resultObj,
-			Tcl_NewStringObj(tclLibIndex[i].name, -1));
+			Tcl_NewStringObj(ENTRY_NAME(i), -1));
 		Tcl_ListObjAppendElement(NULL, resultObj, scriptObj);
 	    }
 	}
     } else {
 	for (i = 0; i < LIB_INDEX_SIZE; i++) {
-	    if (!Tcl_StringMatch(tclLibIndex[i].name, arg)) {
+	    if (!Tcl_StringMatch(ENTRY_NAME(i), arg)) {
 		continue;
 	    }
 	    file = tclLibIndex[i].file;
-	    if (lastFile == NULL || strcmp(file, lastFile) != 0) {
-		pathObj = LibFilePath(libObj, file);
+	    if (lastOk < 0 || file != lastFile) {
+		pathObj = LibFilePath(libObj, ENTRY_FILE(i));
 		lastOk = (pathObj != NULL);
 		if (pathObj != NULL) {
 		    Tcl_DecrRefCount(pathObj);
@@ -155,7 +158,7 @@ LibAutoIndexObjCmd(
 	    }
 	    if (lastOk) {
 		Tcl_ListObjAppendElement(NULL, resultObj,
-			Tcl_NewStringObj(tclLibIndex[i].name, -1));
+			Tcl_NewStringObj(ENTRY_NAME(i), -1));
 	    }
 	}
     }

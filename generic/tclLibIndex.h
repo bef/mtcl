@@ -10,120 +10,250 @@
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
  */
 
+/* Command names, as in auto_index, each ending in a null byte. */
+static const char tclLibIndexNames[] =
+    "auto_reset\0"
+    "tcl_findLibrary\0"
+    "auto_mkindex\0"
+    "auto_mkindex_old\0"
+    "::auto_mkindex_parser::init\0"
+    "::auto_mkindex_parser::cleanup\0"
+    "::auto_mkindex_parser::mkindex\0"
+    "::auto_mkindex_parser::hook\0"
+    "::auto_mkindex_parser::childhook\0"
+    "::auto_mkindex_parser::command\0"
+    "::auto_mkindex_parser::commandInit\0"
+    "::auto_mkindex_parser::fullname\0"
+    "::auto_mkindex_parser::indexEntry\0"
+    "::tcl::clock::Initialize\0"
+    "::tcl::clock::mcget\0"
+    "::tcl::clock::mcMerge\0"
+    "::tcl::clock::GetSystemLocale\0"
+    "::tcl::clock::EnterLocale\0"
+    "::tcl::clock::_hasRegistry\0"
+    "::tcl::clock::LoadWindowsDateTimeFormats\0"
+    "::tcl::clock::LocalizeFormat\0"
+    "::tcl::clock::GetSystemTimeZone\0"
+    "::tcl::clock::SetupTimeZone\0"
+    "::tcl::clock::GuessWindowsTimeZone\0"
+    "::tcl::clock::ParseNumericOffset\0"
+    "::tcl::clock::UnsafeTimeZonePath\0"
+    "::tcl::clock::LoadTimeZoneFile\0"
+    "::tcl::clock::LoadZoneinfoFile\0"
+    "::tcl::clock::ReadZoneinfoFile\0"
+    "::tcl::clock::ParsePosixTimeZone\0"
+    "::tcl::clock::PosixName\0"
+    "::tcl::clock::PosixDigits\0"
+    "::tcl::clock::PosixTime\0"
+    "::tcl::clock::PosixRule\0"
+    "::tcl::clock::ProcessPosixTimeZone\0"
+    "::tcl::clock::DeterminePosixDSTTime\0"
+    "::tcl::clock::GetJulianDayFromEraYearDay\0"
+    "::tcl::clock::GetJulianDayFromEraYearMonthWeekDay\0"
+    "::tcl::clock::IsGregorianLeapYear\0"
+    "::tcl::clock::WeekdayOnOrBefore\0"
+    "::tcl::clock::ChangeCurrentLocale\0"
+    "::tcl::clock::ClearCaches\0"
+    "foreachLine\0"
+    "::tcl::history\0"
+    "history\0"
+    "::tcl::HistAdd\0"
+    "::tcl::HistKeep\0"
+    "::tcl::HistClear\0"
+    "::tcl::HistInfo\0"
+    "::tcl::HistRedo\0"
+    "::tcl::HistIndex\0"
+    "::tcl::HistEvent\0"
+    "::tcl::HistChange\0"
+    "::tcl::HistNextID\0"
+    "::tcl::Pkg::CompareExtension\0"
+    "pkg_mkIndex\0"
+    "tclPkgSetup\0"
+    "tclPkgUnknown\0"
+    "::tcl::MacOSXPkgUnknown\0"
+    "::pkg::create\0"
+    "parray\0"
+    "readFile\0"
+    "::safe::InterpStatics\0"
+    "::safe::InterpNested\0"
+    "::safe::interpCreate\0"
+    "::safe::interpInit\0"
+    "::safe::CheckInterp\0"
+    "::safe::interpConfigure\0"
+    "::safe::InterpCreate\0"
+    "::safe::InterpSetConfig\0"
+    "::safe::DetokPath\0"
+    "::safe::interpFindInAccessPath\0"
+    "::safe::interpAddToAccessPath\0"
+    "::safe::InterpInit\0"
+    "::safe::AddSubDirs\0"
+    "::safe::interpDelete\0"
+    "::safe::setLogCmd\0"
+    "::safe::SyncAccessPath\0"
+    "::safe::PathToken\0"
+    "::safe::TranslatePath\0"
+    "::safe::Log\0"
+    "::safe::CheckFileName\0"
+    "::safe::AliasFileSubcommand\0"
+    "::safe::AliasGlob\0"
+    "::safe::AliasSource\0"
+    "::safe::AliasLoad\0"
+    "::safe::FileInAccessPath\0"
+    "::safe::DirInAccessPath\0"
+    "::safe::BadSubcommand\0"
+    "::safe::AliasEncodingSystem\0"
+    "::safe::AliasExeName\0"
+    "::safe::RejectExcessColons\0"
+    "::safe::VarName\0"
+    "::safe::Setup\0"
+    "::safe::setSyncMode\0"
+    "::tcl::tm::path\0"
+    "::tcl::tm::add\0"
+    "::tcl::tm::remove\0"
+    "::tcl::tm::list\0"
+    "::tcl::tm::UnknownHandler\0"
+    "::tcl::tm::Defaults\0"
+    "::tcl::tm::roots\0"
+    "::tcl::UpdateWordBreakREs\0"
+    "tcl_wordBreakAfter\0"
+    "tcl_wordBreakBefore\0"
+    "tcl_endOfWord\0"
+    "tcl_startOfNextWord\0"
+    "tcl_startOfPreviousWord\0"
+    "writeFile\0"
+    "::tcl::unsupported::icu\0"
+    "";
+
+/* Names of the files in the library that define them. */
+static const char tclLibIndexFiles[] =
+    "auto.tcl\0"
+    "clock.tcl\0"
+    "foreachline.tcl\0"
+    "history.tcl\0"
+    "package.tcl\0"
+    "parray.tcl\0"
+    "readfile.tcl\0"
+    "safe.tcl\0"
+    "tm.tcl\0"
+    "word.tcl\0"
+    "writefile.tcl\0"
+    "icu.tcl\0"
+    "";
+
 typedef struct {
-    const char *name;		/* Command name, as in auto_index. */
-    const char *file;		/* File in the library that defines it. */
+    unsigned short name;	/* Offset of the name in tclLibIndexNames. */
+    unsigned short file;	/* Offset of its file in tclLibIndexFiles. */
 } TclLibIndexEntry;
 
 static const TclLibIndexEntry tclLibIndex[] = {
-    {"auto_reset", "auto.tcl"},
-    {"tcl_findLibrary", "auto.tcl"},
-    {"auto_mkindex", "auto.tcl"},
-    {"auto_mkindex_old", "auto.tcl"},
-    {"::auto_mkindex_parser::init", "auto.tcl"},
-    {"::auto_mkindex_parser::cleanup", "auto.tcl"},
-    {"::auto_mkindex_parser::mkindex", "auto.tcl"},
-    {"::auto_mkindex_parser::hook", "auto.tcl"},
-    {"::auto_mkindex_parser::childhook", "auto.tcl"},
-    {"::auto_mkindex_parser::command", "auto.tcl"},
-    {"::auto_mkindex_parser::commandInit", "auto.tcl"},
-    {"::auto_mkindex_parser::fullname", "auto.tcl"},
-    {"::auto_mkindex_parser::indexEntry", "auto.tcl"},
-    {"::tcl::clock::Initialize", "clock.tcl"},
-    {"::tcl::clock::mcget", "clock.tcl"},
-    {"::tcl::clock::mcMerge", "clock.tcl"},
-    {"::tcl::clock::GetSystemLocale", "clock.tcl"},
-    {"::tcl::clock::EnterLocale", "clock.tcl"},
-    {"::tcl::clock::_hasRegistry", "clock.tcl"},
-    {"::tcl::clock::LoadWindowsDateTimeFormats", "clock.tcl"},
-    {"::tcl::clock::LocalizeFormat", "clock.tcl"},
-    {"::tcl::clock::GetSystemTimeZone", "clock.tcl"},
-    {"::tcl::clock::SetupTimeZone", "clock.tcl"},
-    {"::tcl::clock::GuessWindowsTimeZone", "clock.tcl"},
-    {"::tcl::clock::ParseNumericOffset", "clock.tcl"},
-    {"::tcl::clock::UnsafeTimeZonePath", "clock.tcl"},
-    {"::tcl::clock::LoadTimeZoneFile", "clock.tcl"},
-    {"::tcl::clock::LoadZoneinfoFile", "clock.tcl"},
-    {"::tcl::clock::ReadZoneinfoFile", "clock.tcl"},
-    {"::tcl::clock::ParsePosixTimeZone", "clock.tcl"},
-    {"::tcl::clock::PosixName", "clock.tcl"},
-    {"::tcl::clock::PosixDigits", "clock.tcl"},
-    {"::tcl::clock::PosixTime", "clock.tcl"},
-    {"::tcl::clock::PosixRule", "clock.tcl"},
-    {"::tcl::clock::ProcessPosixTimeZone", "clock.tcl"},
-    {"::tcl::clock::DeterminePosixDSTTime", "clock.tcl"},
-    {"::tcl::clock::GetJulianDayFromEraYearDay", "clock.tcl"},
-    {"::tcl::clock::GetJulianDayFromEraYearMonthWeekDay", "clock.tcl"},
-    {"::tcl::clock::IsGregorianLeapYear", "clock.tcl"},
-    {"::tcl::clock::WeekdayOnOrBefore", "clock.tcl"},
-    {"::tcl::clock::ChangeCurrentLocale", "clock.tcl"},
-    {"::tcl::clock::ClearCaches", "clock.tcl"},
-    {"foreachLine", "foreachline.tcl"},
-    {"::tcl::history", "history.tcl"},
-    {"history", "history.tcl"},
-    {"::tcl::HistAdd", "history.tcl"},
-    {"::tcl::HistKeep", "history.tcl"},
-    {"::tcl::HistClear", "history.tcl"},
-    {"::tcl::HistInfo", "history.tcl"},
-    {"::tcl::HistRedo", "history.tcl"},
-    {"::tcl::HistIndex", "history.tcl"},
-    {"::tcl::HistEvent", "history.tcl"},
-    {"::tcl::HistChange", "history.tcl"},
-    {"::tcl::HistNextID", "history.tcl"},
-    {"::tcl::Pkg::CompareExtension", "package.tcl"},
-    {"pkg_mkIndex", "package.tcl"},
-    {"tclPkgSetup", "package.tcl"},
-    {"tclPkgUnknown", "package.tcl"},
-    {"::tcl::MacOSXPkgUnknown", "package.tcl"},
-    {"::pkg::create", "package.tcl"},
-    {"parray", "parray.tcl"},
-    {"readFile", "readfile.tcl"},
-    {"::safe::InterpStatics", "safe.tcl"},
-    {"::safe::InterpNested", "safe.tcl"},
-    {"::safe::interpCreate", "safe.tcl"},
-    {"::safe::interpInit", "safe.tcl"},
-    {"::safe::CheckInterp", "safe.tcl"},
-    {"::safe::interpConfigure", "safe.tcl"},
-    {"::safe::InterpCreate", "safe.tcl"},
-    {"::safe::InterpSetConfig", "safe.tcl"},
-    {"::safe::DetokPath", "safe.tcl"},
-    {"::safe::interpFindInAccessPath", "safe.tcl"},
-    {"::safe::interpAddToAccessPath", "safe.tcl"},
-    {"::safe::InterpInit", "safe.tcl"},
-    {"::safe::AddSubDirs", "safe.tcl"},
-    {"::safe::interpDelete", "safe.tcl"},
-    {"::safe::setLogCmd", "safe.tcl"},
-    {"::safe::SyncAccessPath", "safe.tcl"},
-    {"::safe::PathToken", "safe.tcl"},
-    {"::safe::TranslatePath", "safe.tcl"},
-    {"::safe::Log", "safe.tcl"},
-    {"::safe::CheckFileName", "safe.tcl"},
-    {"::safe::AliasFileSubcommand", "safe.tcl"},
-    {"::safe::AliasGlob", "safe.tcl"},
-    {"::safe::AliasSource", "safe.tcl"},
-    {"::safe::AliasLoad", "safe.tcl"},
-    {"::safe::FileInAccessPath", "safe.tcl"},
-    {"::safe::DirInAccessPath", "safe.tcl"},
-    {"::safe::BadSubcommand", "safe.tcl"},
-    {"::safe::AliasEncodingSystem", "safe.tcl"},
-    {"::safe::AliasExeName", "safe.tcl"},
-    {"::safe::RejectExcessColons", "safe.tcl"},
-    {"::safe::VarName", "safe.tcl"},
-    {"::safe::Setup", "safe.tcl"},
-    {"::safe::setSyncMode", "safe.tcl"},
-    {"::tcl::tm::path", "tm.tcl"},
-    {"::tcl::tm::add", "tm.tcl"},
-    {"::tcl::tm::remove", "tm.tcl"},
-    {"::tcl::tm::list", "tm.tcl"},
-    {"::tcl::tm::UnknownHandler", "tm.tcl"},
-    {"::tcl::tm::Defaults", "tm.tcl"},
-    {"::tcl::tm::roots", "tm.tcl"},
-    {"::tcl::UpdateWordBreakREs", "word.tcl"},
-    {"tcl_wordBreakAfter", "word.tcl"},
-    {"tcl_wordBreakBefore", "word.tcl"},
-    {"tcl_endOfWord", "word.tcl"},
-    {"tcl_startOfNextWord", "word.tcl"},
-    {"tcl_startOfPreviousWord", "word.tcl"},
-    {"writeFile", "writefile.tcl"},
-    {"::tcl::unsupported::icu", "icu.tcl"},
+    {0, 0},
+    {11, 0},
+    {27, 0},
+    {40, 0},
+    {57, 0},
+    {85, 0},
+    {116, 0},
+    {147, 0},
+    {175, 0},
+    {208, 0},
+    {239, 0},
+    {274, 0},
+    {306, 0},
+    {340, 9},
+    {365, 9},
+    {385, 9},
+    {407, 9},
+    {437, 9},
+    {463, 9},
+    {490, 9},
+    {531, 9},
+    {560, 9},
+    {592, 9},
+    {620, 9},
+    {655, 9},
+    {688, 9},
+    {721, 9},
+    {752, 9},
+    {783, 9},
+    {814, 9},
+    {847, 9},
+    {871, 9},
+    {897, 9},
+    {921, 9},
+    {945, 9},
+    {980, 9},
+    {1016, 9},
+    {1057, 9},
+    {1107, 9},
+    {1141, 9},
+    {1173, 9},
+    {1207, 9},
+    {1233, 19},
+    {1245, 35},
+    {1260, 35},
+    {1268, 35},
+    {1283, 35},
+    {1299, 35},
+    {1316, 35},
+    {1332, 35},
+    {1348, 35},
+    {1365, 35},
+    {1382, 35},
+    {1400, 35},
+    {1418, 47},
+    {1447, 47},
+    {1459, 47},
+    {1471, 47},
+    {1485, 47},
+    {1509, 47},
+    {1523, 59},
+    {1530, 70},
+    {1539, 83},
+    {1561, 83},
+    {1582, 83},
+    {1603, 83},
+    {1622, 83},
+    {1642, 83},
+    {1666, 83},
+    {1687, 83},
+    {1711, 83},
+    {1729, 83},
+    {1760, 83},
+    {1790, 83},
+    {1809, 83},
+    {1828, 83},
+    {1849, 83},
+    {1867, 83},
+    {1890, 83},
+    {1908, 83},
+    {1930, 83},
+    {1942, 83},
+    {1964, 83},
+    {1992, 83},
+    {2010, 83},
+    {2030, 83},
+    {2048, 83},
+    {2073, 83},
+    {2097, 83},
+    {2119, 83},
+    {2147, 83},
+    {2168, 83},
+    {2195, 83},
+    {2211, 83},
+    {2225, 83},
+    {2245, 92},
+    {2261, 92},
+    {2276, 92},
+    {2294, 92},
+    {2310, 92},
+    {2336, 92},
+    {2356, 92},
+    {2373, 99},
+    {2399, 99},
+    {2418, 99},
+    {2438, 99},
+    {2452, 99},
+    {2472, 99},
+    {2496, 108},
+    {2506, 122},
 };

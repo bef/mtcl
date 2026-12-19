@@ -18,10 +18,14 @@ usage() {
 	printf '  -c  check that <header> is what <tclIndex> generates\n'
 }
 
-# generate <tclIndex>: the header text in REPLY.
+# generate <tclIndex>: the header text in REPLY. The table holds no pointers
+# (they would need relocations, and a writable page, in a PIE): the names
+# and the file names are two string blobs, each entry the offsets of its
+# name and its file in them.
 generate() {
-	local line name file n=0
-	local -a rows=()
+	local line name file n=0 noff=0 foff=0
+	local -a rows=() nlines=() flines=()
+	local -A fileoff=()
 	# shellcheck disable=SC2016 # $dir is literal text of tclIndex
 	local re='^set auto_index\(([^() "\\]+)\) \[list ::tcl::Pkg::source \[file join \$dir ([[:alnum:]_.-]+)\]\]$'
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -35,9 +39,17 @@ generate() {
 		fi
 		name=${BASH_REMATCH[1]}
 		file=${BASH_REMATCH[2]}
-		rows+=("    {\"$name\", \"$file\"},")
+		if [[ ! -v fileoff[$file] ]]; then
+			fileoff[$file]=$foff
+			flines+=("    \"$file\\0\"")
+			(( foff += ${#file} + 1 ))
+		fi
+		nlines+=("    \"$name\\0\"")
+		rows+=("    {$noff, ${fileoff[$file]}},")
+		(( noff += ${#name} + 1 ))
 	done <"$1"
 	(( ${#rows[@]} )) || { printf '%s: %s: no entries\n' "${0##*/}" "$1" >&2; return 1; }
+	(( noff <= 65535 && foff <= 65535 )) || { printf '%s: %s: too many entries\n' "${0##*/}" "$1" >&2; return 1; }
 	REPLY=$(printf '%s\n' \
 		'/*' \
 		' * tclLibIndex.h --' \
@@ -51,9 +63,19 @@ generate() {
 		' * this file, and for a DISCLAIMER OF ALL WARRANTIES.' \
 		' */' \
 		'' \
+		'/* Command names, as in auto_index, each ending in a null byte. */' \
+		'static const char tclLibIndexNames[] =' \
+		"${nlines[@]}" \
+		'    "";' \
+		'' \
+		'/* Names of the files in the library that define them. */' \
+		'static const char tclLibIndexFiles[] =' \
+		"${flines[@]}" \
+		'    "";' \
+		'' \
 		'typedef struct {' \
-		'    const char *name;		/* Command name, as in auto_index. */' \
-		'    const char *file;		/* File in the library that defines it. */' \
+		'    unsigned short name;	/* Offset of the name in tclLibIndexNames. */' \
+		'    unsigned short file;	/* Offset of its file in tclLibIndexFiles. */' \
 		'} TclLibIndexEntry;' \
 		'' \
 		'static const TclLibIndexEntry tclLibIndex[] = {' \
