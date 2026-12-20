@@ -706,6 +706,13 @@ ReadFragment(
     }
     (void) Tcl_Close(NULL, chan);
     Tcl_FreeEncoding(utf8);
+    if (fragPtr->lineCount == 0) {
+	Tcl_Free(fragPtr->lines);	/* Kept in the cache: no spare room. */
+	fragPtr->lines = NULL;
+    } else if (fragPtr->lineCount < room) {
+	fragPtr->lines = (MapLine *)Tcl_Realloc(fragPtr->lines,
+		fragPtr->lineCount * sizeof(MapLine));
+    }
     return fragPtr;
 }
 
