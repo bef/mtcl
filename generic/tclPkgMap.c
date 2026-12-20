@@ -32,13 +32,15 @@
  *	interpreters, other threads), the snapshots are kept in a cache shared
  *	by the process, so that later interpreters need neither glob nor open
  *	a file while nothing changed. Before a cached snapshot is used, its
- *	directory and fragments are stat'ed again: a changed modification time
- *	(or size, for a fragment) means read again. A file or directory whose
- *	modification time is not older than the second in which it was
- *	stat'ed is not settled and is always read again (git's "racy" rule),
- *	so that a change within the same second is not missed. Not noticed: a
- *	fragment rewritten with the same size whose time is set back to the
- *	old value by hand. The first read keeps nothing, so that a process
+ *	directory and fragments are stat'ed again: a changed modification
+ *	time, change time (ctime), size or inode means read again. The change
+ *	time catches what keeps the modification time: tar and package
+ *	managers, cp -p, rsync -a, touch, chmod. A file or directory whose
+ *	newer time is not at least two seconds older than the second in
+ *	which it was stat'ed is not settled and is always read again (git's
+ *	"racy" rule, with a margin for file systems whose clock lags or that
+ *	round to two seconds, such as vfat), so that a change within the same
+ *	second is not missed. The first read keeps nothing, so that a process
  *	with one interpreter has no cache.
  *
  * See the file "license.terms" for information on usage and redistribution of
@@ -80,17 +82,28 @@ typedef struct {
 } MapLine;
 
 /*
+ * What a stat said about a fragment or directory: what tells whether it
+ * changed (SameStat).
+ */
+
+typedef struct {
+    long long mtime;
+    long long ctime;
+    unsigned long long size;
+    unsigned ino;
+} MapStat;
+
+/*
  * A fragment as read: its name (the last component of its path), what stat
  * said before it was read, and its valid lines. statSec is the time in
  * whole seconds taken just before that stat; the fragment is settled when
- * its modification time is older (see FragmentValid).
+ * its times are old enough (IsSettled).
  */
 
 typedef struct {
     size_t refCount;
     char *name;
-    long long mtime;
-    unsigned long long size;
+    MapStat stat;
     long long statSec;
     int settled;
     Tcl_Size lineCount;
@@ -99,14 +112,14 @@ typedef struct {
 
 /*
  * A directory as read: its normalized path, its stat, and its fragments in
- * byte order of their names. It is settled when its modification time is
- * older than statSec, its glob worked and every fragment could be read.
+ * byte order of their names. It is settled when its times are old enough
+ * (IsSettled), its glob worked and every fragment could be read.
  */
 
 typedef struct {
     size_t refCount;
     char *path;
-    long long mtime;
+    MapStat stat;
     long long statSec;
     int settled;
     Tcl_Size fragCount;
@@ -135,11 +148,16 @@ typedef struct MapCacheEntry {
 
 static MapCacheEntry *pkgMapCache = NULL;
 static size_t pkgMapReads = 0;
+static size_t pkgMapFragmentReads = 0;	/* Fragments opened, for tests. */
 TCL_DECLARE_MUTEX(pkgMapMutex)
 
 static int		CompareTails(const void *aPtr, const void *bPtr);
 static int		DirStillValid(const MapDir *dirPtr, Tcl_Obj *normObj);
 static MapCacheEntry **	FindCacheEntry(const char *path);
+static int		IsSettled(const MapStat *statPtr, long long statSec);
+static void		RecordStat(MapStat *statPtr, const Tcl_StatBuf *bufPtr);
+static int		SameStat(const MapStat *statPtr,
+			    const Tcl_StatBuf *bufPtr);
 static void		LoadDirectory(MapReader *readerPtr, Tcl_Obj *dirObj);
 static int		ParseLine(Tcl_Obj *dirObj, const char *line,
 			    MapLine *linePtr);
@@ -366,8 +384,8 @@ FindCacheEntry(
  *
  *	Tells whether a cached snapshot still describes the directory: it
  *	and every fragment in it are settled, and a new stat gives the same
- *	modification times (and sizes). A file added or removed changes the
- *	directory's time.
+ *	times, sizes and inodes. A file added or removed changes the
+ *	directory's times.
  *
  * Results:
  *	1 if the snapshot can be used as it is, else 0.
@@ -390,7 +408,7 @@ DirStillValid(
     int ok;
 
     if (!dirPtr->settled || Tcl_FSStat(normObj, &buf) != 0
-	    || Tcl_GetModificationTimeFromStat(&buf) != dirPtr->mtime) {
+	    || !SameStat(&dirPtr->stat, &buf)) {
 	return 0;
     }
     for (f = 0; f < dirPtr->fragCount; f++) {
@@ -402,9 +420,7 @@ DirStillValid(
 	Tcl_IncrRefCount(nameObj);
 	fileObj = Tcl_FSJoinToPath(normObj, 1, &nameObj);
 	Tcl_IncrRefCount(fileObj);
-	ok = Tcl_FSStat(fileObj, &buf) == 0
-		&& Tcl_GetModificationTimeFromStat(&buf) == fragPtr->mtime
-		&& Tcl_GetSizeFromStat(&buf) == fragPtr->size;
+	ok = Tcl_FSStat(fileObj, &buf) == 0 && SameStat(&fragPtr->stat, &buf);
 	Tcl_DecrRefCount(fileObj);
 	Tcl_DecrRefCount(nameObj);
 	if (!ok) {
@@ -412,6 +428,24 @@ DirStillValid(
 	}
     }
     return 1;
+}
+
+/*
+ * TclPkgMapFragmentReads --
+ *
+ *	The number of fragments the process has opened and read (the test
+ *	command testpkgmapreads).
+ */
+
+size_t
+TclPkgMapFragmentReads(void)
+{
+    size_t reads;
+
+    Tcl_MutexLock(&pkgMapMutex);
+    reads = pkgMapFragmentReads;
+    Tcl_MutexUnlock(&pkgMapMutex);
+    return reads;
 }
 
 /*
@@ -474,7 +508,7 @@ StatNow(
  *
  *	Reads a directory's fragments, the regular files whose names end in
  *	".map", in byte order of their names. A fragment of oldPtr (may be
- *	NULL) that is settled and has the same modification time and size is
+ *	NULL) that is settled and has the same times, size and inode is
  *	taken over instead of being read again.
  *
  * Results:
@@ -509,8 +543,11 @@ ReadDirSnapshot(
     dirPtr->path = (char *)Tcl_Alloc(pathLen + 1);
     memcpy(dirPtr->path, path, pathLen + 1);
     dirPtr->statSec = StatNow(normObj, &buf, &statOk);
-    dirPtr->mtime = statOk ? Tcl_GetModificationTimeFromStat(&buf) : -1;
-    dirPtr->settled = statOk && dirPtr->mtime < dirPtr->statSec;
+    memset(&dirPtr->stat, 0, sizeof(MapStat));
+    if (statOk) {
+	RecordStat(&dirPtr->stat, &buf);
+    }
+    dirPtr->settled = statOk && IsSettled(&dirPtr->stat, dirPtr->statSec);
     dirPtr->fragCount = 0;
     dirPtr->frags = NULL;
 
@@ -535,9 +572,7 @@ ReadDirSnapshot(
 		if (strcmp(oldFragPtr->name, name) == 0) {
 		    if (oldFragPtr->settled && (StatNow(sortv[i], &buf,
 			    &fragOk), fragOk)
-			    && Tcl_GetModificationTimeFromStat(&buf)
-			    == oldFragPtr->mtime && Tcl_GetSizeFromStat(&buf)
-			    == oldFragPtr->size) {
+			    && SameStat(&oldFragPtr->stat, &buf)) {
 			fragPtr = oldFragPtr;
 			Tcl_MutexLock(&pkgMapMutex);
 			fragPtr->refCount++;
@@ -565,6 +600,49 @@ ReadDirSnapshot(
 	return NULL;
     }
     return dirPtr;
+}
+
+/*
+ * RecordStat, SameStat, IsSettled --
+ *
+ *	Keep what a stat said; tell whether a new stat says the same; tell
+ *	whether a file or directory is settled: its newer time is at least two
+ *	seconds older than statSec, the second in which it was stat'ed (the
+ *	time is taken before the stat). File times can lag the clock by a
+ *	tick, and vfat rounds them down to two seconds.
+ */
+
+static void
+RecordStat(
+    MapStat *statPtr,
+    const Tcl_StatBuf *bufPtr)
+{
+    statPtr->mtime = Tcl_GetModificationTimeFromStat(bufPtr);
+    statPtr->ctime = Tcl_GetChangeTimeFromStat(bufPtr);
+    statPtr->size = Tcl_GetSizeFromStat(bufPtr);
+    statPtr->ino = Tcl_GetFSInodeFromStat(bufPtr);
+}
+
+static int
+SameStat(
+    const MapStat *statPtr,
+    const Tcl_StatBuf *bufPtr)
+{
+    return Tcl_GetModificationTimeFromStat(bufPtr) == statPtr->mtime
+	    && Tcl_GetChangeTimeFromStat(bufPtr) == statPtr->ctime
+	    && Tcl_GetSizeFromStat(bufPtr) == statPtr->size
+	    && Tcl_GetFSInodeFromStat(bufPtr) == statPtr->ino;
+}
+
+static int
+IsSettled(
+    const MapStat *statPtr,
+    long long statSec)
+{
+    long long newer = (statPtr->ctime > statPtr->mtime)
+	    ? statPtr->ctime : statPtr->mtime;
+
+    return newer < statSec - 1;
 }
 
 /*
@@ -663,15 +741,17 @@ ReadFragment(
 	return NULL;
     }
 
+    Tcl_MutexLock(&pkgMapMutex);
+    pkgMapFragmentReads++;
+    Tcl_MutexUnlock(&pkgMapMutex);
     fragPtr = (MapFragment *)Tcl_Alloc(sizeof(MapFragment));
     fragPtr->refCount = 1;
     length = strlen(name);
     fragPtr->name = (char *)Tcl_Alloc(length + 1);
     memcpy(fragPtr->name, name, length + 1);
-    fragPtr->mtime = Tcl_GetModificationTimeFromStat(&buf);
-    fragPtr->size = Tcl_GetSizeFromStat(&buf);
+    RecordStat(&fragPtr->stat, &buf);
     fragPtr->statSec = statSec;
-    fragPtr->settled = fragPtr->mtime < statSec;
+    fragPtr->settled = IsSettled(&fragPtr->stat, statSec);
     fragPtr->lineCount = 0;
     fragPtr->lines = NULL;
 

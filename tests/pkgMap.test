@@ -498,24 +498,34 @@ proc scriptTails {scripts} {
     lmap s $scripts {file tail [lindex $s end]}
 }
 
+# waitSecond: returns once a new second of [clock seconds] has begun.
+proc waitSecond {} {
+    set s [clock seconds]
+    while {[clock seconds] == $s} {
+	after 10
+    }
+}
+
+# The command testpkgmapreads of the tcltest application: the number of
+# fragments the process has read.
+testConstraint testpkgmapreads [expr {[info commands testpkgmapreads] ne {}}]
+
 test pkgmap-7.1 {cache: a settled fragment is not read again} -constraints {
-    pkgmap
+    pkgmap testpkgmapreads
 } -setup {
     set a [makeDirectory pkgmap-a]
-    set t [expr {[clock seconds] - 100}]
-    set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
-    backdate $t $f $a
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+    # Settled only when its change time is two seconds old.
+    waitSecond
+    waitSecond
 } -body {
-    set r [list [mapChild [list $a] {package ifneeded foo 1.0}]]
-    makeFile {foo 1.0 source y.tcl} foo.map $a
-    backdate $t $f $a
-    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
-    backdate [expr {$t + 50}] $f
-    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
-    scriptTails $r
+    mapChild [list $a] {package versions foo}
+    set n [testpkgmapreads]
+    list [mapChild [list $a] {package versions foo}] \
+	[expr {[testpkgmapreads] - $n}]
 } -cleanup {
     removeDirectory pkgmap-a
-} -result {x.tcl x.tcl y.tcl}
+} -result {1.0 0}
 
 test pkgmap-7.2 {cache: a rewrite in the same second with the same size} -constraints {
     pkgmap
@@ -652,15 +662,67 @@ test pkgmap-7.8 {cache: a relative directory means the one at each read} -constr
     removeDirectory pkgmap-b
 } -result {1.0 2.0}
 
+test pkgmap-7.9 {cache: a rewrite that keeps time and size (tar, cp -p)} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set t [expr {[clock seconds] - 100}]
+    set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
+    backdate $t $f $a
+} -body {
+    set r [list [mapChild [list $a] {package ifneeded foo 1.0}]]
+    makeFile {foo 1.0 source y.tcl} foo.map $a
+    backdate $t $f $a
+    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
+    scriptTails $r
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {x.tcl y.tcl}
+
+test pkgmap-7.10 {cache: a fragment made unreadable} -constraints {
+    pkgmap unix notRoot
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
+    backdate [expr {[clock seconds] - 100}] $f $a
+} -body {
+    set r [list [mapChild [list $a] {package versions foo}]]
+    file attributes $f -permissions 0000
+    lappend r [mapChild [list $a] {package versions foo}]
+} -cleanup {
+    catch {file attributes $f -permissions 0644}
+    removeDirectory pkgmap-a
+} -result {1.0 {}}
+
+
+test pkgmap-7.11 {cache: a fragment changed in the last two seconds is read again} -constraints {
+    pkgmap testpkgmapreads
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    waitSecond
+    after 50
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+    waitSecond
+} -body {
+    # One second after the write: not settled yet, so read again.
+    mapChild [list $a] {package versions foo}
+    set n [testpkgmapreads]
+    mapChild [list $a] {package versions foo}
+    expr {[testpkgmapreads] > $n}
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result 1
+
 # cleanup
 unset -nocomplain a b r lib sub name saved pkgaLib freshShell m t f later\
-    script cwd old i ids
+    script cwd old i ids n
 rename runShell {}
 rename mapChild {}
 rename writeBinary {}
 rename sourceScript {}
 rename backdate {}
 rename scriptTails {}
+rename waitSecond {}
 ::tcltest::cleanupTests
 return
 
