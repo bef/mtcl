@@ -1366,6 +1366,9 @@ Tcl_Finalize(void)
 	Tcl_Panic("exit handlers were created during Tcl_Finalize");
     }
 
+#ifdef TCL_PKGMAP
+    TclFinalizePkgMap();
+#endif
     TclFinalizePreserve();
 
     /*

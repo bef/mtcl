@@ -3990,6 +3990,7 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 #   define TCL_PKGMAP_DIR CFG_INSTALL_SCRDIR "/pkgmap.d"
 #endif
 MODULE_SCOPE void	TclPkgMapLoad(Tcl_Interp *interp);
+MODULE_SCOPE void	TclFinalizePkgMap(void);
 #endif
 
 #ifdef TCL_LIB_AUTOINDEX

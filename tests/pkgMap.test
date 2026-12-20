@@ -480,12 +480,149 @@ test pkgmap-6.1 {fragment in the zip: source entry for a file in the zip} -const
     {source -encoding utf-8 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl} \
     1.0 //zipfs:/app/tcl_library/pkgmap.d/pkgmaptest.tcl]
 
+# Section 7: the cache. From the second interpreter of a process on, the
+# parsed fragments are kept; a fragment or directory whose modification time
+# is older than the second it was checked in (settled) is not read again
+# while its time (and size) stay the same. backdate sets the time of files
+# and directories, so that a test can tell whether a file was read again.
+
+# backdate <time> <path>...: sets the modification time of each path.
+proc backdate {time args} {
+    foreach path $args {
+	file mtime $path $time
+    }
+}
+
+# The tails of the files that [package ifneeded] scripts source.
+proc scriptTails {scripts} {
+    lmap s $scripts {file tail [lindex $s end]}
+}
+
+test pkgmap-7.1 {cache: a settled fragment is not read again} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set t [expr {[clock seconds] - 100}]
+    set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
+    backdate $t $f $a
+} -body {
+    set r [list [mapChild [list $a] {package ifneeded foo 1.0}]]
+    makeFile {foo 1.0 source y.tcl} foo.map $a
+    backdate $t $f $a
+    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
+    backdate [expr {$t + 50}] $f
+    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
+    scriptTails $r
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {x.tcl x.tcl y.tcl}
+
+test pkgmap-7.2 {cache: a rewrite in the same second with the same size} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source x.tcl} foo.map $a
+} -body {
+    set r [list [mapChild [list $a] {package ifneeded foo 1.0}]]
+    makeFile {foo 1.0 source y.tcl} foo.map $a
+    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
+    scriptTails $r
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {x.tcl y.tcl}
+
+test pkgmap-7.3 {cache: a fragment added and one removed} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set f [makeFile {foo 1.0 source x.tcl} 10.map $a]
+    backdate [expr {[clock seconds] - 100}] $f $a
+    set script {list [package versions foo] [package versions bar]}
+} -body {
+    set r [list [mapChild [list $a] $script]]
+    makeFile {bar 1.0 source y.tcl} 20.map $a
+    lappend r [mapChild [list $a] $script]
+    file delete $f
+    lappend r [mapChild [list $a] $script]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{1.0 {}} {1.0 1.0} {{} 1.0}}
+
+test pkgmap-7.4 {cache: the last line wins across cached fragments} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    backdate [expr {[clock seconds] - 100}] \
+	[makeFile {foo 1.0 source x.tcl} 10.map $a] \
+	[makeFile {foo 1.0 source y.tcl} 20.map $a] $a
+} -body {
+    scriptTails [list [mapChild [list $a] {package ifneeded foo 1.0}] \
+	[mapChild [list $a] {package ifneeded foo 1.0}]]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {y.tcl y.tcl}
+
+test pkgmap-7.5 {cache: a directory created after the first read} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set later [file join $a later]
+} -body {
+    set r [list [mapChild [list $later] {package versions foo}]]
+    file mkdir $later
+    makeFile {foo 1.0 source x.tcl} foo.map $later
+    lappend r [mapChild [list $later] {package versions foo}]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} 1.0}
+
+test pkgmap-7.6 {cache: an unreadable fragment is read once it is readable} -constraints {
+    pkgmap unix notRoot
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
+    file attributes $f -permissions 0000
+    backdate [expr {[clock seconds] - 100}] $f $a
+} -body {
+    set r [list [mapChild [list $a] {package versions foo}]]
+    file attributes $f -permissions 0644
+    lappend r [mapChild [list $a] {package versions foo}]
+} -cleanup {
+    catch {file attributes $f -permissions 0644}
+    removeDirectory pkgmap-a
+} -result {{} 1.0}
+
+test pkgmap-7.8 {cache: a relative directory means the one at each read} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    file mkdir [file join $a m] [file join $b m]
+    backdate [expr {[clock seconds] - 100}] \
+	[makeFile {foo 1.0 source x.tcl} foo.map [file join $a m]] \
+	[makeFile {foo 2.0 source x.tcl} foo.map [file join $b m]] \
+	[file join $a m] [file join $b m]
+    set cwd [pwd]
+} -body {
+    cd $a
+    set r [list [mapChild m {package versions foo}]]
+    cd $b
+    lappend r [mapChild m {package versions foo}]
+} -cleanup {
+    cd $cwd
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {1.0 2.0}
+
 # cleanup
-unset -nocomplain a b r lib sub name saved pkgaLib freshShell m
+unset -nocomplain a b r lib sub name saved pkgaLib freshShell m t f later\
+    script cwd
 rename runShell {}
 rename mapChild {}
 rename writeBinary {}
 rename sourceScript {}
+rename backdate {}
+rename scriptTails {}
 ::tcltest::cleanupTests
 return
 

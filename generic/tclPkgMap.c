@@ -28,7 +28,18 @@
  *
  *	Each directory is first parsed into a snapshot (MapDir, MapFragment:
  *	plain C strings, never changed once built), and the entries are
- *	registered from it.
+ *	registered from it. From the second read of the process on (child
+ *	interpreters, other threads), the snapshots are kept in a cache shared
+ *	by the process, so that later interpreters need neither glob nor open
+ *	a file while nothing changed. Before a cached snapshot is used, its
+ *	directory and fragments are stat'ed again: a changed modification time
+ *	(or size, for a fragment) means read again. A file or directory whose
+ *	modification time is not older than the second in which it was
+ *	stat'ed is not settled and is always read again (git's "racy" rule),
+ *	so that a change within the same second is not missed. Not noticed: a
+ *	fragment rewritten with the same size whose time is set back to the
+ *	old value by hand. The first read keeps nothing, so that a process
+ *	with one interpreter has no cache.
  *
  * See the file "license.terms" for information on usage and redistribution of
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
@@ -52,6 +63,7 @@ static const char *const mapWords[W_COUNT] = {
 typedef struct {
     Tcl_Interp *interp;
     Tcl_Obj *words[W_COUNT];
+    int useCache;		/* Not the first read of the process. */
 } MapReader;
 
 /*
@@ -109,7 +121,25 @@ typedef struct {
 
 static const char *const corePackages[] = {"Tcl", "tcl", "TclOO", NULL};
 
+/*
+ * The cache: the snapshots of the directories that the second and later
+ * reads of the process saw, keyed by their normalized path. The mutex guards
+ * the list, pkgMapReads and every reference count; the snapshots themselves
+ * are never changed once built, so they are read without it.
+ */
+
+typedef struct MapCacheEntry {
+    MapDir *dirPtr;
+    struct MapCacheEntry *nextPtr;
+} MapCacheEntry;
+
+static MapCacheEntry *pkgMapCache = NULL;
+static size_t pkgMapReads = 0;
+TCL_DECLARE_MUTEX(pkgMapMutex)
+
 static int		CompareTails(const void *aPtr, const void *bPtr);
+static int		DirStillValid(const MapDir *dirPtr, Tcl_Obj *normObj);
+static MapCacheEntry **	FindCacheEntry(const char *path);
 static void		LoadDirectory(MapReader *readerPtr, Tcl_Obj *dirObj);
 static int		ParseLine(Tcl_Obj *dirObj, const char *line,
 			    MapLine *linePtr);
@@ -158,6 +188,9 @@ TclPkgMapLoad(
 	return;
     }
     reader.interp = interp;
+    Tcl_MutexLock(&pkgMapMutex);
+    reader.useCache = (pkgMapReads++ > 0);
+    Tcl_MutexUnlock(&pkgMapMutex);
     for (i = 0; i < W_COUNT; i++) {
 	reader.words[i] = Tcl_NewStringObj(mapWords[i], TCL_AUTO_LENGTH);
 	Tcl_IncrRefCount(reader.words[i]);
@@ -225,6 +258,9 @@ TclPkgMapLoad(
  *
  *	Registers the entries of one directory. The directory is made
  *	absolute first, so that the entries do not depend on a later [cd].
+ *	Except in the first read of the process, the snapshot comes from the
+ *	cache when it is still valid; otherwise it is read again, reusing
+ *	the fragments that are still valid, and replaces the cached one.
  *
  * Results:
  *	None; a missing or unreadable directory is skipped.
@@ -241,19 +277,174 @@ LoadDirectory(
     Tcl_Obj *dirObj)
 {
     Tcl_Obj *normObj;
-    MapDir *dirPtr;
+    MapDir *dirPtr, *oldPtr = NULL;
+    MapCacheEntry **entryPtrPtr, *entryPtr;
+    const char *path;
 
     normObj = Tcl_FSGetNormalizedPath(NULL, dirObj);
     if (normObj == NULL) {
 	return;
     }
     Tcl_IncrRefCount(normObj);
-    dirPtr = ReadDirSnapshot(readerPtr->interp, normObj, NULL);
+    path = TclGetString(normObj);
+    if (readerPtr->useCache) {
+	Tcl_MutexLock(&pkgMapMutex);
+	entryPtrPtr = FindCacheEntry(path);
+	if (*entryPtrPtr != NULL) {
+	    oldPtr = (*entryPtrPtr)->dirPtr;
+	    oldPtr->refCount++;
+	}
+	Tcl_MutexUnlock(&pkgMapMutex);
+    }
+    if (oldPtr != NULL && DirStillValid(oldPtr, normObj)) {
+	dirPtr = oldPtr;
+    } else {
+	dirPtr = ReadDirSnapshot(readerPtr->interp, normObj, oldPtr);
+	Tcl_MutexLock(&pkgMapMutex);
+	if (readerPtr->useCache) {
+	    /*
+	     * Looked up again: another thread may have replaced the entry
+	     * meanwhile. The later replacement wins; both are correct.
+	     */
+
+	    entryPtrPtr = FindCacheEntry(path);
+	    entryPtr = *entryPtrPtr;
+	    if (dirPtr != NULL) {
+		dirPtr->refCount++;
+		if (entryPtr == NULL) {
+		    entryPtr = (MapCacheEntry *)Tcl_Alloc(sizeof(MapCacheEntry));
+		    entryPtr->nextPtr = NULL;
+		    *entryPtrPtr = entryPtr;
+		} else {
+		    ReleaseDir(entryPtr->dirPtr);
+		}
+		entryPtr->dirPtr = dirPtr;
+	    } else if (entryPtr != NULL) {
+		*entryPtrPtr = entryPtr->nextPtr;
+		ReleaseDir(entryPtr->dirPtr);
+		Tcl_Free(entryPtr);
+	    }
+	}
+	if (oldPtr != NULL) {
+	    ReleaseDir(oldPtr);
+	}
+	Tcl_MutexUnlock(&pkgMapMutex);
+    }
     Tcl_DecrRefCount(normObj);
     if (dirPtr != NULL) {
 	RegisterDir(readerPtr, dirPtr);
+	Tcl_MutexLock(&pkgMapMutex);
 	ReleaseDir(dirPtr);
+	Tcl_MutexUnlock(&pkgMapMutex);
     }
+}
+
+/*
+ * FindCacheEntry --
+ *
+ *	The link that points at the cache entry of a directory, or at NULL
+ *	(the end of the list) when it has none. The caller holds the mutex.
+ */
+
+static MapCacheEntry **
+FindCacheEntry(
+    const char *path)
+{
+    MapCacheEntry **entryPtrPtr = &pkgMapCache;
+
+    while (*entryPtrPtr != NULL
+	    && strcmp((*entryPtrPtr)->dirPtr->path, path) != 0) {
+	entryPtrPtr = &(*entryPtrPtr)->nextPtr;
+    }
+    return entryPtrPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DirStillValid --
+ *
+ *	Tells whether a cached snapshot still describes the directory: it
+ *	and every fragment in it are settled, and a new stat gives the same
+ *	modification times (and sizes). A file added or removed changes the
+ *	directory's time.
+ *
+ * Results:
+ *	1 if the snapshot can be used as it is, else 0.
+ *
+ * Side effects:
+ *	None besides the stats.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+DirStillValid(
+    const MapDir *dirPtr,
+    Tcl_Obj *normObj)
+{
+    Tcl_StatBuf buf;
+    Tcl_Obj *nameObj, *fileObj;
+    const MapFragment *fragPtr;
+    Tcl_Size f;
+    int ok;
+
+    if (!dirPtr->settled || Tcl_FSStat(normObj, &buf) != 0
+	    || Tcl_GetModificationTimeFromStat(&buf) != dirPtr->mtime) {
+	return 0;
+    }
+    for (f = 0; f < dirPtr->fragCount; f++) {
+	fragPtr = dirPtr->frags[f];
+	if (!fragPtr->settled) {
+	    return 0;
+	}
+	nameObj = Tcl_NewStringObj(fragPtr->name, TCL_AUTO_LENGTH);
+	Tcl_IncrRefCount(nameObj);
+	fileObj = Tcl_FSJoinToPath(normObj, 1, &nameObj);
+	Tcl_IncrRefCount(fileObj);
+	ok = Tcl_FSStat(fileObj, &buf) == 0
+		&& Tcl_GetModificationTimeFromStat(&buf) == fragPtr->mtime
+		&& Tcl_GetSizeFromStat(&buf) == fragPtr->size;
+	Tcl_DecrRefCount(fileObj);
+	Tcl_DecrRefCount(nameObj);
+	if (!ok) {
+	    return 0;
+	}
+    }
+    return 1;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclFinalizePkgMap --
+ *
+ *	Frees the cache. Called by Tcl_Finalize.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	The next read is again the first of the process.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclFinalizePkgMap(void)
+{
+    MapCacheEntry *entryPtr;
+
+    Tcl_MutexLock(&pkgMapMutex);
+    while (pkgMapCache != NULL) {
+	entryPtr = pkgMapCache;
+	pkgMapCache = entryPtr->nextPtr;
+	ReleaseDir(entryPtr->dirPtr);
+	Tcl_Free(entryPtr);
+    }
+    pkgMapReads = 0;
+    Tcl_MutexUnlock(&pkgMapMutex);
+    Tcl_MutexFinalize(&pkgMapMutex);
 }
 
 /*
@@ -348,7 +539,9 @@ ReadDirSnapshot(
 			    == oldFragPtr->mtime && Tcl_GetSizeFromStat(&buf)
 			    == oldFragPtr->size) {
 			fragPtr = oldFragPtr;
+			Tcl_MutexLock(&pkgMapMutex);
 			fragPtr->refCount++;
+			Tcl_MutexUnlock(&pkgMapMutex);
 		    }
 		    break;
 		}
@@ -366,7 +559,9 @@ ReadDirSnapshot(
     }
     Tcl_DecrRefCount(filesObj);
     if (!statOk && dirPtr->fragCount == 0) {
+	Tcl_MutexLock(&pkgMapMutex);
 	ReleaseDir(dirPtr);
+	Tcl_MutexUnlock(&pkgMapMutex);
 	return NULL;
     }
     return dirPtr;
@@ -699,7 +894,7 @@ RegisterDir(
  * ReleaseFragment, ReleaseDir --
  *
  *	Drop a reference to a snapshot; the last one frees it (a directory
- *	releases its fragments).
+ *	releases its fragments). The caller holds the mutex.
  */
 
 static void
