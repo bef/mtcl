@@ -3889,6 +3889,9 @@ MakeSafe(
     Tcl_Interp *parent = INTERP_INFO(iPtr)->child.parentInterp;
 
     TclHideUnsafeCommands(interp);
+#ifdef TCL_MOD_FILEUTIL
+    TclFileutilMakeSafe(interp);
+#endif
 
     if (parent != NULL) {
 	/*

@@ -3898,7 +3898,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
 	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ) \
-	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING)
+	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING) \
+	|| defined(TCL_MOD_FILEUTIL)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -3922,6 +3923,39 @@ MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
 MODULE_SCOPE Tcl_ObjCmdProc2 TclLazyObjCmd;
 MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 			    const TclLazyCommand *commands);
+#endif
+
+/*
+ * Modules whose replaced library files are stub files that load them with
+ * [::tcl::ModuleRequire <package>] (tclPkg.c): a stub file takes the place
+ * of a script file of the library, so that autoloading, also in a Safe Base
+ * interpreter, reaches the module. Add a module's guard here and its
+ * TclModule to the allowlist in tclPkg.c.
+ */
+
+#if defined(TCL_MOD_FILEUTIL)
+#   define TCL_MOD_STUBFILES
+MODULE_SCOPE Tcl_ObjCmdProc2 TclModuleRequireObjCmd;
+#endif
+
+#if defined(TCL_MOD_FILEUTIL) || defined(BUILD_fileutil)
+/*
+ * readFile, writeFile and foreachLine as the package tcl::fileutil
+ * (tclFileutilCore.c): the package's table of commands, its hooks, stored as
+ * interpreter AssocData under the package name. Ended by an entry without
+ * a name; the order is that of the core's commands.
+ */
+
+typedef struct {
+    const char *name;		/* Fully qualified command name. */
+    Tcl_ObjCmdProc2 *objProc2;
+    Tcl_ObjCmdProc2 *nreProc2;	/* NULL if the command is not NRE-enabled. */
+} TclFileutilCommand;
+#endif
+#ifdef TCL_MOD_FILEUTIL
+MODULE_SCOPE const TclModule tclFileutilModule;
+MODULE_SCOPE void	TclFileutilInit(Tcl_Interp *interp);
+MODULE_SCOPE void	TclFileutilMakeSafe(Tcl_Interp *interp);
 #endif
 
 #ifdef TCL_HAVE_BUILD_ID

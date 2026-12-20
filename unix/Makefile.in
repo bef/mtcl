@@ -314,7 +314,8 @@ GENERIC_OBJS = ${REGEXP_OBJS} tclAlloc.o \
 	tclCompCmds.o tclCompCmdsGR.o tclCompCmdsSZ.o tclCompExpr.o \
 	tclCompile.o tclConfig.o tclDate.o tclDictObj.o tclDisassemble.o \
 	tclEncoding.o tclEnsemble.o \
-	tclEnv.o tclEvent.o tclExecute.o tclFCmd.o tclFileName.o tclGet.o \
+	tclEnv.o tclEvent.o tclExecute.o tclFCmd.o tclFileName.o \
+	tclFileutilCore.o tclGet.o \
 	tclGrapheme.o tclHash.o tclHistory.o \
 	tclIcu.o tclIndexObj.o tclInterp.o tclIO.o tclIOCmd.o \
 	tclIORChan.o tclIORTrans.o tclIOGT.o tclIOSock.o tclIOUtil.o \
@@ -445,6 +446,7 @@ GENERIC_SRCS = \
 	$(GENERIC_DIR)/tclExecute.c \
 	$(GENERIC_DIR)/tclFCmd.c \
 	$(GENERIC_DIR)/tclFileName.c \
+	$(GENERIC_DIR)/tclFileutilCore.c \
 	$(GENERIC_DIR)/tclGet.c \
 	$(GENERIC_DIR)/tclGrapheme.c \
 	$(GENERIC_DIR)/tclHash.c \
@@ -1442,6 +1444,11 @@ tclFCmd.o: $(GENERIC_DIR)/tclFCmd.c
 
 tclFileName.o: $(GENERIC_DIR)/tclFileName.c $(FSHDR) $(TCLREHDRS)
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclFileName.c
+
+# readFile, writeFile and foreachLine when they are the module fileutil
+# (TCL_MOD_FILEUTIL); empty otherwise.
+tclFileutilCore.o: $(GENERIC_DIR)/tclFileutilCore.c
+	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclFileutilCore.c
 
 tclGet.o: $(GENERIC_DIR)/tclGet.c
 	$(CC) -c $(CC_SWITCHES) $(GENERIC_DIR)/tclGet.c

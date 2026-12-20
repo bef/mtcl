@@ -3255,6 +3255,68 @@ TclCreateLazyCommands(
 		(void *)commands, NULL);
     }
 }
+
+#ifdef TCL_MOD_STUBFILES
+/*
+ * The modules that [::tcl::ModuleRequire] loads: those whose replaced
+ * library files are stub files (TCL_MOD_STUBFILES in tclInt.h).
+ */
+
+static const struct {
+    const char *package;	/* For Tcl_GetIndexFromObjStruct. */
+    const TclModule *module;
+} stubFileModules[] = {
+#ifdef TCL_MOD_FILEUTIL
+    {"tcl::fileutil", &tclFileutilModule},
+#endif
+    {NULL, NULL}
+};
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclModuleRequireObjCmd --
+ *
+ *	Implements [::tcl::ModuleRequire <package>], the line of a stub file
+ *	that takes the place of a replaced library file: loads a module of
+ *	stubFileModules (TclModuleRequire), in a safe interpreter through its
+ *	nearest ancestor that is not safe, so that the module's SafeInit sets
+ *	it up there. Other packages are refused, so that a safe interpreter
+ *	can load nothing else this way.
+ *
+ * Results:
+ *	A standard Tcl result, empty on success.
+ *
+ * Side effects:
+ *	May load the module.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclModuleRequireObjCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const *objv)
+{
+    int index;
+
+    if (objc != 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "package");
+	return TCL_ERROR;
+    }
+    if (Tcl_GetIndexFromObjStruct(interp, objv[1], stubFileModules,
+	    sizeof(stubFileModules[0]), "module", TCL_EXACT, &index) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    if (TclModuleRequire(interp, stubFileModules[index].module) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+}
+#endif /* TCL_MOD_STUBFILES */
 #endif /* TCL_MOD_HELPERS */
 
 /*

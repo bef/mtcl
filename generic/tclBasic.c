@@ -1172,6 +1172,13 @@ Tcl_CreateInterp(void)
      */
 
     TclClockInit(interp);
+#ifdef TCL_MOD_FILEUTIL
+    TclFileutilInit(interp);
+#endif
+#ifdef TCL_MOD_STUBFILES
+    Tcl_CreateObjCommand2(interp, "::tcl::ModuleRequire",
+	    TclModuleRequireObjCmd, NULL, NULL);
+#endif
 
     /*
      * Register the built-in functions. This is empty now that they are
