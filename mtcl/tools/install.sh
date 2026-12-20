@@ -13,6 +13,8 @@ shopt -s inherit_errexit nullglob extglob
 #     (.so stands for the target's [info sharedlibextension] throughout),
 #     where the core with that build ID registers them (in C,
 #     TclRegisterCoreModules);
+#   - the stub files of the modules (modules/<name>/stubs/) over the
+#     library files they replace;
 #   - each pure-stubs module where Tcl's make install put the script
 #     package it replaces (msgcat: lib/tcl9/9.0/msgcat-1.7.2.tm becomes a
 #     loader for msgcat-1.7.2.so beside it), or else into
@@ -127,6 +129,22 @@ main() {
 		printf '==> install %s\n' "$bindir/tclsh"
 		install -d -- "$bindir"
 		install -m 0755 -- "$bdir/tclsh" "$bindir/tclsh"
+	fi
+
+	# The stub files of the static and shared modules (their stubs/
+	# directories) over the files of the script library they replace,
+	# which make install put there.
+	if (( nozip )); then
+		local -a stubdirs=()
+		local sdir sf rel
+		modules_stubdirs mods stubdirs || exit 1
+		for sdir in "${stubdirs[@]}"; do
+			while IFS= read -r -d '' sf; do
+				rel=${sf#"$sdir"/}
+				[[ -f $scriptdir/$rel ]] || die "stub file $sf replaces no file of the installed library ($scriptdir/$rel)"
+				install -m 0644 -- "$sf" "$scriptdir/$rel"
+			done < <(find "$sdir" -type f -print0)
+		done
 	fi
 
 	# A fragment that an earlier install wrote for a module that is now

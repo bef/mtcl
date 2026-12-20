@@ -90,24 +90,43 @@ module_packages() {
 }
 
 # modules_groups <modules-name> <out-array-name> <mode-pattern>: the zip
-# groups replaced by the modules whose mode matches the extglob pattern,
-# plus the off_groups of those that are off.
+# groups replaced by the modules whose mode matches the extglob pattern
+# (their "replaces", a list), plus the off_groups of those that are off.
 modules_groups() {
 	local -n mg_mods_=$1
 	local -n mg_out_=$2
 	local name
-	local -a off=()
+	local -a off=() repl=()
 	for name in "${!mg_mods_[@]}"; do
 		# shellcheck disable=SC2053 # the pattern is meant to match
 		[[ ${mg_mods_[$name]} == $3 ]] || continue
 		local -A mconf=()
 		module_conf "$name" mconf || return 1
-		[[ -n ${mconf[replaces]-} ]] && mg_out_+=("${mconf[replaces]}")
+		read -ra repl <<<"${mconf[replaces]-}"
+		mg_out_+=("${repl[@]}")
 		if [[ ${mg_mods_[$name]} == off ]]; then
 			read -ra off <<<"${mconf[off_groups]-}"
 			mg_out_+=("${off[@]}")
 		fi
 		unset mconf
+	done
+	return 0
+}
+
+# modules_stubdirs <modules-name> <out-array-name>: the stubs/ directories of
+# the modules that are static or shared. A module's stubs/ holds files that
+# take the place of files of the script library it replaces, at the same
+# path relative to library/ (subdirectories included), e.g. a one-line
+# readfile.tcl that loads the module: tools/build.sh packs them into the zip
+# over the library, tools/install.sh installs them over the library's files.
+modules_stubdirs() {
+	local -n msd_mods_=$1
+	local -n msd_out_=$2
+	local name dir
+	for name in $(printf '%s\n' "${!msd_mods_[@]}" | sort); do
+		[[ ${msd_mods_[$name]} == @(static|shared) ]] || continue
+		module_dir "$name" dir || return 1
+		[[ -d $dir/stubs ]] && msd_out_+=("$dir/stubs")
 	done
 	return 0
 }
