@@ -55,10 +55,10 @@ test libindex-1.1 {lookup: a file with one command} -constraints {
 test libindex-1.2 {lookup: every name of the file, one script} -constraints {
     libAutoIndex
 } -body {
-    set r [::tcl::LibAutoIndex lookup tcl_findLibrary]
+    set r [::tcl::LibAutoIndex lookup auto_mkindex]
     set want {}
     dict for {n f} [libIndexRead [file join [info library] tclIndex]] {
-	if {$f eq "auto.tcl"} {
+	if {$f eq "auto.tcl" && $n ne "tcl_findLibrary"} {
 	    lappend want $n
 	}
     }
@@ -75,6 +75,8 @@ test libindex-1.4 {the table matches the library's tclIndex} -constraints {
     libAutoIndex
 } -body {
     set idx [libIndexRead [file join [info library] tclIndex]]
+    # tcl_findLibrary has a file of its own (library/minimal/findlib.tcl).
+    dict set idx tcl_findLibrary findlib.tcl
     set bad {}
     dict for {n f} $idx {
 	set r [::tcl::LibAutoIndex lookup $n]
@@ -154,7 +156,7 @@ test libindex-2.2 {auto_load sets the entries of the whole file} -constraints {
     set i [interp create]
 } -body {
     $i eval {
-	list [auto_load tcl_findLibrary] [info exists auto_index(auto_mkindex)]
+	list [auto_load auto_mkindex] [info exists auto_index(auto_mkindex_old)]
     }
 } -cleanup {
     interp delete $i
@@ -364,6 +366,82 @@ set auto_index(::tm::add) \[list source \[file join \$dir um.tcl\]\]" \
     interp delete $i
     removeDirectory libindexorder
 } -result {1 0 1}
+
+# tcl_findLibrary has a file of its own, so that finding a package's library
+# does not source auto.tcl.
+test libindex-findlib-1 {tcl_findLibrary: a file of its own} -constraints {
+    libAutoIndex
+} -body {
+    set r [::tcl::LibAutoIndex lookup tcl_findLibrary]
+    list [dict keys $r] [expr {
+	[dict get $r tcl_findLibrary] eq [libScript findlib.tcl]
+    }]
+} -result {tcl_findLibrary 1}
+test libindex-findlib-2 {tcl_findLibrary: not found, same error as auto.tcl} -constraints {
+    libAutoIndex
+} -setup {
+    set i [interp create]
+    set j [interp create]
+    set notFound {
+	set code [catch {
+	    tcl_findLibrary nosuch 1.0 1.0 nosuch.tcl NOSUCH_LIBRARY nosuch_library
+	} msg opts]
+	list $code $msg [dict get $opts -errorcode] [info commands auto_mkindex]
+    }
+} -body {
+    set r [$i eval $notFound]
+    # The same in an interpreter that has sourced auto.tcl.
+    $j eval [list source [file join [info library] auto.tcl]]
+    set want [$j eval $notFound]
+    lassign $r code msg ec cmds
+    list $code [string match "Can't find a usable nosuch.tcl in the following directories: \n*This probably means that nosuch wasn't installed properly.\n" $msg] \
+	[expr {$r eq [lreplace $want 3 3 {}]}] $ec $cmds [llength [lindex $want 3]]
+} -cleanup {
+    interp delete $i
+    interp delete $j
+    unset notFound
+} -result {1 1 1 NONE {} 1}
+test libindex-findlib-3 {tcl_findLibrary: finds and sources the init file} -constraints {
+    libAutoIndex
+} -setup {
+    set findDir [makeDirectory libindexfind]
+    makeFile {set nosuch_ran 1} nosuch.tcl $findDir
+    set env(NOSUCH_LIBRARY) $findDir
+    set i [interp create]
+} -body {
+    $i eval [list set findDir $findDir]
+    $i eval {
+	tcl_findLibrary nosuch 1.0 1.0 nosuch.tcl NOSUCH_LIBRARY nosuch_library
+	list $nosuch_ran [expr {$nosuch_library eq $findDir}] \
+	    [info commands auto_mkindex]
+    }
+} -cleanup {
+    interp delete $i
+    unset env(NOSUCH_LIBRARY)
+    removeDirectory libindexfind
+} -result {1 1 {}}
+test libindex-findlib-4 {tcl_findLibrary: after auto_reset, after auto.tcl is sourced} -constraints {
+    libAutoIndex
+} -setup {
+    set findDir [makeDirectory libindexfind]
+    makeFile {set nosuch_ran 1} nosuch.tcl $findDir
+    set env(NOSUCH_LIBRARY) $findDir
+    set i [interp create]
+} -body {
+    $i eval {
+	auto_reset
+	tcl_findLibrary nosuch 1.0 1.0 nosuch.tcl NOSUCH_LIBRARY nosuch_library
+	set r $nosuch_ran
+	unset nosuch_ran nosuch_library
+	lappend r [auto_load auto_mkindex] [info commands auto_mkindex]
+	tcl_findLibrary nosuch 1.0 1.0 nosuch.tcl NOSUCH_LIBRARY nosuch_library
+	lappend r $nosuch_ran
+    }
+} -cleanup {
+    interp delete $i
+    unset env(NOSUCH_LIBRARY)
+    removeDirectory libindexfind
+} -result {1 1 auto_mkindex 1}
 
 removeDirectory libindexuser
 rename libIndexRead {}
