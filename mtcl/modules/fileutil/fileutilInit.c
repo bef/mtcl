@@ -58,6 +58,14 @@ Fileutil_SafeInit(
     if (Tclslim_CoreInit(interp, "tcl::fileutil") != TCL_OK) {
 	return TCL_ERROR;
     }
+
+    /*
+     * Loading into a safe interpreter (TclModuleRequire) looks the table up
+     * there, the first time in the process.
+     */
+
+    Tcl_SetAssocData(interp, "tcl::fileutil", NULL,
+	    (void *)fileutilCommands);
     for (cmdPtr = fileutilCommands; cmdPtr->name != NULL; cmdPtr++) {
 	if (Tcl_GetCommandInfo(interp, cmdPtr->name, &info)) {
 	    continue;

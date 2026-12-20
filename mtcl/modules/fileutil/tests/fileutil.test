@@ -30,7 +30,17 @@ namespace eval ::fileutiltest {
     # without zip).
     testConstraint stubLibrary [expr {
 	[file isfile [file join [info library] readfile.tcl]]
-	&& [string match *ModuleRequire* [readFile [file join [info library] readfile.tcl]]]
+	&& [apply {{f} {
+	    # Not with readFile: the tests of a first use in a new process
+	    # (fileutil-5.7, -5.8) must not depend on this one, and the
+	    # others should not count on a warm module either.
+	    set c [open $f]
+	    try {
+		string match *ModuleRequire* [read $c]
+	    } finally {
+		close $c
+	    }
+	}} [file join [info library] readfile.tcl]]
     }]
     testConstraint safeBase [expr {
 	![catch {auto_load ::safe::interpCreate}]
@@ -648,6 +658,39 @@ namespace eval ::fileutiltest {
     } -cleanup {
 	::safe::interpDelete $c
     } -result {0 1 1 {invalid command name "open"}}
+
+    # The first use in a new process from a safe interpreter: nothing has
+    # loaded the module or filled its table before.
+
+    test fileutil-5.7 {safe: ::tcl::ModuleRequire as the first use in a new process} -constraints {
+	fileutilModule exec
+    } -body {
+	runFresh {
+	    interp create -safe s
+	    set r [list [catch {s eval {::tcl::ModuleRequire tcl::fileutil}} m] $m]
+	    lappend r [s eval {info commands readFile}]
+	    catch {s eval {readFile x}} m o
+	    lappend r $m [dict get $o -errorcode]
+	    puts $r
+	}
+    } -result [list 0 {} readFile {invalid command name "open"} {TCL LOOKUP COMMAND open}]
+
+    test fileutil-5.8 {Safe Base: readFile as the first use in a new process} -constraints {
+	fileutilModule exec safeBase
+    } -setup {
+	set s [scriptChild 1]
+    } -body {
+	catch {$s eval {readFile x}} m o
+	set expected [list $m [dict get $o -errorcode]]
+	set got [runFresh {
+	    set s [::safe::interpCreate]
+	    catch {$s eval {readFile x}} m o
+	    puts [list $m [dict get $o -errorcode]]
+	}]
+	list [expr {$got eq $expected}] $got
+    } -cleanup {
+	interp delete $s
+    } -result {1 {{invalid command name "open"} {TCL LOOKUP COMMAND open}}}
 
     removeFile fileutil-lines.txt
     removeFile fileutil-empty.txt
