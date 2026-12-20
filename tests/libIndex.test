@@ -167,8 +167,8 @@ test libindex-2.3 {a second library command, auto_path unchanged} -constraints {
     set i [interp create]
 } -body {
     $i eval {
-	list [auto_load parray] [auto_load_index] [auto_load readFile] \
-	    [llength [info procs readFile]]
+	list [auto_load parray] [auto_load_index] [auto_load pkg_mkIndex] \
+	    [llength [info procs pkg_mkIndex]]
     }
 } -cleanup {
     interp delete $i
@@ -297,9 +297,9 @@ test libindex-2.12 {auto_reset after auto_path changed} -constraints {
     $i eval {
 	catch parray
 	lappend auto_path [file join [info library] nosuchdir]
-	auto_load readFile
+	auto_load pkg_mkIndex
 	auto_reset
-	list [info procs parray] [info procs readFile]
+	list [info procs parray] [info procs pkg_mkIndex]
     }
 } -cleanup {
     interp delete $i
@@ -315,11 +315,11 @@ test libindex-2.13 {the library stays indexed after it leaves auto_path} -constr
 	set r [list [catch parray m] $m]
 	auto_reset
 	set auto_path {}
-	lappend r [catch readFile m] $m
+	lappend r [catch pkg_mkIndex m] $m
     }
 } -cleanup {
     interp delete $i
-} -result {1 {wrong # args: should be "parray a ?pattern?"} 1 {invalid command name "readFile"}}
+} -result {1 {wrong # args: should be "parray a ?pattern?"} 1 {invalid command name "pkg_mkIndex"}}
 test libindex-2.14 {user tclIndex: old format, bad file} -constraints {
     libAutoIndex
 } -setup {
