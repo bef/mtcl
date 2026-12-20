@@ -310,6 +310,9 @@ static Tcl_ObjCmdProc2	TestsetplatformCmd;
 #ifdef TCL_HAVE_STATIC_PACKAGES
 static Tcl_ObjCmdProc2	TeststaticpackageCmd;
 #endif
+#ifdef TCL_PKGMAP
+static Tcl_ObjCmdProc2	TestpkgmapreadsCmd;
+#endif
 static Tcl_ObjCmdProc2	TestSizeCmd;
 static Tcl_ObjCmdProc2	TeststaticlibraryCmd;
 static Tcl_ObjCmdProc2	TesttranslatefilenameCmd;
@@ -750,6 +753,10 @@ Tcltest_Init(
 	    NULL, NULL);
 #ifdef TCL_HAVE_STATIC_PACKAGES
     Tcl_CreateObjCommand2(interp, "teststaticpackage", TeststaticpackageCmd,
+	    NULL, NULL);
+#endif
+#ifdef TCL_PKGMAP
+    Tcl_CreateObjCommand2(interp, "testpkgmapreads", TestpkgmapreadsCmd,
 	    NULL, NULL);
 #endif
     Tcl_CreateObjCommand2(interp, "testsize", TestSizeCmd, NULL, NULL);
@@ -5441,6 +5448,42 @@ TeststaticpackageCmd(
     }
     return TclRegisterStaticPackage(interp, TclGetString(objv[1]),
 	    TclGetString(objv[2]), "Teststatic", TeststaticInit, NULL);
+}
+#endif
+
+#ifdef TCL_PKGMAP
+/*
+ *----------------------------------------------------------------------
+ *
+ * TestpkgmapreadsCmd --
+ *
+ *	Implements "testpkgmapreads": the number of map fragments that the
+ *	process has opened and read so far (tclPkgMap.c), so that a test can
+ *	tell whether a cached fragment was read again.
+ *
+ * Results:
+ *	A standard Tcl result.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+TestpkgmapreadsCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const objv[])
+{
+    if (objc != 1) {
+	Tcl_WrongNumArgs(interp, 1, objv, NULL);
+	return TCL_ERROR;
+    }
+    Tcl_SetObjResult(interp, Tcl_NewWideIntObj(
+	    (Tcl_WideInt) TclPkgMapFragmentReads()));
+    return TCL_OK;
 }
 #endif
 

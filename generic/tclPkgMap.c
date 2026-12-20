@@ -26,6 +26,23 @@
  *	byte order of their names; for the same package and version the last
  *	line wins.
  *
+ *	Each directory is first parsed into a snapshot (MapDir, MapFragment:
+ *	plain C strings, never changed once built), and the entries are
+ *	registered from it. From the second read of the process on (child
+ *	interpreters, other threads), the snapshots are kept in a cache shared
+ *	by the process, so that later interpreters need neither glob nor open
+ *	a file while nothing changed. Before a cached snapshot is used, its
+ *	directory and fragments are stat'ed again: a changed modification
+ *	time, change time (ctime), size or inode means read again. The change
+ *	time catches what keeps the modification time: tar and package
+ *	managers, cp -p, rsync -a, touch, chmod. A file or directory whose
+ *	newer time is not at least two seconds older than the second in
+ *	which it was stat'ed is not settled and is always read again (git's
+ *	"racy" rule, with a margin for file systems whose clock lags or that
+ *	round to two seconds, such as vfat), so that a change within the same
+ *	second is not missed. The first read keeps nothing, so that a process
+ *	with one interpreter has no cache.
+ *
  * See the file "license.terms" for information on usage and redistribution of
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
  */
@@ -48,7 +65,66 @@ static const char *const mapWords[W_COUNT] = {
 typedef struct {
     Tcl_Interp *interp;
     Tcl_Obj *words[W_COUNT];
+    int useCache;		/* Not the first read of the process. */
 } MapReader;
+
+/*
+ * A valid line of a fragment. The four strings are in one block that starts
+ * at package; prefix is NULL when the line has none.
+ */
+
+typedef struct {
+    char *package;
+    const char *version;
+    const char *file;		/* Absolute. */
+    const char *prefix;
+    int isSource;
+} MapLine;
+
+/*
+ * What a stat said about a fragment or directory: what tells whether it
+ * changed (SameStat).
+ */
+
+typedef struct {
+    long long mtime;
+    long long ctime;
+    unsigned long long size;
+    unsigned ino;
+} MapStat;
+
+/*
+ * A fragment as read: its name (the last component of its path), what stat
+ * said before it was read, and its valid lines. statSec is the time in
+ * whole seconds taken just before that stat; the fragment is settled when
+ * its times are old enough (IsSettled).
+ */
+
+typedef struct {
+    size_t refCount;
+    char *name;
+    MapStat stat;
+    long long statSec;
+    int settled;
+    Tcl_Size lineCount;
+    MapLine *lines;
+} MapFragment;
+
+/*
+ * A directory as read: its normalized path, its stat, and its fragments in
+ * byte order of their names. It is settled when its times are old enough
+ * (IsSettled), its glob worked and every fragment could be read.
+ */
+
+typedef struct {
+    size_t refCount;
+    char *path;
+    MapStat stat;
+    long long statSec;
+    int settled;
+    Tcl_Size fragCount;
+    MapFragment **frags;
+} MapDir;
 
 /*
  * Packages that the core provides or registers itself, whatever modules the
@@ -58,12 +134,44 @@ typedef struct {
 
 static const char *const corePackages[] = {"Tcl", "tcl", "TclOO", NULL};
 
+/*
+ * The cache: the snapshots of the directories that the second and later
+ * reads of the process saw, keyed by their normalized path. The mutex guards
+ * the list, pkgMapReads and every reference count; the snapshots themselves
+ * are never changed once built, so they are read without it.
+ */
+
+typedef struct MapCacheEntry {
+    MapDir *dirPtr;
+    struct MapCacheEntry *nextPtr;
+} MapCacheEntry;
+
+static MapCacheEntry *pkgMapCache = NULL;
+static size_t pkgMapReads = 0;
+static size_t pkgMapFragmentReads = 0;	/* Fragments opened, for tests. */
+TCL_DECLARE_MUTEX(pkgMapMutex)
+
 static int		CompareTails(const void *aPtr, const void *bPtr);
-static void		ReadDirectory(MapReader *readerPtr, Tcl_Obj *dirObj);
-static void		ReadFragment(MapReader *readerPtr, Tcl_Obj *dirObj,
-			    Tcl_Obj *fileObj);
-static void		RegisterLine(MapReader *readerPtr, Tcl_Obj *dirObj,
-			    const char *line);
+static int		DirStillValid(const MapDir *dirPtr, Tcl_Obj *normObj);
+static MapCacheEntry **	FindCacheEntry(const char *path);
+static int		IsSettled(const MapStat *statPtr, long long statSec);
+static void		RecordStat(MapStat *statPtr, const Tcl_StatBuf *bufPtr);
+static int		SameStat(const MapStat *statPtr,
+			    const Tcl_StatBuf *bufPtr);
+static void		LoadDirectory(MapReader *readerPtr, Tcl_Obj *dirObj);
+static int		ParseLine(Tcl_Obj *dirObj, const char *line,
+			    MapLine *linePtr);
+static MapDir *		ReadDirSnapshot(Tcl_Interp *interp, Tcl_Obj *normObj,
+			    MapDir *oldPtr);
+static MapFragment *	ReadFragment(Tcl_Interp *interp, Tcl_Obj *dirObj,
+			    Tcl_Obj *fileObj, const char *name);
+static void		RegisterDir(MapReader *readerPtr,
+			    const MapDir *dirPtr);
+static void		ReleaseDir(MapDir *dirPtr);
+static void		ReleaseFragment(MapFragment *fragPtr);
+static long long	StatNow(Tcl_Obj *pathObj, Tcl_StatBuf *bufPtr,
+			    int *okPtr);
+static const char *	TailOf(const char *path);
 
 /*
  *----------------------------------------------------------------------
@@ -72,8 +180,8 @@ static void		RegisterLine(MapReader *readerPtr, Tcl_Obj *dirObj,
  *
  *	Reads the map fragments (see the top of this file) and registers a
  *	[package ifneeded] entry for each valid line. Called by Tcl_Init once
- *	tcl_library is set, before init.tcl runs. Each interpreter reads the
- *	files again; nothing is cached. Does nothing in a safe interpreter.
+ *	tcl_library is set, before init.tcl runs. Does nothing in a safe
+ *	interpreter.
  *
  * Results:
  *	None; errors are ignored.
@@ -98,6 +206,9 @@ TclPkgMapLoad(
 	return;
     }
     reader.interp = interp;
+    Tcl_MutexLock(&pkgMapMutex);
+    reader.useCache = (pkgMapReads++ > 0);
+    Tcl_MutexUnlock(&pkgMapMutex);
     for (i = 0; i < W_COUNT; i++) {
 	reader.words[i] = Tcl_NewStringObj(mapWords[i], TCL_AUTO_LENGTH);
 	Tcl_IncrRefCount(reader.words[i]);
@@ -115,7 +226,7 @@ TclPkgMapLoad(
 	Tcl_IncrRefCount(nameObj);
 	dirObj = Tcl_FSJoinToPath(libObj, 1, &nameObj);
 	Tcl_IncrRefCount(dirObj);
-	ReadDirectory(&reader, dirObj);
+	LoadDirectory(&reader, dirObj);
 	Tcl_DecrRefCount(dirObj);
 	Tcl_DecrRefCount(nameObj);
 	Tcl_DecrRefCount(libObj);
@@ -130,7 +241,7 @@ TclPkgMapLoad(
     if (pathObj == NULL) {
 	dirObj = Tcl_NewStringObj(TCL_PKGMAP_DIR, TCL_AUTO_LENGTH);
 	Tcl_IncrRefCount(dirObj);
-	ReadDirectory(&reader, dirObj);
+	LoadDirectory(&reader, dirObj);
 	Tcl_DecrRefCount(dirObj);
     } else {
 	Tcl_IncrRefCount(pathObj);
@@ -142,7 +253,7 @@ TclPkgMapLoad(
 	    if (end > path) {
 		dirObj = Tcl_NewStringObj(path, end - path);
 		Tcl_IncrRefCount(dirObj);
-		ReadDirectory(&reader, dirObj);
+		LoadDirectory(&reader, dirObj);
 		Tcl_DecrRefCount(dirObj);
 	    }
 	    if (*end == ':') {
@@ -161,11 +272,13 @@ TclPkgMapLoad(
 /*
  *----------------------------------------------------------------------
  *
- * ReadDirectory --
+ * LoadDirectory --
  *
- *	Reads the fragments of a directory, the regular files whose names end
- *	in ".map", in byte order of their names. The directory is made
+ *	Registers the entries of one directory. The directory is made
  *	absolute first, so that the entries do not depend on a later [cd].
+ *	Except in the first read of the process, the snapshot comes from the
+ *	cache when it is still valid; otherwise it is read again, reusing
+ *	the fragments that are still valid, and replaces the cached one.
  *
  * Results:
  *	None; a missing or unreadable directory is skipped.
@@ -177,34 +290,374 @@ TclPkgMapLoad(
  */
 
 static void
-ReadDirectory(
+LoadDirectory(
     MapReader *readerPtr,
     Tcl_Obj *dirObj)
 {
-    Tcl_GlobTypeData types = {TCL_GLOB_TYPE_FILE, 0, NULL, NULL};
-    Tcl_Obj *normObj, *filesObj, **filev, **sortv;
-    Tcl_Size filec, i;
+    Tcl_Obj *normObj;
+    MapDir *dirPtr, *oldPtr = NULL;
+    MapCacheEntry **entryPtrPtr, *entryPtr;
+    const char *path;
 
     normObj = Tcl_FSGetNormalizedPath(NULL, dirObj);
     if (normObj == NULL) {
 	return;
     }
     Tcl_IncrRefCount(normObj);
+    path = TclGetString(normObj);
+    if (readerPtr->useCache) {
+	Tcl_MutexLock(&pkgMapMutex);
+	entryPtrPtr = FindCacheEntry(path);
+	if (*entryPtrPtr != NULL) {
+	    oldPtr = (*entryPtrPtr)->dirPtr;
+	    oldPtr->refCount++;
+	}
+	Tcl_MutexUnlock(&pkgMapMutex);
+    }
+    if (oldPtr != NULL && DirStillValid(oldPtr, normObj)) {
+	dirPtr = oldPtr;
+    } else {
+	dirPtr = ReadDirSnapshot(readerPtr->interp, normObj, oldPtr);
+	Tcl_MutexLock(&pkgMapMutex);
+	if (readerPtr->useCache) {
+	    /*
+	     * Looked up again: another thread may have replaced the entry
+	     * meanwhile. The later replacement wins; both are correct.
+	     */
+
+	    entryPtrPtr = FindCacheEntry(path);
+	    entryPtr = *entryPtrPtr;
+	    if (dirPtr != NULL) {
+		dirPtr->refCount++;
+		if (entryPtr == NULL) {
+		    entryPtr = (MapCacheEntry *)Tcl_Alloc(sizeof(MapCacheEntry));
+		    entryPtr->nextPtr = NULL;
+		    *entryPtrPtr = entryPtr;
+		} else {
+		    ReleaseDir(entryPtr->dirPtr);
+		}
+		entryPtr->dirPtr = dirPtr;
+	    } else if (entryPtr != NULL) {
+		*entryPtrPtr = entryPtr->nextPtr;
+		ReleaseDir(entryPtr->dirPtr);
+		Tcl_Free(entryPtr);
+	    }
+	}
+	if (oldPtr != NULL) {
+	    ReleaseDir(oldPtr);
+	}
+	Tcl_MutexUnlock(&pkgMapMutex);
+    }
+    Tcl_DecrRefCount(normObj);
+    if (dirPtr != NULL) {
+	RegisterDir(readerPtr, dirPtr);
+	Tcl_MutexLock(&pkgMapMutex);
+	ReleaseDir(dirPtr);
+	Tcl_MutexUnlock(&pkgMapMutex);
+    }
+}
+
+/*
+ * FindCacheEntry --
+ *
+ *	The link that points at the cache entry of a directory, or at NULL
+ *	(the end of the list) when it has none. The caller holds the mutex.
+ */
+
+static MapCacheEntry **
+FindCacheEntry(
+    const char *path)
+{
+    MapCacheEntry **entryPtrPtr = &pkgMapCache;
+
+    while (*entryPtrPtr != NULL
+	    && strcmp((*entryPtrPtr)->dirPtr->path, path) != 0) {
+	entryPtrPtr = &(*entryPtrPtr)->nextPtr;
+    }
+    return entryPtrPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * DirStillValid --
+ *
+ *	Tells whether a cached snapshot still describes the directory: it
+ *	and every fragment in it are settled, and a new stat gives the same
+ *	times, sizes and inodes. A file added or removed changes the
+ *	directory's times.
+ *
+ * Results:
+ *	1 if the snapshot can be used as it is, else 0.
+ *
+ * Side effects:
+ *	None besides the stats.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+DirStillValid(
+    const MapDir *dirPtr,
+    Tcl_Obj *normObj)
+{
+    Tcl_StatBuf buf;
+    Tcl_Obj *nameObj, *fileObj;
+    const MapFragment *fragPtr;
+    Tcl_Size f;
+    int ok;
+
+    if (!dirPtr->settled || Tcl_FSStat(normObj, &buf) != 0
+	    || !SameStat(&dirPtr->stat, &buf)) {
+	return 0;
+    }
+    for (f = 0; f < dirPtr->fragCount; f++) {
+	fragPtr = dirPtr->frags[f];
+	if (!fragPtr->settled) {
+	    return 0;
+	}
+	nameObj = Tcl_NewStringObj(fragPtr->name, TCL_AUTO_LENGTH);
+	Tcl_IncrRefCount(nameObj);
+	fileObj = Tcl_FSJoinToPath(normObj, 1, &nameObj);
+	Tcl_IncrRefCount(fileObj);
+	ok = Tcl_FSStat(fileObj, &buf) == 0 && SameStat(&fragPtr->stat, &buf);
+	Tcl_DecrRefCount(fileObj);
+	Tcl_DecrRefCount(nameObj);
+	if (!ok) {
+	    return 0;
+	}
+    }
+    return 1;
+}
+
+/*
+ * TclPkgMapFragmentReads --
+ *
+ *	The number of fragments the process has opened and read (the test
+ *	command testpkgmapreads).
+ */
+
+size_t
+TclPkgMapFragmentReads(void)
+{
+    size_t reads;
+
+    Tcl_MutexLock(&pkgMapMutex);
+    reads = pkgMapFragmentReads;
+    Tcl_MutexUnlock(&pkgMapMutex);
+    return reads;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclFinalizePkgMap --
+ *
+ *	Frees the cache. Called by Tcl_Finalize.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	The next read is again the first of the process.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclFinalizePkgMap(void)
+{
+    MapCacheEntry *entryPtr;
+
+    Tcl_MutexLock(&pkgMapMutex);
+    while (pkgMapCache != NULL) {
+	entryPtr = pkgMapCache;
+	pkgMapCache = entryPtr->nextPtr;
+	ReleaseDir(entryPtr->dirPtr);
+	Tcl_Free(entryPtr);
+    }
+    pkgMapReads = 0;
+    Tcl_MutexUnlock(&pkgMapMutex);
+    Tcl_MutexFinalize(&pkgMapMutex);
+}
+
+/*
+ * StatNow --
+ *
+ *	Returns the current time in whole seconds, taken just before it stats
+ *	pathObj into *bufPtr; *okPtr tells whether the stat worked.
+ */
+
+static long long
+StatNow(
+    Tcl_Obj *pathObj,
+    Tcl_StatBuf *bufPtr,
+    int *okPtr)
+{
+    Tcl_Time now;
+
+    Tcl_GetTime(&now);
+    *okPtr = (Tcl_FSStat(pathObj, bufPtr) == 0);
+    return now.sec;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * ReadDirSnapshot --
+ *
+ *	Reads a directory's fragments, the regular files whose names end in
+ *	".map", in byte order of their names. A fragment of oldPtr (may be
+ *	NULL) that is settled and has the same times, size and inode is
+ *	taken over instead of being read again.
+ *
+ * Results:
+ *	A new snapshot with a reference count of 1, or NULL when the
+ *	directory can't be stat'ed and has no fragments.
+ *
+ * Side effects:
+ *	None besides reading files.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static MapDir *
+ReadDirSnapshot(
+    Tcl_Interp *interp,
+    Tcl_Obj *normObj,		/* The directory, normalized. */
+    MapDir *oldPtr)
+{
+    Tcl_GlobTypeData types = {TCL_GLOB_TYPE_FILE, 0, NULL, NULL};
+    Tcl_Obj *filesObj, **filev, **sortv;
+    Tcl_StatBuf buf;
+    Tcl_Size filec = 0, i, j;
+    MapDir *dirPtr;
+    MapFragment *fragPtr;
+    const char *name, *path;
+    Tcl_Size pathLen;
+    int statOk, fragOk, globOk;
+
+    dirPtr = (MapDir *)Tcl_Alloc(sizeof(MapDir));
+    dirPtr->refCount = 1;
+    path = Tcl_GetStringFromObj(normObj, &pathLen);
+    dirPtr->path = (char *)Tcl_Alloc(pathLen + 1);
+    memcpy(dirPtr->path, path, pathLen + 1);
+    dirPtr->statSec = StatNow(normObj, &buf, &statOk);
+    memset(&dirPtr->stat, 0, sizeof(MapStat));
+    if (statOk) {
+	RecordStat(&dirPtr->stat, &buf);
+    }
+    dirPtr->settled = statOk && IsSettled(&dirPtr->stat, dirPtr->statSec);
+    dirPtr->fragCount = 0;
+    dirPtr->frags = NULL;
+
     TclNewObj(filesObj);
     Tcl_IncrRefCount(filesObj);
-    if (Tcl_FSMatchInDirectory(readerPtr->interp, filesObj, normObj, "*.map",
+    globOk = Tcl_FSMatchInDirectory(interp, filesObj, normObj, "*.map",
 	    &types) == TCL_OK && TclListObjGetElements(NULL, filesObj, &filec,
-	    &filev) == TCL_OK && filec > 0) {
+	    &filev) == TCL_OK;
+    if (!globOk) {
+	dirPtr->settled = 0;
+    } else if (filec > 0) {
 	sortv = (Tcl_Obj **)Tcl_Alloc(filec * sizeof(Tcl_Obj *));
 	memcpy(sortv, filev, filec * sizeof(Tcl_Obj *));
 	qsort(sortv, filec, sizeof(Tcl_Obj *), CompareTails);
+	dirPtr->frags = (MapFragment **)Tcl_Alloc(filec * sizeof(MapFragment *));
 	for (i = 0; i < filec; i++) {
-	    ReadFragment(readerPtr, normObj, sortv[i]);
+	    name = TailOf(TclGetString(sortv[i]));
+	    fragPtr = NULL;
+	    for (j = 0; oldPtr != NULL && j < oldPtr->fragCount; j++) {
+		MapFragment *oldFragPtr = oldPtr->frags[j];
+
+		if (strcmp(oldFragPtr->name, name) == 0) {
+		    if (oldFragPtr->settled && (StatNow(sortv[i], &buf,
+			    &fragOk), fragOk)
+			    && SameStat(&oldFragPtr->stat, &buf)) {
+			fragPtr = oldFragPtr;
+			Tcl_MutexLock(&pkgMapMutex);
+			fragPtr->refCount++;
+			Tcl_MutexUnlock(&pkgMapMutex);
+		    }
+		    break;
+		}
+	    }
+	    if (fragPtr == NULL) {
+		fragPtr = ReadFragment(interp, normObj, sortv[i], name);
+	    }
+	    if (fragPtr == NULL) {
+		dirPtr->settled = 0;
+	    } else {
+		dirPtr->frags[dirPtr->fragCount++] = fragPtr;
+	    }
 	}
 	Tcl_Free(sortv);
     }
     Tcl_DecrRefCount(filesObj);
-    Tcl_DecrRefCount(normObj);
+    if (!statOk && dirPtr->fragCount == 0) {
+	Tcl_MutexLock(&pkgMapMutex);
+	ReleaseDir(dirPtr);
+	Tcl_MutexUnlock(&pkgMapMutex);
+	return NULL;
+    }
+    return dirPtr;
+}
+
+/*
+ * RecordStat, SameStat, IsSettled --
+ *
+ *	Keep what a stat said; tell whether a new stat says the same; tell
+ *	whether a file or directory is settled: its newer time is at least two
+ *	seconds older than statSec, the second in which it was stat'ed (the
+ *	time is taken before the stat). File times can lag the clock by a
+ *	tick, and vfat rounds them down to two seconds.
+ */
+
+static void
+RecordStat(
+    MapStat *statPtr,
+    const Tcl_StatBuf *bufPtr)
+{
+    statPtr->mtime = Tcl_GetModificationTimeFromStat(bufPtr);
+    statPtr->ctime = Tcl_GetChangeTimeFromStat(bufPtr);
+    statPtr->size = Tcl_GetSizeFromStat(bufPtr);
+    statPtr->ino = Tcl_GetFSInodeFromStat(bufPtr);
+}
+
+static int
+SameStat(
+    const MapStat *statPtr,
+    const Tcl_StatBuf *bufPtr)
+{
+    return Tcl_GetModificationTimeFromStat(bufPtr) == statPtr->mtime
+	    && Tcl_GetChangeTimeFromStat(bufPtr) == statPtr->ctime
+	    && Tcl_GetSizeFromStat(bufPtr) == statPtr->size
+	    && Tcl_GetFSInodeFromStat(bufPtr) == statPtr->ino;
+}
+
+static int
+IsSettled(
+    const MapStat *statPtr,
+    long long statSec)
+{
+    long long newer = (statPtr->ctime > statPtr->mtime)
+	    ? statPtr->ctime : statPtr->mtime;
+
+    return newer < statSec - 1;
+}
+
+/*
+ * TailOf --
+ *
+ *	The last component of a path.
+ */
+
+static const char *
+TailOf(
+    const char *path)
+{
+    const char *tail = strrchr(path, '/');
+
+    return (tail != NULL) ? tail + 1 : path;
 }
 
 /*
@@ -217,19 +670,8 @@ CompareTails(
     const void *aPtr,
     const void *bPtr)
 {
-    const char *a = TclGetString(*(Tcl_Obj *const *)aPtr);
-    const char *b = TclGetString(*(Tcl_Obj *const *)bPtr);
-    const char *tail;
-
-    tail = strrchr(a, '/');
-    if (tail != NULL) {
-	a = tail + 1;
-    }
-    tail = strrchr(b, '/');
-    if (tail != NULL) {
-	b = tail + 1;
-    }
-    return strcmp(a, b);
+    return strcmp(TailOf(TclGetString(*(Tcl_Obj *const *)aPtr)),
+	    TailOf(TclGetString(*(Tcl_Obj *const *)bPtr)));
 }
 
 /*
@@ -240,40 +682,50 @@ CompareTails(
  *	Reads one fragment, as UTF-8 with any line ends; a byte order mark at
  *	its start is dropped. The bytes are read as they are and each line is
  *	decoded on its own, so that a line that is not valid UTF-8 is skipped
- *	and the lines after it still count.
+ *	and the lines after it still count. The fragment is stat'ed before it
+ *	is read.
  *
  * Results:
- *	None; a file that can't be opened is skipped.
+ *	A new fragment with a reference count of 1, or NULL when the file
+ *	can't be stat'ed or opened.
  *
  * Side effects:
- *	See TclPkgMapLoad.
+ *	None besides reading the file.
  *
  *----------------------------------------------------------------------
  */
 
-static void
+static MapFragment *
 ReadFragment(
-    MapReader *readerPtr,
+    Tcl_Interp *interp,
     Tcl_Obj *dirObj,		/* The fragment's directory, absolute. */
-    Tcl_Obj *fileObj)		/* The fragment. */
+    Tcl_Obj *fileObj,		/* The fragment. */
+    const char *name)		/* Its last component. */
 {
-    Tcl_Interp *interp = readerPtr->interp;
     Tcl_Channel chan;
     Tcl_Encoding utf8;
     Tcl_DString ds;
+    Tcl_StatBuf buf;
     Tcl_Obj *lineObj;
+    MapFragment *fragPtr;
+    MapLine line;
     const unsigned char *bytes;
-    Tcl_Size length;
-    int first = 1;
+    Tcl_Size length, room = 0;
+    long long statSec;
+    int first = 1, statOk;
 
+    statSec = StatNow(fileObj, &buf, &statOk);
+    if (!statOk) {
+	return NULL;
+    }
     utf8 = Tcl_GetEncoding(NULL, "utf-8");
     if (utf8 == NULL) {
-	return;
+	return NULL;
     }
     chan = Tcl_FSOpenFileChannel(interp, fileObj, "r", 0);
     if (chan == NULL) {
 	Tcl_FreeEncoding(utf8);
-	return;
+	return NULL;
     }
 
     /*
@@ -286,8 +738,23 @@ ReadFragment(
 		    "auto") != TCL_OK) {
 	(void) Tcl_Close(NULL, chan);
 	Tcl_FreeEncoding(utf8);
-	return;
+	return NULL;
     }
+
+    Tcl_MutexLock(&pkgMapMutex);
+    pkgMapFragmentReads++;
+    Tcl_MutexUnlock(&pkgMapMutex);
+    fragPtr = (MapFragment *)Tcl_Alloc(sizeof(MapFragment));
+    fragPtr->refCount = 1;
+    length = strlen(name);
+    fragPtr->name = (char *)Tcl_Alloc(length + 1);
+    memcpy(fragPtr->name, name, length + 1);
+    RecordStat(&fragPtr->stat, &buf);
+    fragPtr->statSec = statSec;
+    fragPtr->settled = IsSettled(&fragPtr->stat, statSec);
+    fragPtr->lineCount = 0;
+    fragPtr->lines = NULL;
+
     while (1) {
 	TclNewObj(lineObj);
 	Tcl_IncrRefCount(lineObj);
@@ -303,8 +770,14 @@ ReadFragment(
 		length -= 3;
 	    }
 	    if (Tcl_ExternalToUtfDStringEx(NULL, utf8, (const char *) bytes,
-		    length, TCL_ENCODING_PROFILE_STRICT, &ds, NULL) == TCL_OK) {
-		RegisterLine(readerPtr, dirObj, Tcl_DStringValue(&ds));
+		    length, TCL_ENCODING_PROFILE_STRICT, &ds, NULL) == TCL_OK
+		    && ParseLine(dirObj, Tcl_DStringValue(&ds), &line)) {
+		if (fragPtr->lineCount == room) {
+		    room = room ? 2 * room : 4;
+		    fragPtr->lines = (MapLine *)Tcl_Realloc(fragPtr->lines,
+			    room * sizeof(MapLine));
+		}
+		fragPtr->lines[fragPtr->lineCount++] = line;
 	    }
 	    Tcl_DStringFree(&ds);
 	}
@@ -313,87 +786,65 @@ ReadFragment(
     }
     (void) Tcl_Close(NULL, chan);
     Tcl_FreeEncoding(utf8);
+    if (fragPtr->lineCount == 0) {
+	Tcl_Free(fragPtr->lines);	/* Kept in the cache: no spare room. */
+	fragPtr->lines = NULL;
+    } else if (fragPtr->lineCount < room) {
+	fragPtr->lines = (MapLine *)Tcl_Realloc(fragPtr->lines,
+		fragPtr->lineCount * sizeof(MapLine));
+    }
+    return fragPtr;
 }
 
 /*
  *----------------------------------------------------------------------
  *
- * RegisterLine --
+ * ParseLine --
  *
- *	Registers the [package ifneeded] entry of one line of a fragment,
- *	unless it is blank, a comment, malformed, names a core module or a
- *	package of the core itself, or names a static package with its
- *	version. The script is built as a list, so that no character of the
- *	file name is substituted when it runs; [package ifneeded] checks the
- *	version.
+ *	Parses one line of a fragment, unless it is blank, a comment or
+ *	malformed. A relative file is joined to the fragment's directory.
  *
  * Results:
- *	None; an invalid line is skipped.
+ *	1 and *linePtr filled (its strings in one new block at
+ *	linePtr->package) for a valid line, else 0.
  *
  * Side effects:
- *	May define a [package ifneeded] entry and change the interpreter's
- *	result.
+ *	None.
  *
  *----------------------------------------------------------------------
  */
 
-static void
-RegisterLine(
-    MapReader *readerPtr,
+static int
+ParseLine(
     Tcl_Obj *dirObj,		/* The fragment's directory, absolute. */
-    const char *line)
+    const char *line,
+    MapLine *linePtr)
 {
-    Tcl_Obj *const *words = readerPtr->words;
-    Tcl_Obj *objv[5], *scriptv[4], *fileObj, *relObj;
-    const char **argv;
-    Tcl_Size argc, scriptc;
-    int i;
+    Tcl_Obj *fileObj, *relObj;
+    const char **argv, *file;
+    Tcl_Size argc, len[4], fileLen;
+    char *block;
+    int isSource, ok = 0;
 
     while (TclIsSpaceProcM(*line)) {
 	line++;
     }
     if (*line == '\0' || *line == '#') {
-	return;
+	return 0;
     }
     if (Tcl_SplitList(NULL, line, &argc, &argv) != TCL_OK) {
-	return;
+	return 0;
     }
     if (argc < 4 || argc > 5 || argv[3][0] == '\0') {
 	goto done;
     }
     if (strcmp(argv[2], "load") == 0) {
-	scriptv[0] = words[W_LOAD];
-	scriptc = argc - 2;		/* load <file> ?<prefix>? */
+	isSource = 0;
     } else if (strcmp(argv[2], "source") == 0 && argc == 4) {
-	scriptv[0] = words[W_SOURCE];
-	scriptv[1] = words[W_ENCODING];
-	scriptv[2] = words[W_UTF8];
-	scriptc = 4;			/* source -encoding utf-8 <file> */
+	isSource = 1;
     } else {
 	goto done;
     }
-    for (i = 0; corePackages[i] != NULL; i++) {
-	if (strcmp(argv[0], corePackages[i]) == 0) {
-	    goto done;
-	}
-    }
-#ifdef TCL_HAVE_CORE_MODULES
-    if (TclFindCoreModule(argv[0]) != NULL) {
-	goto done;
-    }
-#endif
-
-#ifdef TCL_HAVE_STATIC_PACKAGES
-    /*
-     * A static module of the same version: the copy linked into the
-     * application wins (it is registered again after a scan). Replacing it
-     * takes a higher version.
-     */
-
-    if (TclIsStaticPackage(argv[0], argv[1])) {
-	goto done;
-    }
-#endif
 
     fileObj = Tcl_NewStringObj(argv[3], TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(fileObj);
@@ -403,31 +854,168 @@ RegisterLine(
 	Tcl_IncrRefCount(fileObj);
 	Tcl_DecrRefCount(relObj);
     }
-    if (scriptc == 4) {
-	scriptv[3] = fileObj;
-    } else {
-	scriptv[1] = fileObj;
-	if (argc == 5) {
-	    scriptv[2] = Tcl_NewStringObj(argv[4], TCL_AUTO_LENGTH);
-	}
-    }
+    file = Tcl_GetStringFromObj(fileObj, &fileLen);
 
-    objv[0] = words[W_PACKAGE];
-    objv[1] = words[W_IFNEEDED];
-    objv[2] = Tcl_NewStringObj(argv[0], TCL_AUTO_LENGTH);
-    objv[3] = Tcl_NewStringObj(argv[1], TCL_AUTO_LENGTH);
-    objv[4] = Tcl_NewListObj(scriptc, scriptv);
+    len[0] = strlen(argv[0]) + 1;
+    len[1] = strlen(argv[1]) + 1;
+    len[2] = fileLen + 1;
+    len[3] = (argc == 5) ? (Tcl_Size) strlen(argv[4]) + 1 : 0;
+    block = (char *)Tcl_Alloc(len[0] + len[1] + len[2] + len[3]);
+    linePtr->package = block;
+    memcpy(block, argv[0], len[0]);
+    block += len[0];
+    linePtr->version = block;
+    memcpy(block, argv[1], len[1]);
+    block += len[1];
+    linePtr->file = block;
+    memcpy(block, file, len[2]);
+    block += len[2];
+    linePtr->prefix = NULL;
+    if (argc == 5) {
+	linePtr->prefix = block;
+	memcpy(block, argv[4], len[3]);
+    }
+    linePtr->isSource = isSource;
     Tcl_DecrRefCount(fileObj);
-    for (i = 2; i < 5; i++) {
-	Tcl_IncrRefCount(objv[i]);
-    }
-    (void) Tcl_EvalObjv(readerPtr->interp, 5, objv, TCL_EVAL_GLOBAL);
-    for (i = 2; i < 5; i++) {
-	Tcl_DecrRefCount(objv[i]);
-    }
+    ok = 1;
 
   done:
     Tcl_Free((void *)argv);
+    return ok;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * RegisterDir --
+ *
+ *	Registers the [package ifneeded] entries of a snapshot, in order,
+ *	except for lines that name a core module or a package of the core
+ *	itself, or a static package with its version. The script is built as
+ *	a list, so that no character of the file name is substituted when it
+ *	runs; [package ifneeded] checks the version.
+ *
+ * Results:
+ *	None; an entry that fails is skipped.
+ *
+ * Side effects:
+ *	May define [package ifneeded] entries and change the interpreter's
+ *	result.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static void
+RegisterDir(
+    MapReader *readerPtr,
+    const MapDir *dirPtr)
+{
+    Tcl_Obj *const *words = readerPtr->words;
+    Tcl_Obj *objv[5], *scriptv[4];
+    const MapLine *linePtr;
+    Tcl_Size f, l, scriptc;
+    int i;
+
+    for (f = 0; f < dirPtr->fragCount; f++) {
+	for (l = 0; l < dirPtr->frags[f]->lineCount; l++) {
+	    linePtr = &dirPtr->frags[f]->lines[l];
+	    for (i = 0; corePackages[i] != NULL; i++) {
+		if (strcmp(linePtr->package, corePackages[i]) == 0) {
+		    break;
+		}
+	    }
+	    if (corePackages[i] != NULL) {
+		continue;
+	    }
+#ifdef TCL_HAVE_CORE_MODULES
+	    if (TclFindCoreModule(linePtr->package) != NULL) {
+		continue;
+	    }
+#endif
+
+#ifdef TCL_HAVE_STATIC_PACKAGES
+	    /*
+	     * A static module of the same version: the copy linked into the
+	     * application wins (it is registered again after a scan).
+	     * Replacing it takes a higher version.
+	     */
+
+	    if (TclIsStaticPackage(linePtr->package, linePtr->version)) {
+		continue;
+	    }
+#endif
+
+	    if (linePtr->isSource) {
+		scriptv[0] = words[W_SOURCE];
+		scriptv[1] = words[W_ENCODING];
+		scriptv[2] = words[W_UTF8];
+		scriptv[3] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
+		scriptc = 4;		/* source -encoding utf-8 <file> */
+	    } else {
+		scriptv[0] = words[W_LOAD];
+		scriptv[1] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
+		scriptc = 2;		/* load <file> ?<prefix>? */
+		if (linePtr->prefix != NULL) {
+		    scriptv[2] = Tcl_NewStringObj(linePtr->prefix,
+			    TCL_AUTO_LENGTH);
+		    scriptc = 3;
+		}
+	    }
+	    objv[0] = words[W_PACKAGE];
+	    objv[1] = words[W_IFNEEDED];
+	    objv[2] = Tcl_NewStringObj(linePtr->package, TCL_AUTO_LENGTH);
+	    objv[3] = Tcl_NewStringObj(linePtr->version, TCL_AUTO_LENGTH);
+	    objv[4] = Tcl_NewListObj(scriptc, scriptv);
+	    for (i = 2; i < 5; i++) {
+		Tcl_IncrRefCount(objv[i]);
+	    }
+	    (void) Tcl_EvalObjv(readerPtr->interp, 5, objv, TCL_EVAL_GLOBAL);
+	    for (i = 2; i < 5; i++) {
+		Tcl_DecrRefCount(objv[i]);
+	    }
+	}
+    }
+}
+
+/*
+ * ReleaseFragment, ReleaseDir --
+ *
+ *	Drop a reference to a snapshot; the last one frees it (a directory
+ *	releases its fragments). The caller holds the mutex.
+ */
+
+static void
+ReleaseFragment(
+    MapFragment *fragPtr)
+{
+    Tcl_Size l;
+
+    if (--fragPtr->refCount > 0) {
+	return;
+    }
+    for (l = 0; l < fragPtr->lineCount; l++) {
+	Tcl_Free(fragPtr->lines[l].package);
+    }
+    Tcl_Free(fragPtr->lines);
+    Tcl_Free(fragPtr->name);
+    Tcl_Free(fragPtr);
+}
+
+static void
+ReleaseDir(
+    MapDir *dirPtr)
+{
+    Tcl_Size f;
+
+    if (--dirPtr->refCount > 0) {
+	return;
+    }
+    for (f = 0; f < dirPtr->fragCount; f++) {
+	ReleaseFragment(dirPtr->frags[f]);
+    }
+    Tcl_Free(dirPtr->frags);
+    Tcl_Free(dirPtr->path);
+    Tcl_Free(dirPtr);
 }
 
 #endif /* TCL_PKGMAP */
