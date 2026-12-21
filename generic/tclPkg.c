@@ -75,10 +75,6 @@ typedef struct Require {
     const char *name;
     Package *pkgPtr;
     char *versionToProvide;
-#ifdef TCL_HAVE_STATIC_PACKAGES
-    int staticTried;		/* The static packages of this name have been
-				 * registered again for this request. */
-#endif
 } Require;
 
 typedef struct RequireProcArgs {
@@ -112,8 +108,32 @@ static int		PkgRequireCoreCleanup(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep1(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep2(void *data[], Tcl_Interp *interp, int result);
 #ifdef TCL_HAVE_STATIC_PACKAGES
+/*
+ * How RegisterStaticPackages treats an entry the interpreter has already:
+ * fill gaps only (MaterializePackage), or replace it, for the packages the
+ * interpreter knows (after a [package unknown] run).
+ */
+
+enum RegisterMode {
+    REGISTER_FILL,		/* Skip a version with an entry of its own
+				 * (HasOwnEntry). */
+    REGISTER_KNOWN		/* Replace, only for packages the interpreter
+				 * knows. */
+};
+
+static int		HasOwnEntry(Interp *iPtr, const char *name,
+			    const char *version);
+static int		IsBuiltinPackage(const char *name);
+static int		IsForgotten(Tcl_Interp *interp, const char *name);
+static void		MarkForgotten(Tcl_Interp *interp, const char *name,
+			    int forgotten);
+static void		MaterializePackage(Tcl_Interp *interp,
+			    const char *name);
 static int		RegisterStaticPackages(Tcl_Interp *interp,
-			    const char *name, int knownOnly);
+			    const char *name, enum RegisterMode mode);
+#else
+#define MarkForgotten(interp, name, forgotten) ((void) 0)
+#define MaterializePackage(interp, name) ((void) 0)
 #endif
 static int		TclNRPkgRequireProc(void *clientData, Tcl_Interp *interp,
 			    Tcl_Size reqc, Tcl_Obj *const reqv[]);
@@ -487,11 +507,17 @@ PkgRequireCore(
     TclNRAddCallback(interp, PkgRequireCoreCleanup, reqPtr, NULL, NULL, NULL);
     reqPtr->clientDataPtr = data[3];
     reqPtr->name = name;
-#ifdef TCL_HAVE_STATIC_PACKAGES
-    reqPtr->staticTried = 0;
-#endif
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
+	/*
+	 * Not provided yet: add the built-in entries of the name first,
+	 * which interpreters get on first use only, also after [package
+	 * forget].
+	 */
+
+	MarkForgotten(interp, name, 0);
+	MaterializePackage(interp, name);
+	reqPtr->pkgPtr = FindPackage(interp, name);
 	TclNRAddCallback(interp, SelectPackage,
 		reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
     } else {
@@ -524,26 +550,6 @@ PkgRequireCoreStep1(
 		reqPtr, INT2PTR(reqc), reqv, NULL);
 	return TCL_OK;
     }
-
-#ifdef TCL_HAVE_STATIC_PACKAGES
-    /*
-     * No registered version satisfies the request. If the package is linked
-     * into the application, its entry may have gone ([package forget]) or
-     * been registered after this interpreter was created (from
-     * Tcl_AppInit): register it again and look once more, before the
-     * "package unknown" handler.
-     */
-
-    if (!reqPtr->staticTried) {
-	reqPtr->staticTried = 1;
-	if (RegisterStaticPackages(interp, name, 0) > 0) {
-	    reqPtr->pkgPtr = FindPackage(interp, name);
-	    TclNRAddCallback(interp, SelectPackage,
-		    reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
-	    return TCL_OK;
-	}
-    }
-#endif
 
     /*
      * The package is not in the database. If there is a "package unknown"
@@ -590,13 +596,13 @@ PkgRequireCoreStep2(
     /*
      * The handler may have sourced a pkgIndex.tcl that replaced the entry
      * of a static or core module: register the core's own again. Static
-     * packages only if the interpreter knows them: one removed with
-     * [package forget] and not declared by the handler stays removed until
-     * it is required (PkgRequireCoreStep1).
+     * packages only if the interpreter knows them: one it has not asked for
+     * yet, or removed with [package forget] and not declared by the
+     * handler, gets its entry when it is asked for (MaterializePackage).
      */
 
 #ifdef TCL_HAVE_STATIC_PACKAGES
-    (void) RegisterStaticPackages(interp, NULL, 1);
+    (void) RegisterStaticPackages(interp, NULL, REGISTER_KNOWN);
 #endif
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp);
@@ -1224,6 +1230,13 @@ TclNRPackageObjCmd(
 		}
 	    }
 
+	    /*
+	     * A forgotten built-in package stays out of [package names],
+	     * [package versions] and [package ifneeded] until it is
+	     * required again, as if its entries were there from the start.
+	     */
+
+	    MarkForgotten(interp, keyString, 1);
 	    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, keyString);
 	    if (hPtr == NULL) {
 		continue;
@@ -1262,6 +1275,7 @@ TclNRPackageObjCmd(
 	}
 	argv2 = TclGetString(objv[2]);
 	if (objc == 4) {
+	    MaterializePackage(interp, argv2);
 	    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, argv2);
 	    if (hPtr == NULL) {
 		Tcl_Free(argv3i);
@@ -1333,6 +1347,7 @@ TclNRPackageObjCmd(
 	} else {
 	    Tcl_Obj *resultObj;
 
+	    MaterializePackage(interp, NULL);
 	    TclNewObj(resultObj);
 	    tablePtr = &iPtr->packageTable;
 	    for (hPtr = Tcl_FirstHashEntry(tablePtr, &search); hPtr != NULL;
@@ -1583,6 +1598,7 @@ TclNRPackageObjCmd(
 
 	    TclNewObj(resultObj);
 	    argv2 = TclGetString(objv[2]);
+	    MaterializePackage(interp, argv2);
 	    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, argv2);
 	    if (hPtr != NULL) {
 		pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
@@ -2427,10 +2443,10 @@ static void		FreeStaticPackages(void *clientData);
  *
  *	Records a package that is linked into the application: its library
  *	becomes loadable with [load {} <prefix>] (Tcl_StaticLibrary), and
- *	every interpreter created from now on gets [package ifneeded <package>
- *	<version> {load {} <prefix>}] (TclRegisterStaticPackages). May be
- *	called before any interpreter exists, such as from an application's
- *	main hook.
+ *	every interpreter gets [package ifneeded <package> <version> {load {}
+ *	<prefix>}] when it first asks for a package of that name
+ *	(MaterializePackage), also one created before. May be called before
+ *	any interpreter exists, such as from an application's main hook.
  *
  * Results:
  *	TCL_OK, or TCL_ERROR if the version is not a valid package version
@@ -2516,21 +2532,205 @@ FreeStaticPackages(
 }
 
 /*
+ * Scripts of the core's own stand-in entries for TclOO (ooIfNeededScript in
+ * tclOOCore.c, the [package ifneeded] in tclOO.c): an entry with one of
+ * them counts as no entry for the built-in package of that version.
+ */
+
+static const char *const standInScripts[] = {
+    "::tcl::OoLoad TclOO", "::tcl::OoLoad tcl::oo", "# Already present, OK?",
+    NULL
+};
+
+/*
  *----------------------------------------------------------------------
  *
- * TclRegisterStaticPackages --
+ * HasOwnEntry --
  *
- *	Defines [package ifneeded <package> <version> {load {} <prefix>}] in
- *	an interpreter for each package that TclRegisterStaticPackage
- *	recorded, also in a safe interpreter (whose [load] decides whether
- *	the package may be used there). Called when an interpreter is
- *	created. After each [package unknown] run, the entries of the
- *	packages the interpreter knows are defined again, so that a
- *	pkgIndex.tcl that declares the same version cannot replace them; a
- *	higher version still wins under Tcl's rules. [package require] also
- *	defines the entries of the package it looks for before it calls
- *	[package unknown] (RegisterStaticPackages), for one registered after
- *	the interpreter was created or removed with [package forget].
+ *	Tells whether an interpreter has a [package ifneeded] entry of its own
+ *	for a package name and version: one whose version compares equal (as
+ *	[package ifneeded] compares them) and whose script is not one of the
+ *	core's stand-ins (standInScripts). Such an entry, made by the user or
+ *	a pkgIndex.tcl, wins over the built-in one.
+ *
+ * Results:
+ *	1 if it has, 0 if not or if the version is not valid.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+HasOwnEntry(
+    Interp *iPtr,
+    const char *name,		/* Package name. */
+    const char *version)	/* Package version. */
+{
+    Tcl_HashEntry *hPtr = Tcl_FindHashEntry(&iPtr->packageTable, name);
+    PkgAvail *availPtr;
+    char *vi, *ai;
+    int i, equal, found = 0;
+
+    if (hPtr == NULL || CheckVersionAndConvert(NULL, version, &vi,
+	    NULL) != TCL_OK) {
+	return 0;
+    }
+    for (availPtr = ((Package *) Tcl_GetHashValue(hPtr))->availPtr;
+	    availPtr != NULL && !found; availPtr = availPtr->nextPtr) {
+	if (CheckVersionAndConvert(NULL, availPtr->version, &ai,
+		NULL) != TCL_OK) {
+	    continue;
+	}
+	equal = (CompareVersions(ai, vi, NULL) == 0);
+	Tcl_Free(ai);
+	if (!equal) {
+	    continue;
+	}
+	found = 1;
+	for (i = 0; standInScripts[i] != NULL; i++) {
+	    if (strcmp(availPtr->script, standInScripts[i]) == 0) {
+		found = 0;
+		break;
+	    }
+	}
+    }
+    Tcl_Free(vi);
+    return found;
+}
+
+/*
+ * The built-in packages that an interpreter removed with [package forget]
+ * and has not required since: a hash table of their names, in AssocData
+ * under this key, created on the first such [package forget].
+ */
+
+#define FORGOTTEN_KEY "tclPkgForgotten"
+
+static void
+FreeForgotten(
+    void *clientData,
+    TCL_UNUSED(Tcl_Interp *))
+{
+    Tcl_HashTable *tablePtr = (Tcl_HashTable *) clientData;
+
+    Tcl_DeleteHashTable(tablePtr);
+    Tcl_Free(tablePtr);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * IsBuiltinPackage --
+ *
+ *	Tells whether a package name has built-in entries, which
+ *	MaterializePackage adds: a static package (TclRegisterStaticPackage).
+ *
+ * Results:
+ *	1 if it has, 0 if not.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+IsBuiltinPackage(
+    const char *name)
+{
+    StaticPackage *pkgPtr;
+    int found = 0;
+
+    Tcl_MutexLock(&staticPackageMutex);
+    for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL && !found;
+	    pkgPtr = pkgPtr->nextPtr) {
+	found = (strcmp(pkgPtr->package, name) == 0);
+    }
+    Tcl_MutexUnlock(&staticPackageMutex);
+    return found;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * IsForgotten, MarkForgotten --
+ *
+ *	Look up, set or clear the mark of a built-in package that the
+ *	interpreter removed with [package forget]: MaterializePackage adds no
+ *	entries for a marked name, so it stays forgotten until [package
+ *	require] clears the mark, as it did when interpreters got the
+ *	entries at creation. MarkForgotten ignores a name without built-in
+ *	entries.
+ *
+ * Results:
+ *	IsForgotten: 1 if the name is marked, 0 if not.
+ *
+ * Side effects:
+ *	MarkForgotten may create or change the interpreter's table of
+ *	forgotten names.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+IsForgotten(
+    Tcl_Interp *interp,
+    const char *name)
+{
+    Tcl_HashTable *tablePtr = (Tcl_HashTable *)
+	    Tcl_GetAssocData(interp, FORGOTTEN_KEY, NULL);
+
+    return tablePtr != NULL && Tcl_FindHashEntry(tablePtr, name) != NULL;
+}
+
+static void
+MarkForgotten(
+    Tcl_Interp *interp,
+    const char *name,
+    int forgotten)		/* Set the mark, else clear it. */
+{
+    Tcl_HashTable *tablePtr = (Tcl_HashTable *)
+	    Tcl_GetAssocData(interp, FORGOTTEN_KEY, NULL);
+    Tcl_HashEntry *hPtr;
+    int isNew;
+
+    if (!forgotten) {
+	if (tablePtr != NULL) {
+	    hPtr = Tcl_FindHashEntry(tablePtr, name);
+	    if (hPtr != NULL) {
+		Tcl_DeleteHashEntry(hPtr);
+	    }
+	}
+	return;
+    }
+    if (!IsBuiltinPackage(name)) {
+	return;
+    }
+    if (tablePtr == NULL) {
+	tablePtr = (Tcl_HashTable *) Tcl_Alloc(sizeof(Tcl_HashTable));
+	Tcl_InitHashTable(tablePtr, TCL_STRING_KEYS);
+	Tcl_SetAssocData(interp, FORGOTTEN_KEY, FreeForgotten, tablePtr);
+    }
+    (void) Tcl_CreateHashEntry(tablePtr, name, &isNew);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * MaterializePackage --
+ *
+ *	Adds the built-in [package ifneeded] entries of a package name to an
+ *	interpreter, which gets them on first use instead of at its creation:
+ *	called wherever the package code reads the package table for a name
+ *	([package require] of a package not provided yet, [package versions],
+ *	[package ifneeded] <p> <v>, [package names]). The built-in entries are
+ *	those of the static packages (TclRegisterStaticPackage), in every
+ *	interpreter, safe ones too. An entry is added only where the
+ *	interpreter has none of its own for that version (HasOwnEntry), so a
+ *	user's [package ifneeded] made before the first use wins, and none for
+ *	a name the interpreter forgot (IsForgotten).
  *
  * Results:
  *	None; errors are ignored.
@@ -2541,11 +2741,13 @@ FreeStaticPackages(
  *----------------------------------------------------------------------
  */
 
-void
-TclRegisterStaticPackages(
-    Tcl_Interp *interp)
+static void
+MaterializePackage(
+    Tcl_Interp *interp,
+    const char *name)		/* Package name, or NULL for every built-in
+				 * one. */
 {
-    (void) RegisterStaticPackages(interp, NULL, 0);
+    (void) RegisterStaticPackages(interp, name, REGISTER_FILL);
 }
 
 /*
@@ -2553,17 +2755,25 @@ TclRegisterStaticPackages(
  *
  * RegisterStaticPackages --
  *
- *	Does the work of TclRegisterStaticPackages, for all packages or only
- *	for those with a given name; with knownOnly, only for packages that
- *	the interpreter knows (that have an entry in its package table with a
- *	version provided or available).
+ *	Defines [package ifneeded <package> <version> {load {} <prefix>}] in
+ *	an interpreter for each package that TclRegisterStaticPackage
+ *	recorded, or for those with a given name, also in a safe interpreter
+ *	(whose [load] decides whether the package may be used there). With
+ *	REGISTER_FILL (MaterializePackage), a forgotten package (IsForgotten)
+ *	and a version for which the interpreter has an entry of its own
+ *	(HasOwnEntry) are skipped. With
+ *	REGISTER_KNOWN, after each [package unknown] run, the entries of the
+ *	packages the interpreter knows (that have an entry in its package
+ *	table with a version provided or available) are defined again, so
+ *	that a pkgIndex.tcl that declares the same version cannot replace
+ *	them; a higher version still wins under Tcl's rules.
  *
  * Results:
- *	The number of entries defined; 0 without evaluating anything if no
- *	package (of that name) is recorded.
+ *	The number of entries defined; 0 without evaluating anything if there
+ *	is none to define.
  *
  * Side effects:
- *	See TclRegisterStaticPackages.
+ *	May define [package ifneeded] entries. The interpreter state is kept.
  *
  *----------------------------------------------------------------------
  */
@@ -2572,8 +2782,7 @@ static int
 RegisterStaticPackages(
     Tcl_Interp *interp,
     const char *name,		/* Package name, or NULL for all. */
-    int knownOnly)		/* Skip packages the interpreter doesn't
-				 * know. */
+    enum RegisterMode mode)
 {
     Interp *iPtr = (Interp *) interp;
     StaticPackage *pkgPtr;
@@ -2592,7 +2801,7 @@ RegisterStaticPackages(
 	if (name != NULL && strcmp(pkgPtr->package, name) != 0) {
 	    continue;
 	}
-	if (knownOnly) {
+	if (mode == REGISTER_KNOWN) {
 	    Tcl_HashEntry *hPtr = Tcl_FindHashEntry(&iPtr->packageTable,
 		    pkgPtr->package);
 	    Package *knownPtr = hPtr ? (Package *)Tcl_GetHashValue(hPtr) : NULL;
@@ -2601,6 +2810,9 @@ RegisterStaticPackages(
 		    && knownPtr->availPtr == NULL)) {
 		continue;
 	    }
+	} else if (IsForgotten(interp, pkgPtr->package)
+		|| HasOwnEntry(iPtr, pkgPtr->package, pkgPtr->version)) {
+	    continue;
 	}
 	if (cmdsObj == NULL) {
 	    TclNewObj(cmdsObj);

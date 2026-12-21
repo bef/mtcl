@@ -313,6 +313,9 @@ static Tcl_ObjCmdProc2	TeststaticpackageCmd;
 #ifdef TCL_PKGMAP
 static Tcl_ObjCmdProc2	TestpkgmapreadsCmd;
 #endif
+#ifdef TCL_HAVE_STATIC_PACKAGES
+static Tcl_ObjCmdProc2	TestpackagetableCmd;
+#endif
 static Tcl_ObjCmdProc2	TestSizeCmd;
 static Tcl_ObjCmdProc2	TeststaticlibraryCmd;
 static Tcl_ObjCmdProc2	TesttranslatefilenameCmd;
@@ -757,6 +760,10 @@ Tcltest_Init(
 #endif
 #ifdef TCL_PKGMAP
     Tcl_CreateObjCommand2(interp, "testpkgmapreads", TestpkgmapreadsCmd,
+	    NULL, NULL);
+#endif
+#ifdef TCL_HAVE_STATIC_PACKAGES
+    Tcl_CreateObjCommand2(interp, "testpackagetable", TestpackagetableCmd,
 	    NULL, NULL);
 #endif
     Tcl_CreateObjCommand2(interp, "testsize", TestSizeCmd, NULL, NULL);
@@ -5448,6 +5455,77 @@ TeststaticpackageCmd(
     }
     return TclRegisterStaticPackage(interp, TclGetString(objv[1]),
 	    TclGetString(objv[2]), "Teststatic", TeststaticInit, NULL);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TestpackagetableCmd --
+ *
+ *	Implements "testpackagetable ?path?": the sorted names that have a
+ *	record in the package table of an interpreter (by default the current
+ *	one, else the child at path), read directly, so that the built-in
+ *	entries that the package code adds on first use (tclPkg.c) are not
+ *	added by the look.
+ *
+ * Results:
+ *	A standard Tcl result.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+ComparePackageNames(
+    const void *a,
+    const void *b)
+{
+    return strcmp(*(const char *const *) a, *(const char *const *) b);
+}
+
+static int
+TestpackagetableCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const objv[])
+{
+    Tcl_Interp *target = interp;
+    Tcl_HashTable *tablePtr;
+    Tcl_HashEntry *hPtr;
+    Tcl_HashSearch search;
+    Tcl_Obj *listObj;
+    const char **names;
+    Tcl_Size i, n = 0;
+
+    if (objc > 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "?path?");
+	return TCL_ERROR;
+    }
+    if (objc == 2) {
+	target = Tcl_GetChild(interp, TclGetString(objv[1]));
+	if (target == NULL) {
+	    return TCL_ERROR;
+	}
+    }
+    tablePtr = &((Interp *) target)->packageTable;
+    names = (const char **) Tcl_Alloc((tablePtr->numEntries + 1)
+	    * sizeof(const char *));
+    for (hPtr = Tcl_FirstHashEntry(tablePtr, &search); hPtr != NULL;
+	    hPtr = Tcl_NextHashEntry(&search)) {
+	names[n++] = (const char *) Tcl_GetHashKey(tablePtr, hPtr);
+    }
+    qsort(names, n, sizeof(const char *), ComparePackageNames);
+    TclNewObj(listObj);
+    for (i = 0; i < n; i++) {
+	Tcl_ListObjAppendElement(NULL, listObj,
+		Tcl_NewStringObj(names[i], TCL_AUTO_LENGTH));
+    }
+    Tcl_Free((void *) names);
+    Tcl_SetObjResult(interp, listObj);
+    return TCL_OK;
 }
 #endif
 

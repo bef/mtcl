@@ -4013,8 +4013,8 @@ MODULE_SCOPE int	TclFileutilCreateCommand(Tcl_Interp *interp,
  * Packages linked into the application (mtcl's static modules,
  * mtcl/tools/build.sh sets TCL_HAVE_STATIC_PACKAGES for a profile with one):
  * TclRegisterStaticPackage records one for the process, before or after the
- * first interpreter exists; TclRegisterStaticPackages defines their
- * [package ifneeded] entries in an interpreter; TclIsStaticPackage looks
+ * first interpreter exists; an interpreter gets their [package ifneeded]
+ * entries when it first asks for one (tclPkg.c); TclIsStaticPackage looks
  * one up by name and version (tclPkg.c).
  */
 
@@ -4025,7 +4025,6 @@ MODULE_SCOPE int	TclRegisterStaticPackage(Tcl_Interp *interp,
 			    const char *version, const char *prefix,
 			    Tcl_LibraryInitProc *initProc,
 			    Tcl_LibraryInitProc *safeInitProc);
-MODULE_SCOPE void	TclRegisterStaticPackages(Tcl_Interp *interp);
 #endif
 
 #ifdef TCL_HAVE_CORE_MODULES

@@ -9,12 +9,15 @@
 # configured install directory of the script library.
 #
 # Static modules (msgcat, clock) get their entries, [load {} <prefix>], from
-# the list that the application fills before the first interpreter exists
-# (TclRegisterStaticPackage): in every interpreter, safe ones too, when it
-# is created. After a [package unknown] run the entries of the static
-# packages the interpreter still knows are registered again; one removed
-# with [package forget] comes back when it is itself required, before
-# [package unknown] is called.
+# the list that the application fills, usually before the first interpreter
+# exists (TclRegisterStaticPackage): in every interpreter, safe ones too,
+# when it first asks for a package of that name ([package require],
+# [package versions], [package ifneeded] <p> <v>, [package names]), unless
+# it has an entry of its own for that version. After a [package unknown]
+# run the entries of the static packages the interpreter knows are
+# registered again; one removed with [package forget] stays out of [package
+# names], [package versions] and [package ifneeded] until it is required
+# again, which registers it before [package unknown] is called.
 #
 # Each test runs a script file in a new process, with TCL_CORE_MODULE_DIR
 # and TCLLIBPATH as the test process has them unless the test sets them.
@@ -92,6 +95,11 @@ testConstraint sharedCoreEntry [expr {[testConstraint coreModules]
     && [testConstraint freshProcess] && ![catch {
     runCore {puts [package ifneeded tcl::regexp [package versions tcl::regexp]]}
 } r] && [llength $r] == 3 && [lindex $r 0] eq "load" && [lindex $r 1] ne ""}]
+
+# testpackagetable (tclTest.c) lists the names in the package table of an
+# interpreter, by default the current one, without adding the entries that
+# the core adds on first use.
+testConstraint testpackagetable [llength [info commands testpackagetable]]
 
 # The Safe Base (left out of the zip of the embedded profiles).
 testConstraint safeBase [expr {
@@ -380,6 +388,114 @@ test pkgcore-2.13 {static package: entry in an interpreter created after} -const
 } -cleanup {
     interp delete pkgcoreChild
 } -result {load {} Teststatic}
+
+# Section 3: entries on first use. An interpreter has no records of the
+# static packages until a package of that name is asked for ([package
+# require], [package versions], [package ifneeded] <p> <v>, [package
+# names]).
+
+test pkgcore-3.1 {static packages: no records in a new interpreter} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    set t [testpackagetable pkgcoreChild]
+    list [expr {"msgcat" in $t}] [expr {"tcl::clock" in $t}] \
+	[expr {"tcl::fileutil" in $t}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain t
+} -result {0 0 0}
+
+test pkgcore-3.2 {static packages: package versions and ifneeded add the record} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    set v [pkgcoreChild eval {package versions msgcat}]
+    list $v [expr {"msgcat" in [testpackagetable pkgcoreChild]}] \
+	[pkgcoreChild eval {package ifneeded msgcat 1.7.2}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain v
+} -result {1.7.2 1 {load {} Msgcat}}
+
+test pkgcore-3.3 {static packages: package names lists them} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    set n [pkgcoreChild eval {package names}]
+    list [expr {"msgcat" in $n}] [expr {"tcl::clock" in $n}] \
+	[expr {"tcl::fileutil" in $n}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain n
+} -result {1 1 1}
+
+test pkgcore-3.4 {static packages: a user's entry of the same version wins} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	package ifneeded msgcat 1.7.2 {set ::x user; package provide msgcat 1.7.2}
+	list [package require msgcat] $::x [info commands ::msgcat::mc]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {1.7.2 user {}}
+
+test pkgcore-3.5 {static packages: back after package forget, without a scan} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	set ::n 0
+	package unknown [list apply {{orig args} {
+	    incr ::n
+	    if {$orig ne ""} {uplevel #0 $orig $args}
+	}} [package unknown]]
+	package forget msgcat
+	list [package require msgcat] $::n [info commands ::msgcat::mc]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {1.7.2 0 ::msgcat::mc}
+
+test pkgcore-3.6 {static packages: safe interpreter, no record at creation} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create -safe pkgcoreChild
+    set t [testpackagetable pkgcoreChild]
+    list [expr {"msgcat" in $t}] \
+	[pkgcoreChild eval {package ifneeded msgcat 1.7.2}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain t
+} -result {0 {load {} Msgcat}}
+
+test pkgcore-3.7 {static packages: required in a safe interpreter of the Safe Base} -constraints {
+    staticMsgcat testpackagetable safeBase
+} -body {
+    set s [::safe::interpCreate]
+    set t [testpackagetable $s]
+    list [expr {"msgcat" in $t}] \
+	[$s eval {package require msgcat; ::msgcat::mcset de x y}]
+} -cleanup {
+    ::safe::interpDelete $s
+    unset -nocomplain s t
+} -result {0 y}
+
+test pkgcore-3.8 {static packages: forgotten until required again} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	package forget msgcat
+	set r [list [package versions msgcat] [package ifneeded msgcat 1.7.2] \
+	    [expr {"msgcat" in [package names]}]]
+	lappend r [package require msgcat] [package versions msgcat]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {{} {} 0 1.7.2 1.7.2}
 
 # cleanup
 unset -nocomplain dir shlib freshShell r
