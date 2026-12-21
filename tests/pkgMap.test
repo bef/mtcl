@@ -853,13 +853,15 @@ test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
 } -setup {
     set a [makeDirectory pkgmap-a]
     set b [makeDirectory pkgmap-b]
-    backdate [expr {[clock seconds] - 100}] \
-	[makeFile {pmfoo 1.0 source foo.tcl} foo.map $a] $a $b
 } -body {
     # In a new process: the heap that 200 children leave behind with a
     # fragment (in $a) is what they leave without one (in $b, a directory
     # of a name of the same length): an interpreter's growth that is not
-    # the map's (about 8 bytes a child) cancels out.
+    # the map's (about 8 bytes a child) cancels out. Before each child the
+    # file is written again with another size, so that each child reads a
+    # new snapshot of $a (the cache replaces the old one) and one that a
+    # deleted child did not release stays on the heap; in $b the file is
+    # not a fragment, so that both loops do the same writes.
     runShell [string map [list @a@ $a @b@ $b] {
 	proc current {} {
 	    foreach l [split [memory info] \n] {
@@ -868,12 +870,15 @@ test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
 		}
 	    }
 	}
-	proc growth {dir} {
+	proc growth {dir file} {
 	    set ::env(TCL_PKGMAP_PATH) $dir
 	    for {set i 0} {$i < 202} {incr i} {
 		if {$i == 2} {
 		    set before [current]
 		}
+		set f [open [file join $dir $file] w]
+		puts $f "pmfoo 1.0 source foo[expr {$i % 2 ? "" : "x"}].tcl"
+		close $f
 		interp create pkgmapChild
 		pkgmapChild eval {package versions pmfoo}
 		interp delete pkgmapChild
@@ -881,9 +886,9 @@ test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
 	    unset ::env(TCL_PKGMAP_PATH)
 	    expr {[current] - $before}
 	}
-	growth @b@
-	set without [growth @b@]
-	set with [growth @a@]
+	growth @b@ foo.txt
+	set without [growth @b@ foo.txt]
+	set with [growth @a@ foo.map]
 	puts [expr {$with - $without}]
     }]
 } -cleanup {
