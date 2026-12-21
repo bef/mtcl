@@ -2377,6 +2377,13 @@ typedef struct Interp {
     Tcl_Obj *innerContext;	/* cached list for fast reallocation */
     int resetErrorStack;	/* controls cleaning up of ::errorStack */
 
+#ifdef TCL_PKGMAP
+    void *pkgMapDirs;		/* References to the package map snapshots
+				 * that Tcl_Init read, whose entries are
+				 * registered on first use (tclPkgMap.c), or
+				 * NULL. */
+#endif
+
 #ifdef TCL_COMPILE_STATS
     /*
      * Statistical information about the bytecode compiler and interpreter's
@@ -4062,16 +4069,25 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 /*
  * The package map (the mtcl profile key pkgmap): Tcl_Init reads the map
  * fragments, the *.map files in pkgmap.d of a library in zipfs and in the
- * directories of env(TCL_PKGMAP_PATH) or else TCL_PKGMAP_DIR, and registers
- * a [package ifneeded] entry for each line (tclPkgMap.c). The default of
- * TCL_PKGMAP_DIR uses CFG_INSTALL_SCRDIR, which the Makefile passes to the
- * files that need it.
+ * directories of env(TCL_PKGMAP_PATH) or else TCL_PKGMAP_DIR, and keeps them
+ * in the interpreter (pkgMapDirs); the [package ifneeded] entry of a line is
+ * registered when a package of its name is first asked for
+ * (TclPkgMapMaterialize, tclPkgMap.c). TclPkgBuiltinGap (tclPkg.c) tells
+ * whether an entry is wanted. The default of TCL_PKGMAP_DIR uses
+ * CFG_INSTALL_SCRDIR, which the Makefile passes to the files that need it.
  */
 
 #ifndef TCL_PKGMAP_DIR
 #   define TCL_PKGMAP_DIR CFG_INSTALL_SCRDIR "/pkgmap.d"
 #endif
 MODULE_SCOPE void	TclPkgMapLoad(Tcl_Interp *interp);
+MODULE_SCOPE void	TclPkgMapMaterialize(Tcl_Interp *interp,
+			    const char *name);
+MODULE_SCOPE int	TclPkgMapDeclares(Tcl_Interp *interp,
+			    const char *name);
+MODULE_SCOPE void	TclPkgMapRelease(Interp *iPtr);
+MODULE_SCOPE int	TclPkgBuiltinGap(Tcl_Interp *interp,
+			    const char *name, const char *version);
 MODULE_SCOPE void	TclFinalizePkgMap(void);
 MODULE_SCOPE size_t	TclPkgMapFragmentReads(void);
 #endif

@@ -10,7 +10,7 @@
  *	    <package> <version> load <file> ?<prefix>?
  *	    <package> <version> source <file>
  *
- *	and becomes [package ifneeded <package> <version> <script>], with the
+ *	and yields [package ifneeded <package> <version> <script>], with the
  *	script [load <file> ?<prefix>?] or [source -encoding utf-8 <file>].
  *	<file> is relative to the fragment's directory or absolute. Blank
  *	lines and lines whose first non-blank character is '#' are ignored; a
@@ -26,9 +26,19 @@
  *	byte order of their names; for the same package and version the last
  *	line wins.
  *
- *	Each directory is first parsed into a snapshot (MapDir, MapFragment:
- *	plain C strings, never changed once built), and the entries are
- *	registered from it. From the second read of the process on (child
+ *	Each directory is parsed into a snapshot (MapDir, MapFragment: plain
+ *	C strings, never changed once built), and the interpreter keeps a
+ *	reference to the snapshots of its Tcl_Init (pkgMapDirs) until it is
+ *	deleted. The entries are registered from them on first use: when a
+ *	package of a name is first asked for (TclPkgMapMaterialize, called by
+ *	the package code in tclPkg.c), the line that wins for each of its
+ *	versions is registered, unless the interpreter has an entry of its
+ *	own for that version or forgot the name with [package forget]. So an
+ *	interpreter's entries are those of the fragments at its Tcl_Init,
+ *	whatever changes afterwards. The static package check runs then too,
+ *	so a static package recorded after Tcl_Init also wins.
+ *
+ *	From the second read of the process on (child
  *	interpreters, other threads), the snapshots are kept in a cache shared
  *	by the process, so that later interpreters need neither glob nor open
  *	a file while nothing changed. Before a cached snapshot is used, its
@@ -40,8 +50,9 @@
  *	which it was stat'ed is not settled and is always read again (git's
  *	"racy" rule, with a margin for file systems whose clock lags or that
  *	round to two seconds, such as vfat), so that a change within the same
- *	second is not missed. The first read keeps nothing, so that a process
- *	with one interpreter has no cache.
+ *	second is not missed. The first read keeps nothing in the cache, so
+ *	that a process with one interpreter has no cache (only that
+ *	interpreter's own references).
  *
  * See the file "license.terms" for information on usage and redistribution of
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
@@ -52,7 +63,8 @@
 #ifdef TCL_PKGMAP
 
 /*
- * The words that the entries share, made once per call of TclPkgMapLoad.
+ * The words that the entries share, made once per call of
+ * TclPkgMapMaterialize that registers any.
  */
 
 enum MapWords {
@@ -64,7 +76,6 @@ static const char *const mapWords[W_COUNT] = {
 
 typedef struct {
     Tcl_Interp *interp;
-    Tcl_Obj *words[W_COUNT];
     int useCache;		/* Not the first read of the process. */
 } MapReader;
 
@@ -127,6 +138,16 @@ typedef struct {
 } MapDir;
 
 /*
+ * An interpreter's references to the snapshots its Tcl_Init read, in the
+ * order read (Interp.pkgMapDirs). Each holds one reference count.
+ */
+
+typedef struct {
+    Tcl_Size dirCount;
+    MapDir *dirs[TCLFLEXARRAY];
+} MapRefs;
+
+/*
  * Packages that the core provides or registers itself, whatever modules the
  * build has: never taken from a map. TclOO is the alias that the core
  * registers for tcl::oo (::tcl::OoLoad, tclOOCore.c).
@@ -155,6 +176,8 @@ static int		CompareTails(const void *aPtr, const void *bPtr);
 static int		DirStillValid(const MapDir *dirPtr, Tcl_Obj *normObj);
 static MapCacheEntry **	FindCacheEntry(const char *path);
 static int		IsSettled(const MapStat *statPtr, long long statSec);
+static void		KeepDir(Tcl_Interp *interp, MapDir *dirPtr);
+static int		LineSkipped(const MapLine *linePtr);
 static void		RecordStat(MapStat *statPtr, const Tcl_StatBuf *bufPtr);
 static int		SameStat(const MapStat *statPtr,
 			    const Tcl_StatBuf *bufPtr);
@@ -165,8 +188,8 @@ static MapDir *		ReadDirSnapshot(Tcl_Interp *interp, Tcl_Obj *normObj,
 			    MapDir *oldPtr);
 static MapFragment *	ReadFragment(Tcl_Interp *interp, Tcl_Obj *dirObj,
 			    Tcl_Obj *fileObj, const char *name);
-static void		RegisterDir(MapReader *readerPtr,
-			    const MapDir *dirPtr);
+static void		RegisterLines(Tcl_Interp *interp,
+			    const MapLine **lines, Tcl_Size count);
 static void		ReleaseDir(MapDir *dirPtr);
 static void		ReleaseFragment(MapFragment *fragPtr);
 static long long	StatNow(Tcl_Obj *pathObj, Tcl_StatBuf *bufPtr,
@@ -178,16 +201,17 @@ static const char *	TailOf(const char *path);
  *
  * TclPkgMapLoad --
  *
- *	Reads the map fragments (see the top of this file) and registers a
- *	[package ifneeded] entry for each valid line. Called by Tcl_Init once
- *	tcl_library is set, before init.tcl runs. Does nothing in a safe
- *	interpreter.
+ *	Reads the map fragments (see the top of this file) and keeps the
+ *	snapshots in the interpreter, whose entries TclPkgMapMaterialize
+ *	registers on first use. Called by Tcl_Init once tcl_library is set,
+ *	before init.tcl runs. Does nothing in a safe interpreter.
  *
  * Results:
  *	None; errors are ignored.
  *
  * Side effects:
- *	May define [package ifneeded] entries. The interpreter state is kept.
+ *	Adds references to the interpreter's snapshots (TclPkgMapRelease
+ *	drops them). The interpreter state is kept.
  *
  *----------------------------------------------------------------------
  */
@@ -200,7 +224,6 @@ TclPkgMapLoad(
     Tcl_InterpState state;
     Tcl_Obj *libObj, *pathObj, *dirObj, *nameObj;
     const char *path, *end;
-    int i;
 
     if (Tcl_IsSafe(interp)) {
 	return;
@@ -209,10 +232,6 @@ TclPkgMapLoad(
     Tcl_MutexLock(&pkgMapMutex);
     reader.useCache = (pkgMapReads++ > 0);
     Tcl_MutexUnlock(&pkgMapMutex);
-    for (i = 0; i < W_COUNT; i++) {
-	reader.words[i] = Tcl_NewStringObj(mapWords[i], TCL_AUTO_LENGTH);
-	Tcl_IncrRefCount(reader.words[i]);
-    }
     state = Tcl_SaveInterpState(interp, TCL_OK);
 
     /*
@@ -264,9 +283,6 @@ TclPkgMapLoad(
     }
 
     (void) Tcl_RestoreInterpState(interp, state);
-    for (i = 0; i < W_COUNT; i++) {
-	Tcl_DecrRefCount(reader.words[i]);
-    }
 }
 
 /*
@@ -274,8 +290,9 @@ TclPkgMapLoad(
  *
  * LoadDirectory --
  *
- *	Registers the entries of one directory. The directory is made
- *	absolute first, so that the entries do not depend on a later [cd].
+ *	Reads one directory into a snapshot that the interpreter keeps
+ *	(KeepDir). The directory is made absolute first, so that the entries
+ *	do not depend on a later [cd].
  *	Except in the first read of the process, the snapshot comes from the
  *	cache when it is still valid; otherwise it is read again, reusing
  *	the fragments that are still valid, and replaces the cached one.
@@ -350,11 +367,81 @@ LoadDirectory(
     }
     Tcl_DecrRefCount(normObj);
     if (dirPtr != NULL) {
-	RegisterDir(readerPtr, dirPtr);
+	KeepDir(readerPtr->interp, dirPtr);
+    }
+}
+
+/*
+ * KeepDir --
+ *
+ *	Adds a snapshot to the interpreter's references (Interp.pkgMapDirs),
+ *	taking over the caller's reference count; one without lines is
+ *	released instead.
+ */
+
+static void
+KeepDir(
+    Tcl_Interp *interp,
+    MapDir *dirPtr)
+{
+    Interp *iPtr = (Interp *) interp;
+    MapRefs *refsPtr = (MapRefs *) iPtr->pkgMapDirs;
+    Tcl_Size count = (refsPtr != NULL) ? refsPtr->dirCount : 0, f;
+
+    for (f = 0; f < dirPtr->fragCount; f++) {
+	if (dirPtr->frags[f]->lineCount > 0) {
+	    break;
+	}
+    }
+    if (f == dirPtr->fragCount) {
 	Tcl_MutexLock(&pkgMapMutex);
 	ReleaseDir(dirPtr);
 	Tcl_MutexUnlock(&pkgMapMutex);
+	return;
     }
+
+    refsPtr = (MapRefs *)Tcl_Realloc(refsPtr,
+	    offsetof(MapRefs, dirs) + (count + 1) * sizeof(MapDir *));
+    refsPtr->dirs[count] = dirPtr;
+    refsPtr->dirCount = count + 1;
+    iPtr->pkgMapDirs = refsPtr;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclPkgMapRelease --
+ *
+ *	Drops the interpreter's references to its snapshots. Called by
+ *	TclFreePackageInfo when the interpreter is deleted.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	A snapshot that nothing else holds (neither the cache nor another
+ *	interpreter) is freed.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclPkgMapRelease(
+    Interp *iPtr)
+{
+    MapRefs *refsPtr = (MapRefs *) iPtr->pkgMapDirs;
+    Tcl_Size d;
+
+    if (refsPtr == NULL) {
+	return;
+    }
+    iPtr->pkgMapDirs = NULL;
+    Tcl_MutexLock(&pkgMapMutex);
+    for (d = 0; d < refsPtr->dirCount; d++) {
+	ReleaseDir(refsPtr->dirs[d]);
+    }
+    Tcl_MutexUnlock(&pkgMapMutex);
+    Tcl_Free(refsPtr);
 }
 
 /*
@@ -885,95 +972,210 @@ ParseLine(
 }
 
 /*
+ * LineSkipped --
+ *
+ *	Tells whether a line is never registered: it names a package of the
+ *	core itself or a core module of this build, or a static package with
+ *	its version (the copy linked into the application wins; it is
+ *	registered again after a scan; replacing it takes a higher version).
+ *	The static check is made at each call, so a static package recorded
+ *	after Tcl_Init counts too.
+ */
+
+static int
+LineSkipped(
+    const MapLine *linePtr)
+{
+    int i;
+
+    for (i = 0; corePackages[i] != NULL; i++) {
+	if (strcmp(linePtr->package, corePackages[i]) == 0) {
+	    return 1;
+	}
+    }
+#ifdef TCL_HAVE_CORE_MODULES
+    if (TclFindCoreModule(linePtr->package) != NULL) {
+	return 1;
+    }
+#endif
+#ifdef TCL_HAVE_STATIC_PACKAGES
+    if (TclIsStaticPackage(linePtr->package, linePtr->version)) {
+	return 1;
+    }
+#endif
+    return 0;
+}
+
+/*
  *----------------------------------------------------------------------
  *
- * RegisterDir --
+ * TclPkgMapDeclares --
  *
- *	Registers the [package ifneeded] entries of a snapshot, in order,
- *	except for lines that name a core module or a package of the core
- *	itself, or a static package with its version. The script is built as
- *	a list, so that no character of the file name is substituted when it
- *	runs; [package ifneeded] checks the version.
+ *	Tells whether the interpreter's snapshots have a line for a package
+ *	name that is not skipped (LineSkipped): the package code tracks a
+ *	[package forget] of such a name (tclPkg.c, IsBuiltinPackage).
+ *
+ * Results:
+ *	1 if they have, else 0.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclPkgMapDeclares(
+    Tcl_Interp *interp,
+    const char *name)
+{
+    const MapRefs *refsPtr = (const MapRefs *) ((Interp *) interp)->pkgMapDirs;
+    const MapDir *dirPtr;
+    const MapFragment *fragPtr;
+    Tcl_Size d, f, l;
+
+    for (d = 0; refsPtr != NULL && d < refsPtr->dirCount; d++) {
+	dirPtr = refsPtr->dirs[d];
+	for (f = 0; f < dirPtr->fragCount; f++) {
+	    fragPtr = dirPtr->frags[f];
+	    for (l = 0; l < fragPtr->lineCount; l++) {
+		if (strcmp(fragPtr->lines[l].package, name) == 0
+			&& !LineSkipped(&fragPtr->lines[l])) {
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclPkgMapMaterialize --
+ *
+ *	Registers the [package ifneeded] entries of the interpreter's
+ *	snapshots for a package name (NULL: for every name): for each name
+ *	and version, the line that wins under the order of the snapshots
+ *	(directories in order, fragments in byte order, the last line wins),
+ *	unless the line is skipped (LineSkipped) or the interpreter has
+ *	forgotten the name or has an entry of its own for that version
+ *	(TclPkgBuiltinGap, tclPkg.c). Called by the package code
+ *	(MaterializePackage) wherever it reads the package table for a name.
+ *
+ *	The verdict is the same for all lines of a name whose versions
+ *	compare equal, and it is taken for every line before any is
+ *	registered; the lines left are registered in order, so that the
+ *	later one replaces the earlier one as [package ifneeded] does, and an
+ *	earlier line never blocks a later one.
  *
  * Results:
  *	None; an entry that fails is skipped.
  *
  * Side effects:
- *	May define [package ifneeded] entries and change the interpreter's
- *	result.
+ *	May define [package ifneeded] entries. The interpreter state is kept.
  *
  *----------------------------------------------------------------------
  */
 
-static void
-RegisterDir(
-    MapReader *readerPtr,
-    const MapDir *dirPtr)
+void
+TclPkgMapMaterialize(
+    Tcl_Interp *interp,
+    const char *name)		/* Package name, or NULL for all. */
 {
-    Tcl_Obj *const *words = readerPtr->words;
-    Tcl_Obj *objv[5], *scriptv[4];
-    const MapLine *linePtr;
-    Tcl_Size f, l, scriptc;
-    int i;
+    const MapRefs *refsPtr = (const MapRefs *) ((Interp *) interp)->pkgMapDirs;
+    const MapDir *dirPtr;
+    const MapFragment *fragPtr;
+    const MapLine *linePtr, **lines = NULL;
+    Tcl_Size d, f, l, count = 0, room = 0;
 
-    for (f = 0; f < dirPtr->fragCount; f++) {
-	for (l = 0; l < dirPtr->frags[f]->lineCount; l++) {
-	    linePtr = &dirPtr->frags[f]->lines[l];
-	    for (i = 0; corePackages[i] != NULL; i++) {
-		if (strcmp(linePtr->package, corePackages[i]) == 0) {
-		    break;
+    for (d = 0; refsPtr != NULL && d < refsPtr->dirCount; d++) {
+	dirPtr = refsPtr->dirs[d];
+	for (f = 0; f < dirPtr->fragCount; f++) {
+	    fragPtr = dirPtr->frags[f];
+	    for (l = 0; l < fragPtr->lineCount; l++) {
+		linePtr = &fragPtr->lines[l];
+		if ((name != NULL && strcmp(linePtr->package, name) != 0)
+			|| LineSkipped(linePtr) || !TclPkgBuiltinGap(interp,
+			linePtr->package, linePtr->version)) {
+		    continue;
 		}
-	    }
-	    if (corePackages[i] != NULL) {
-		continue;
-	    }
-#ifdef TCL_HAVE_CORE_MODULES
-	    if (TclFindCoreModule(linePtr->package) != NULL) {
-		continue;
-	    }
-#endif
-
-#ifdef TCL_HAVE_STATIC_PACKAGES
-	    /*
-	     * A static module of the same version: the copy linked into the
-	     * application wins (it is registered again after a scan).
-	     * Replacing it takes a higher version.
-	     */
-
-	    if (TclIsStaticPackage(linePtr->package, linePtr->version)) {
-		continue;
-	    }
-#endif
-
-	    if (linePtr->isSource) {
-		scriptv[0] = words[W_SOURCE];
-		scriptv[1] = words[W_ENCODING];
-		scriptv[2] = words[W_UTF8];
-		scriptv[3] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
-		scriptc = 4;		/* source -encoding utf-8 <file> */
-	    } else {
-		scriptv[0] = words[W_LOAD];
-		scriptv[1] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
-		scriptc = 2;		/* load <file> ?<prefix>? */
-		if (linePtr->prefix != NULL) {
-		    scriptv[2] = Tcl_NewStringObj(linePtr->prefix,
-			    TCL_AUTO_LENGTH);
-		    scriptc = 3;
+		if (count == room) {
+		    room = room ? 2 * room : 4;
+		    lines = (const MapLine **)Tcl_Realloc((void *) lines,
+			    room * sizeof(const MapLine *));
 		}
-	    }
-	    objv[0] = words[W_PACKAGE];
-	    objv[1] = words[W_IFNEEDED];
-	    objv[2] = Tcl_NewStringObj(linePtr->package, TCL_AUTO_LENGTH);
-	    objv[3] = Tcl_NewStringObj(linePtr->version, TCL_AUTO_LENGTH);
-	    objv[4] = Tcl_NewListObj(scriptc, scriptv);
-	    for (i = 2; i < 5; i++) {
-		Tcl_IncrRefCount(objv[i]);
-	    }
-	    (void) Tcl_EvalObjv(readerPtr->interp, 5, objv, TCL_EVAL_GLOBAL);
-	    for (i = 2; i < 5; i++) {
-		Tcl_DecrRefCount(objv[i]);
+		lines[count++] = linePtr;
 	    }
 	}
+    }
+    if (count > 0) {
+	RegisterLines(interp, lines, count);
+    }
+    Tcl_Free((void *) lines);
+}
+
+/*
+ * RegisterLines --
+ *
+ *	Registers the [package ifneeded] entries of the lines, in order. The
+ *	script is built as a list, so that no character of the file name is
+ *	substituted when it runs; [package ifneeded] checks the version. The
+ *	references to the snapshots that hold the lines are the
+ *	interpreter's, kept until it is deleted.
+ */
+
+static void
+RegisterLines(
+    Tcl_Interp *interp,
+    const MapLine **lines,
+    Tcl_Size count)
+{
+    Tcl_Obj *words[W_COUNT], *objv[5], *scriptv[4];
+    Tcl_InterpState state;
+    const MapLine *linePtr;
+    Tcl_Size l, scriptc;
+    int i;
+
+    for (i = 0; i < W_COUNT; i++) {
+	words[i] = Tcl_NewStringObj(mapWords[i], TCL_AUTO_LENGTH);
+	Tcl_IncrRefCount(words[i]);
+    }
+    state = Tcl_SaveInterpState(interp, TCL_OK);
+    for (l = 0; l < count; l++) {
+	linePtr = lines[l];
+	if (linePtr->isSource) {
+	    scriptv[0] = words[W_SOURCE];
+	    scriptv[1] = words[W_ENCODING];
+	    scriptv[2] = words[W_UTF8];
+	    scriptv[3] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
+	    scriptc = 4;		/* source -encoding utf-8 <file> */
+	} else {
+	    scriptv[0] = words[W_LOAD];
+	    scriptv[1] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
+	    scriptc = 2;		/* load <file> ?<prefix>? */
+	    if (linePtr->prefix != NULL) {
+		scriptv[2] = Tcl_NewStringObj(linePtr->prefix,
+			TCL_AUTO_LENGTH);
+		scriptc = 3;
+	    }
+	}
+	objv[0] = words[W_PACKAGE];
+	objv[1] = words[W_IFNEEDED];
+	objv[2] = Tcl_NewStringObj(linePtr->package, TCL_AUTO_LENGTH);
+	objv[3] = Tcl_NewStringObj(linePtr->version, TCL_AUTO_LENGTH);
+	objv[4] = Tcl_NewListObj(scriptc, scriptv);
+	for (i = 2; i < 5; i++) {
+	    Tcl_IncrRefCount(objv[i]);
+	}
+	(void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
+	for (i = 2; i < 5; i++) {
+	    Tcl_DecrRefCount(objv[i]);
+	}
+    }
+    (void) Tcl_RestoreInterpState(interp, state);
+    for (i = 0; i < W_COUNT; i++) {
+	Tcl_DecrRefCount(words[i]);
     }
 }
 

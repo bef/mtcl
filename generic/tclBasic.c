@@ -935,6 +935,9 @@ Tcl_CreateInterp(void)
 
     Tcl_InitHashTable(&iPtr->packageTable, TCL_STRING_KEYS);
     iPtr->packageUnknown = NULL;
+#ifdef TCL_PKGMAP
+    iPtr->pkgMapDirs = NULL;
+#endif
 
 #ifdef _WIN32
 #   define getenv(x) _wgetenv(L##x) /* On Windows, use _wgetenv below */

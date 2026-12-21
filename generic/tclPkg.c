@@ -107,10 +107,12 @@ static int		PkgRequireCoreFinal(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreCleanup(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep1(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep2(void *data[], Tcl_Interp *interp, int result);
-#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES)
+#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
+	|| defined(TCL_PKGMAP)
 /*
  * Built-in [package ifneeded] entries (static packages, shared core
- * modules), which interpreters get on first use (MaterializePackage).
+ * modules, the package map), which interpreters get on first use
+ * (MaterializePackage).
  */
 
 #define LAZY_PACKAGES
@@ -1773,6 +1775,9 @@ TclFreePackageInfo(
     if (iPtr->packageUnknown != NULL) {
 	Tcl_Free(iPtr->packageUnknown);
     }
+#ifdef TCL_PKGMAP
+    TclPkgMapRelease(iPtr);
+#endif
 }
 
 /*
@@ -2661,8 +2666,9 @@ FreeForgotten(
  *
  *	Tells whether a package name has built-in entries in an interpreter,
  *	which MaterializePackage adds: a static package
- *	(TclRegisterStaticPackage), or a core module of this build, in an
- *	interpreter that is not safe.
+ *	(TclRegisterStaticPackage), a core module of this build, in an
+ *	interpreter that is not safe, or a package that a line of the
+ *	interpreter's package map declares (TclPkgMapDeclares).
  *
  * Results:
  *	1 if it has, 0 if not.
@@ -2693,9 +2699,13 @@ IsBuiltinPackage(
     if (!found && !Tcl_IsSafe(interp)) {
 	found = (TclFindCoreModule(name) != NULL);
     }
-#else
-    (void) interp;
 #endif
+#ifdef TCL_PKGMAP
+    if (!found) {
+	found = TclPkgMapDeclares(interp, name);
+    }
+#endif
+    (void) interp;
     return found;
 }
 
@@ -2774,9 +2784,13 @@ MarkForgotten(
  *	([package require] of a package not provided yet, [package versions],
  *	[package ifneeded] <p> <v>, [package names]). The built-in entries are
  *	those of the static packages (TclRegisterStaticPackage), in every
- *	interpreter, safe ones too, and those of the shared core modules
- *	(TclRegisterCoreModules), only in an interpreter that is not safe.
- *	An entry is added only where the
+ *	interpreter, safe ones too, those of the shared core modules
+ *	(TclRegisterCoreModules), only in an interpreter that is not safe,
+ *	and those of the package map that Tcl_Init read
+ *	(TclPkgMapMaterialize), which a safe interpreter does not read. They
+ *	are added in this order, the order in which interpreters got them at
+ *	creation; the map skips lines that name a core module or a static
+ *	package of the same version. An entry is added only where the
  *	interpreter has none of its own for that version (HasOwnEntry), so a
  *	user's [package ifneeded] made before the first use wins, and none for
  *	a name the interpreter forgot (IsForgotten).
@@ -2802,7 +2816,41 @@ MaterializePackage(
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp, name, 0);
 #endif
+#ifdef TCL_PKGMAP
+    TclPkgMapMaterialize(interp, name);
+#endif
 }
+
+#ifdef TCL_PKGMAP
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclPkgBuiltinGap --
+ *
+ *	Tells whether MaterializePackage may add a built-in entry for a
+ *	package name and version (used by TclPkgMapMaterialize): the
+ *	interpreter has not forgotten the name (IsForgotten) and has no entry
+ *	of its own for that version (HasOwnEntry).
+ *
+ * Results:
+ *	1 if it may, 0 if not.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclPkgBuiltinGap(
+    Tcl_Interp *interp,
+    const char *name,		/* Package name. */
+    const char *version)	/* Package version. */
+{
+    return !IsForgotten(interp, name)
+	    && !HasOwnEntry((Interp *) interp, name, version);
+}
+#endif /* TCL_PKGMAP */
 
 #endif /* LAZY_PACKAGES */
 

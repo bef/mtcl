@@ -1,6 +1,7 @@
 # Tests for the package map of an mtcl build (TCL_PKGMAP,
-# tclPkgMap.c): Tcl_Init reads map fragments before init.tcl runs and
-# registers a [package ifneeded] entry for each valid line. A fragment is a
+# tclPkgMap.c): Tcl_Init reads map fragments before init.tcl runs, and each
+# valid line yields a [package ifneeded] entry when a package of its name is
+# first asked for (section 8). A fragment is a
 # file whose name ends in ".map"; each line is a Tcl list
 #
 #	<package> <version> load <file> ?<prefix>?
@@ -713,11 +714,218 @@ test pkgmap-7.11 {cache: a fragment changed in the last two seconds is read agai
     removeDirectory pkgmap-a
 } -result 1
 
+# Section 8: entries on first use. A child keeps the map snapshots of its
+# Tcl_Init and registers a line's entry only when a package of that name is
+# asked for ([package require], [package versions], [package ifneeded] <p>
+# <v>, [package names]).
+
+# testpackagetable (tclTest.c) lists the names in the package table of an
+# interpreter without adding the entries of the map.
+testConstraint testpackagetable [llength [info commands testpackagetable]]
+# [memory] of a build with TCL_MEM_DEBUG (the profile memdebug).
+testConstraint memory [llength [info commands memory]]
+# teststaticpackage (tclTest.c) records a static package for the process.
+testConstraint teststaticpackage [llength [info commands teststaticpackage]]
+
+# withMapChild <dirs> <script>: as mapChild, but the script runs in this
+# interpreter, with the child pkgmapChild existing.
+proc withMapChild {dirs script} {
+    set saved [array get ::env TCL_PKGMAP_PATH]
+    set ::env(TCL_PKGMAP_PATH) [join $dirs :]
+    try {
+	interp create pkgmapChild
+	unset -nocomplain ::env(TCL_PKGMAP_PATH)
+	array set ::env $saved
+	return [uplevel 1 $script]
+    } finally {
+	catch {interp delete pkgmapChild}
+	unset -nocomplain ::env(TCL_PKGMAP_PATH)
+	array set ::env $saved
+    }
+}
+
+test pkgmap-8.1 {lazy: no record before the first use} -constraints {
+    pkgmap testpackagetable
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide pmfoo 1.0} foo.tcl $a
+} -body {
+    withMapChild [list $a] {
+	list [expr {"pmfoo" in [testpackagetable pkgmapChild]}] \
+	    [pkgmapChild eval {package require pmfoo}] \
+	    [expr {"pmfoo" in [testpackagetable pkgmapChild]}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {0 1.0 1}
+
+test pkgmap-8.2 {lazy: the last line of a version wins, before any require} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source a.tcl} a.map $a
+    makeFile {pmfoo 1.0 source b.tcl} b.map $a
+} -body {
+    scriptTails [list [mapChild [list $a] {package ifneeded pmfoo 1.0}]]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result b.tcl
+
+test pkgmap-8.3 {lazy: a user's entry made before the first require wins} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide pmfoo 1.0; set ::x map} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	package ifneeded pmfoo 1.0 {package provide pmfoo 1.0; set ::x user}
+	list [package require pmfoo] $::x [package versions pmfoo]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 user 1.0}
+
+test pkgmap-8.4 {lazy: a child keeps the entries of its Tcl_Init} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source x.tcl} foo.map $a
+    set saved [array get ::env TCL_PKGMAP_PATH]
+} -body {
+    set ::env(TCL_PKGMAP_PATH) $a
+    interp create pkgmapBefore
+    makeFile {pmfoo 1.0 source y.tcl} foo.map $a
+    interp create pkgmapAfter
+    scriptTails [list [pkgmapBefore eval {package ifneeded pmfoo 1.0}] \
+	[pkgmapAfter eval {package ifneeded pmfoo 1.0}]]
+} -cleanup {
+    interp delete pkgmapBefore
+    interp delete pkgmapAfter
+    unset -nocomplain ::env(TCL_PKGMAP_PATH)
+    array set ::env $saved
+    removeDirectory pkgmap-a
+} -result {x.tcl y.tcl}
+
+test pkgmap-8.5 {lazy: forgotten, then required: loads without a scan} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide pmfoo 1.0} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	set ::scans 0
+	set old [package unknown]
+	package unknown [list apply {{old args} {
+	    incr ::scans
+	    if {$old ne ""} {uplevel #0 $old $args}
+	}} $old]
+	package versions pmfoo
+	package forget pmfoo
+	list [package require pmfoo] $::scans
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 0}
+
+test pkgmap-8.6 {lazy: a static package recorded after Tcl_Init wins over the line} -constraints {
+    pkgmap teststaticpackage
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmstatic86 1.0 source s.tcl} s.map $a
+    makeFile {package provide pmstatic86 1.0; set ::sourced 1} s.tcl $a
+} -body {
+    withMapChild [list $a] {
+	teststaticpackage pmstatic86 1.0
+	pkgmapChild eval {
+	    catch {package require pmstatic86}
+	    list [package ifneeded pmstatic86 1.0] [info exists ::sourced]
+	}
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{load {} Teststatic} 0}
+
+test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
+    pkgmap memory freshProcess
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    backdate [expr {[clock seconds] - 100}] \
+	[makeFile {pmfoo 1.0 source foo.tcl} foo.map $a] $a $b
+} -body {
+    # In a new process: the heap that 200 children leave behind with a
+    # fragment (in $a) is what they leave without one (in $b, a directory
+    # of a name of the same length): an interpreter's growth that is not
+    # the map's (about 8 bytes a child) cancels out.
+    runShell [string map [list @a@ $a @b@ $b] {
+	proc current {} {
+	    foreach l [split [memory info] \n] {
+		if {[string match "current bytes allocated*" $l]} {
+		    return [lindex $l end]
+		}
+	    }
+	}
+	proc growth {dir} {
+	    set ::env(TCL_PKGMAP_PATH) $dir
+	    for {set i 0} {$i < 202} {incr i} {
+		if {$i == 2} {
+		    set before [current]
+		}
+		interp create pkgmapChild
+		pkgmapChild eval {package versions pmfoo}
+		interp delete pkgmapChild
+	    }
+	    unset ::env(TCL_PKGMAP_PATH)
+	    expr {[current] - $before}
+	}
+	growth @b@
+	set without [growth @b@]
+	set with [growth @a@]
+	puts [expr {$with - $without}]
+    }]
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result 0
+
+test pkgmap-8.8 {lazy: package names lists the map's names} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+} -body {
+    mapChild [list $a] {expr {"pmfoo" in [package names]}}
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result 1
+
+test pkgmap-8.9 {lazy: forgotten names stay forgotten until required} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide pmfoo 1.0} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	package versions pmfoo
+	package forget pmfoo
+	list [package versions pmfoo] [expr {"pmfoo" in [package names]}] \
+	    [package ifneeded pmfoo 1.0] [package require pmfoo] \
+	    [package versions pmfoo]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} 0 {} 1.0 1.0}
+
 # cleanup
 unset -nocomplain a b r lib sub name saved pkgaLib freshShell m t f later\
-    script cwd old i ids n
+    script cwd old i ids n before
 rename runShell {}
 rename mapChild {}
+rename withMapChild {}
 rename writeBinary {}
 rename sourceScript {}
 rename backdate {}
