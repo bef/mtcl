@@ -5432,7 +5432,8 @@ TestsetassocdataCmd(
  *	A standard Tcl result.
  *
  * Side effects:
- *	Every interpreter created afterwards gets the package's entry.
+ *	Every interpreter, also one created before, gets the package's entry
+ *	when a package of that name is first asked for.
  *
  *----------------------------------------------------------------------
  */

@@ -734,8 +734,6 @@ proc withMapChild {dirs script} {
     set ::env(TCL_PKGMAP_PATH) [join $dirs :]
     try {
 	interp create pkgmapChild
-	unset -nocomplain ::env(TCL_PKGMAP_PATH)
-	array set ::env $saved
 	return [uplevel 1 $script]
     } finally {
 	catch {interp delete pkgmapChild}
@@ -855,13 +853,14 @@ test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
     set b [makeDirectory pkgmap-b]
 } -body {
     # In a new process: the heap that 200 children leave behind with a
-    # fragment (in $a) is what they leave without one (in $b, a directory
-    # of a name of the same length): an interpreter's growth that is not
-    # the map's (about 8 bytes a child) cancels out. Before each child the
-    # file is written again with another size, so that each child reads a
-    # new snapshot of $a (the cache replaces the old one) and one that a
-    # deleted child did not release stays on the heap; in $b the file is
-    # not a fragment, so that both loops do the same writes.
+    # fragment (in $a) is what they leave without one (in $b, a directory of a
+    # name of the same length): what the loop and the process's caches leave
+    # behind, which is not the map's, cancels out. Before each child the file
+    # is written again, so that its modification time is never settled
+    # (tclPkgMap.c: the two-second rule) and each child reads a new snapshot
+    # of $a (the cache replaces the old one); one that a deleted child did not
+    # release stays on the heap. In $b the file is not a fragment, so that
+    # both loops do the same writes.
     runShell [string map [list @a@ $a @b@ $b] {
 	proc current {} {
 	    foreach l [split [memory info] \n] {
@@ -877,7 +876,7 @@ test pkgmap-8.7 {lazy: deleted children release their snapshots} -constraints {
 		    set before [current]
 		}
 		set f [open [file join $dir $file] w]
-		puts $f "pmfoo 1.0 source foo[expr {$i % 2 ? "" : "x"}].tcl"
+		puts $f "pmfoo 1.0 source foo.tcl"
 		close $f
 		interp create pkgmapChild
 		pkgmapChild eval {package versions pmfoo}

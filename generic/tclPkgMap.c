@@ -38,21 +38,20 @@
  *	whatever changes afterwards. The static package check runs then too,
  *	so a static package recorded after Tcl_Init also wins.
  *
- *	From the second read of the process on (child
- *	interpreters, other threads), the snapshots are kept in a cache shared
- *	by the process, so that later interpreters need neither glob nor open
- *	a file while nothing changed. Before a cached snapshot is used, its
- *	directory and fragments are stat'ed again: a changed modification
- *	time, change time (ctime), size or inode means read again. The change
- *	time catches what keeps the modification time: tar and package
- *	managers, cp -p, rsync -a, touch, chmod. A file or directory whose
- *	newer time is not at least two seconds older than the second in
- *	which it was stat'ed is not settled and is always read again (git's
- *	"racy" rule, with a margin for file systems whose clock lags or that
- *	round to two seconds, such as vfat), so that a change within the same
- *	second is not missed. The first read keeps nothing in the cache, so
- *	that a process with one interpreter has no cache (only that
- *	interpreter's own references).
+ *	From the second read of the process on (child interpreters, other
+ *	threads), the snapshots are kept in a cache shared by the process, so
+ *	that later interpreters need neither glob nor open a file while
+ *	nothing changed. Before a cached snapshot is used, its directory and
+ *	fragments are stat'ed again: a changed modification time, change time
+ *	(ctime), size or inode means read again. The change time catches what
+ *	keeps the modification time: tar and package managers, cp -p,
+ *	rsync -a, touch, chmod. A file or directory whose newer time is not at
+ *	least two seconds older than the second in which it was stat'ed is not
+ *	settled and is always read again (git's "racy" rule, with a margin for
+ *	file systems whose clock lags or that round to two seconds, such as
+ *	vfat), so that a change within the same second is not missed. The
+ *	first read keeps nothing in the cache, so that a process with one
+ *	interpreter has no cache (only that interpreter's own references).
  *
  * See the file "license.terms" for information on usage and redistribution of
  * this file, and for a DISCLAIMER OF ALL WARRANTIES.
