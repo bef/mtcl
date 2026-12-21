@@ -313,7 +313,8 @@ static Tcl_ObjCmdProc2	TeststaticpackageCmd;
 #ifdef TCL_PKGMAP
 static Tcl_ObjCmdProc2	TestpkgmapreadsCmd;
 #endif
-#ifdef TCL_HAVE_STATIC_PACKAGES
+#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
+	|| defined(TCL_PKGMAP)
 static Tcl_ObjCmdProc2	TestpackagetableCmd;
 #endif
 static Tcl_ObjCmdProc2	TestSizeCmd;
@@ -762,7 +763,8 @@ Tcltest_Init(
     Tcl_CreateObjCommand2(interp, "testpkgmapreads", TestpkgmapreadsCmd,
 	    NULL, NULL);
 #endif
-#ifdef TCL_HAVE_STATIC_PACKAGES
+#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
+	|| defined(TCL_PKGMAP)
     Tcl_CreateObjCommand2(interp, "testpackagetable", TestpackagetableCmd,
 	    NULL, NULL);
 #endif
@@ -5456,7 +5458,10 @@ TeststaticpackageCmd(
     return TclRegisterStaticPackage(interp, TclGetString(objv[1]),
 	    TclGetString(objv[2]), "Teststatic", TeststaticInit, NULL);
 }
+#endif
 
+#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
+	|| defined(TCL_PKGMAP)
 /*
  *----------------------------------------------------------------------
  *

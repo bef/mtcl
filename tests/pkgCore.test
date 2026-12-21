@@ -497,6 +497,19 @@ test pkgcore-3.8 {static packages: forgotten until required again} -constraints 
     interp delete pkgcoreChild
 } -result {{} {} 0 1.7.2 1.7.2}
 
+test pkgcore-3.9 {static packages: forgotten, a user's higher version satisfies the require} -constraints {
+    staticMsgcat testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	package forget msgcat
+	package ifneeded msgcat 2.0 {package provide msgcat 2.0}
+	list [package require msgcat] [package versions msgcat]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {2.0 2.0}
+
 # cleanup
 unset -nocomplain dir shlib freshShell r
 rename runCore {}

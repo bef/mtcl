@@ -509,15 +509,18 @@ PkgRequireCore(
     reqPtr->name = name;
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
+#ifdef TCL_HAVE_STATIC_PACKAGES
 	/*
 	 * Not provided yet: add the built-in entries of the name first,
-	 * which interpreters get on first use only, also after [package
-	 * forget].
+	 * which interpreters get on first use only. A forgotten one only if
+	 * no registered version satisfies the request (PkgRequireCoreStep1).
 	 */
 
-	MarkForgotten(interp, name, 0);
-	MaterializePackage(interp, name);
-	reqPtr->pkgPtr = FindPackage(interp, name);
+	if (!IsForgotten(interp, name)) {
+	    MaterializePackage(interp, name);
+	    reqPtr->pkgPtr = FindPackage(interp, name);
+	}
+#endif
 	TclNRAddCallback(interp, SelectPackage,
 		reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
     } else {
@@ -550,6 +553,24 @@ PkgRequireCoreStep1(
 		reqPtr, INT2PTR(reqc), reqv, NULL);
 	return TCL_OK;
     }
+
+#ifdef TCL_HAVE_STATIC_PACKAGES
+    /*
+     * No registered version satisfies the request. A built-in package
+     * removed with [package forget] gets its entries back now, before the
+     * "package unknown" handler, and is looked for once more; clearing
+     * the mark ends that loop.
+     */
+
+    if (IsForgotten(interp, name)) {
+	MarkForgotten(interp, name, 0);
+	MaterializePackage(interp, name);
+	reqPtr->pkgPtr = FindPackage(interp, name);
+	TclNRAddCallback(interp, SelectPackage,
+		reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
+	return TCL_OK;
+    }
+#endif
 
     /*
      * The package is not in the database. If there is a "package unknown"
