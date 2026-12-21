@@ -312,6 +312,7 @@ static Tcl_ObjCmdProc2	TeststaticpackageCmd;
 #endif
 #ifdef TCL_PKGMAP
 static Tcl_ObjCmdProc2	TestpkgmapreadsCmd;
+static Tcl_ObjCmdProc2	TestpkgmaploadCmd;
 #endif
 #if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
 	|| defined(TCL_PKGMAP)
@@ -761,6 +762,8 @@ Tcltest_Init(
 #endif
 #ifdef TCL_PKGMAP
     Tcl_CreateObjCommand2(interp, "testpkgmapreads", TestpkgmapreadsCmd,
+	    NULL, NULL);
+    Tcl_CreateObjCommand2(interp, "testpkgmapload", TestpkgmaploadCmd,
 	    NULL, NULL);
 #endif
 #if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES) \
@@ -5567,6 +5570,44 @@ TestpkgmapreadsCmd(
     }
     Tcl_SetObjResult(interp, Tcl_NewWideIntObj(
 	    (Tcl_WideInt) TclPkgMapFragmentReads()));
+    return TCL_OK;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TestpkgmaploadCmd --
+ *
+ *	Implements "testpkgmapload path": reads the map fragments for the
+ *	child at path again, as a repeated Tcl_Init does (TclPkgMapLoad).
+ *
+ * Results:
+ *	A standard Tcl result.
+ *
+ * Side effects:
+ *	Replaces the child's map snapshots.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+TestpkgmaploadCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const objv[])
+{
+    Tcl_Interp *child;
+
+    if (objc != 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "path");
+	return TCL_ERROR;
+    }
+    child = Tcl_GetChild(interp, TclGetString(objv[1]));
+    if (child == NULL) {
+	return TCL_ERROR;
+    }
+    TclPkgMapLoad(child);
     return TCL_OK;
 }
 #endif

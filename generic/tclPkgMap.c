@@ -61,18 +61,6 @@
 
 #ifdef TCL_PKGMAP
 
-/*
- * The words that the entries share, made once per call of
- * TclPkgMapMaterialize that registers any.
- */
-
-enum MapWords {
-    W_PACKAGE, W_IFNEEDED, W_LOAD, W_SOURCE, W_ENCODING, W_UTF8, W_COUNT
-};
-static const char *const mapWords[W_COUNT] = {
-    "::package", "ifneeded", "load", "source", "-encoding", "utf-8"
-};
-
 typedef struct {
     Tcl_Interp *interp;
     int useCache;		/* Not the first read of the process. */
@@ -209,8 +197,9 @@ static const char *	TailOf(const char *path);
  *	None; errors are ignored.
  *
  * Side effects:
- *	Adds references to the interpreter's snapshots (TclPkgMapRelease
- *	drops them). The interpreter state is kept.
+ *	Replaces the interpreter's references to snapshots, those of an
+ *	earlier call included (TclPkgMapRelease drops them). The interpreter
+ *	state is kept.
  *
  *----------------------------------------------------------------------
  */
@@ -224,6 +213,12 @@ TclPkgMapLoad(
     Tcl_Obj *libObj, *pathObj, *dirObj, *nameObj;
     const char *path, *end;
 
+    /*
+     * A repeated Tcl_Init replaces the snapshots of the one before: names
+     * not used yet get the entries of the latest.
+     */
+
+    TclPkgMapRelease((Interp *) interp);
     if (Tcl_IsSafe(interp)) {
 	return;
     }
@@ -1117,9 +1112,10 @@ TclPkgMapMaterialize(
 /*
  * RegisterLines --
  *
- *	Registers the [package ifneeded] entries of the lines, in order. The
- *	script is built as a list, so that no character of the file name is
- *	substituted when it runs; [package ifneeded] checks the version. The
+ *	Registers the [package ifneeded] entries of the lines, in order, in C
+ *	(TclPkgSetIfNeeded), not through the command [package]; an invalid
+ *	version is skipped. The script is built as a list, so that no
+ *	character of the file name is substituted when it runs. The
  *	references to the snapshots that hold the lines are the
  *	interpreter's, kept until it is deleted.
  */
@@ -1130,52 +1126,32 @@ RegisterLines(
     const MapLine **lines,
     Tcl_Size count)
 {
-    Tcl_Obj *words[W_COUNT], *objv[5], *scriptv[4];
-    Tcl_InterpState state;
+    Tcl_DString script;
     const MapLine *linePtr;
-    Tcl_Size l, scriptc;
-    int i;
+    Tcl_Size l;
 
-    for (i = 0; i < W_COUNT; i++) {
-	words[i] = Tcl_NewStringObj(mapWords[i], TCL_AUTO_LENGTH);
-	Tcl_IncrRefCount(words[i]);
-    }
-    state = Tcl_SaveInterpState(interp, TCL_OK);
+    Tcl_DStringInit(&script);
     for (l = 0; l < count; l++) {
 	linePtr = lines[l];
+	Tcl_DStringSetLength(&script, 0);
 	if (linePtr->isSource) {
-	    scriptv[0] = words[W_SOURCE];
-	    scriptv[1] = words[W_ENCODING];
-	    scriptv[2] = words[W_UTF8];
-	    scriptv[3] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
-	    scriptc = 4;		/* source -encoding utf-8 <file> */
+	    /* source -encoding utf-8 <file> */
+	    Tcl_DStringAppendElement(&script, "source");
+	    Tcl_DStringAppendElement(&script, "-encoding");
+	    Tcl_DStringAppendElement(&script, "utf-8");
+	    Tcl_DStringAppendElement(&script, linePtr->file);
 	} else {
-	    scriptv[0] = words[W_LOAD];
-	    scriptv[1] = Tcl_NewStringObj(linePtr->file, TCL_AUTO_LENGTH);
-	    scriptc = 2;		/* load <file> ?<prefix>? */
+	    /* load <file> ?<prefix>? */
+	    Tcl_DStringAppendElement(&script, "load");
+	    Tcl_DStringAppendElement(&script, linePtr->file);
 	    if (linePtr->prefix != NULL) {
-		scriptv[2] = Tcl_NewStringObj(linePtr->prefix,
-			TCL_AUTO_LENGTH);
-		scriptc = 3;
+		Tcl_DStringAppendElement(&script, linePtr->prefix);
 	    }
 	}
-	objv[0] = words[W_PACKAGE];
-	objv[1] = words[W_IFNEEDED];
-	objv[2] = Tcl_NewStringObj(linePtr->package, TCL_AUTO_LENGTH);
-	objv[3] = Tcl_NewStringObj(linePtr->version, TCL_AUTO_LENGTH);
-	objv[4] = Tcl_NewListObj(scriptc, scriptv);
-	for (i = 2; i < 5; i++) {
-	    Tcl_IncrRefCount(objv[i]);
-	}
-	(void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
-	for (i = 2; i < 5; i++) {
-	    Tcl_DecrRefCount(objv[i]);
-	}
+	TclPkgSetIfNeeded(interp, linePtr->package, linePtr->version,
+		Tcl_DStringValue(&script));
     }
-    (void) Tcl_RestoreInterpState(interp, state);
-    for (i = 0; i < W_COUNT; i++) {
-	Tcl_DecrRefCount(words[i]);
-    }
+    Tcl_DStringFree(&script);
 }
 
 /*

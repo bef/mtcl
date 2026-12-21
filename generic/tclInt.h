@@ -4073,8 +4073,9 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
  * in the interpreter (pkgMapDirs); the [package ifneeded] entry of a line is
  * registered when a package of its name is first asked for
  * (TclPkgMapMaterialize, tclPkgMap.c). TclPkgBuiltinGap (tclPkg.c) tells
- * whether an entry is wanted. The default of TCL_PKGMAP_DIR uses
- * CFG_INSTALL_SCRDIR, which the Makefile passes to the files that need it.
+ * whether an entry is wanted, TclPkgSetIfNeeded (tclPkg.c) sets it. The
+ * default of TCL_PKGMAP_DIR uses CFG_INSTALL_SCRDIR, which the Makefile
+ * passes to the files that need it.
  */
 
 #ifndef TCL_PKGMAP_DIR
@@ -4088,6 +4089,9 @@ MODULE_SCOPE int	TclPkgMapDeclares(Tcl_Interp *interp,
 MODULE_SCOPE void	TclPkgMapRelease(Interp *iPtr);
 MODULE_SCOPE int	TclPkgBuiltinGap(Tcl_Interp *interp,
 			    const char *name, const char *version);
+MODULE_SCOPE void	TclPkgSetIfNeeded(Tcl_Interp *interp,
+			    const char *name, const char *version,
+			    const char *script);
 MODULE_SCOPE void	TclFinalizePkgMap(void);
 MODULE_SCOPE size_t	TclPkgMapFragmentReads(void);
 #endif

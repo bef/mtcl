@@ -698,8 +698,151 @@ test pkgcore-4.9 {shared core modules: forgotten until required again} -constrai
     interp delete pkgcoreChild
 } -result {{} 0 1 1}
 
+# Section 5: the core adds the built-in entries itself, not through the
+# command [package]: they come also where [package] is hidden or wrapped,
+# the wrapper sees no [package ifneeded] call, and an entry added while a
+# file is sourced does not name that file ([package files]).
+
+# refuseIfneeded: a [package] wrapper that refuses the form of [package
+# ifneeded] that sets an entry.
+set refuseIfneeded {
+    rename package _pkg
+    proc package {args} {
+	if {[lindex $args 0] eq "ifneeded" && [llength $args] == 4} {
+	    error "ifneeded not allowed"
+	}
+	uplevel 1 [list _pkg {*}$args]
+    }
+}
+
+test pkgcore-5.1 {static packages: required through a hidden package command} -constraints {
+    staticMsgcat
+} -body {
+    interp create pkgcoreChild
+    interp hide pkgcoreChild package
+    pkgcoreChild invokehidden package require msgcat
+} -cleanup {
+    interp delete pkgcoreChild
+} -result 1.7.2
+
+test pkgcore-5.2 {shared core modules: required through a hidden package command} -constraints {
+    sharedLseqEntry
+} -body {
+    interp create pkgcoreChild
+    interp hide pkgcoreChild package
+    list [expr {[pkgcoreChild invokehidden package require tcl::lseq] ne ""}] \
+	[pkgcoreChild eval {lseq 2}]
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {1 {0 1}}
+
+test pkgcore-5.3 {static packages: a package wrapper that refuses ifneeded} -constraints {
+    staticMsgcat
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval $refuseIfneeded
+    pkgcoreChild eval {package require msgcat}
+} -cleanup {
+    interp delete pkgcoreChild
+} -result 1.7.2
+
+test pkgcore-5.4 {shared core modules: a package wrapper that refuses ifneeded} -constraints {
+    sharedLseqEntry
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval $refuseIfneeded
+    pkgcoreChild eval {expr {[package require tcl::lseq] ne ""}}
+} -cleanup {
+    interp delete pkgcoreChild
+} -result 1
+
+test pkgcore-5.5 {built-in entries: a forwarding package wrapper sees no ifneeded} -constraints {
+    staticMsgcat sharedLseqEntry
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	rename package _pkg
+	set ::calls {}
+	proc package {args} {
+	    lappend ::calls [lrange $args 0 1]
+	    uplevel 1 [list _pkg {*}$args]
+	}
+	package require msgcat
+	package require tcl::lseq
+	package versions tcl::zlib
+	package names
+	set ::calls
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {{require msgcat} {require tcl::lseq} {versions tcl::zlib} names}
+
+test pkgcore-5.6 {built-in entries: a package wrapper that reads the table does not recurse} -constraints {
+    staticMsgcat
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	rename package _pkg
+	set ::n 0
+	proc package {args} {
+	    if {[lindex $args 0] eq "ifneeded"} {
+		incr ::n
+		_pkg names
+	    }
+	    uplevel 1 [list _pkg {*}$args]
+	}
+	list [package require msgcat] $::n
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {1.7.2 0}
+
+test pkgcore-5.7 {static packages: package files does not name the sourcing file} -constraints {
+    staticMsgcat
+} -setup {
+    set f [makeFile {package require msgcat} pkgcore-app.tcl]
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval [list source $f]
+    list [pkgcoreChild eval {package present msgcat}] \
+	[pkgcoreChild eval {package files msgcat}]
+} -cleanup {
+    interp delete pkgcoreChild
+    removeFile pkgcore-app.tcl
+    unset -nocomplain f
+} -result {1.7.2 {}}
+
+test pkgcore-5.8 {shared core modules: package files does not name the sourcing file} -constraints {
+    sharedLseqEntry
+} -setup {
+    set f [makeFile {package versions tcl::lseq} pkgcore-app.tcl]
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval [list source $f]
+    pkgcoreChild eval {package require tcl::lseq}
+    pkgcoreChild eval {package files tcl::lseq}
+} -cleanup {
+    interp delete pkgcoreChild
+    removeFile pkgcore-app.tcl
+    unset -nocomplain f
+} -result {}
+
+test pkgcore-5.9 {user's package ifneeded still records the sourced file} -setup {
+    set f [makeFile {package ifneeded pkgcoreFiles 1.0 {package provide pkgcoreFiles 1.0}} \
+	pkgcore-app.tcl]
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval [list source $f]
+    pkgcoreChild eval {package require pkgcoreFiles}
+    expr {[pkgcoreChild eval {package files pkgcoreFiles}] eq [list $f]}
+} -cleanup {
+    interp delete pkgcoreChild
+    removeFile pkgcore-app.tcl
+    unset -nocomplain f
+} -result 1
+
 # cleanup
-unset -nocomplain dir shlib freshShell r countUnknown
+unset -nocomplain dir shlib freshShell r countUnknown refuseIfneeded
 rename runCore {}
 rename runTestShell {}
 ::tcltest::cleanupTests

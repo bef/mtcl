@@ -397,11 +397,11 @@ OoLoadObjCmd(
 
     /*
      * The core modules installed for this build come first: their entry
-     * for tcl::oo replaces this one, and then no scan is needed.
+     * for tcl::oo replaces this one, and then no scan is needed. Asking for
+     * the entry adds it (MaterializePackage, tclPkg.c).
      */
 
 #ifdef TCL_HAVE_CORE_MODULES
-    TclRegisterCoreModules(interp, "tcl::oo", 0);
     cmdObj = Tcl_NewStringObj(
 	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(cmdObj);

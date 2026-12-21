@@ -131,7 +131,7 @@ enum RegisterMode {
 				 * knows. */
 };
 
-static int		RegisterStaticPackages(Tcl_Interp *interp,
+static void		RegisterStaticPackages(Tcl_Interp *interp,
 			    const char *name, enum RegisterMode mode);
 #endif
 #ifdef LAZY_PACKAGES
@@ -152,6 +152,9 @@ static int		TclNRPkgRequireProc(void *clientData, Tcl_Interp *interp,
 			    Tcl_Size reqc, Tcl_Obj *const reqv[]);
 static int		SelectPackage(void *data[], Tcl_Interp *interp, int result);
 static int		SelectPackageFinal(void *data[], Tcl_Interp *interp, int result);
+static int		SetIfNeeded(Tcl_Interp *interp, Tcl_Interp *errInterp,
+			    const char *name, const char *version,
+			    const char *script, Tcl_Obj *pkgIndexObj);
 static int		TclNRPackageObjCmdCleanup(void *data[], Tcl_Interp *interp, int result);
 
 /*
@@ -636,7 +639,7 @@ PkgRequireCoreStep2(
      */
 
 #ifdef TCL_HAVE_STATIC_PACKAGES
-    (void) RegisterStaticPackages(interp, NULL, REGISTER_KNOWN);
+    RegisterStaticPackages(interp, NULL, REGISTER_KNOWN);
 #endif
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp, NULL,
@@ -1213,13 +1216,13 @@ TclNRPackageObjCmd(
     Interp *iPtr = (Interp *) interp;
     int exact, satisfies;
     Tcl_Size i, newobjc;
-    PkgAvail *availPtr, *prevPtr;
+    PkgAvail *availPtr;
     Package *pkgPtr;
     Tcl_HashEntry *hPtr;
     Tcl_HashSearch search;
     Tcl_HashTable *tablePtr;
     const char *version;
-    const char *argv2, *argv3, *argv4;
+    const char *argv2, *argv3;
     char *iva = NULL, *ivb = NULL;
     Tcl_Obj *objvListPtr, **newObjvPtr;
 
@@ -1297,33 +1300,35 @@ TclNRPackageObjCmd(
 	break;
     }
     case PKG_IFNEEDED: {
-	Tcl_Size length;
 	char *argv3i;
 
 	if ((objc != 4) && (objc != 5)) {
 	    Tcl_WrongNumArgs(interp, 2, objv, "package version ?script?");
 	    return TCL_ERROR;
 	}
+	argv2 = TclGetString(objv[2]);
 	argv3 = TclGetString(objv[3]);
+	if (objc == 5) {
+	    /*
+	     * The entry records the file being sourced, such as a
+	     * pkgIndex.tcl, for [package files].
+	     */
+
+	    return SetIfNeeded(interp, interp, argv2, argv3,
+		    TclGetString(objv[4]), iPtr->scriptFile);
+	}
 	if (CheckVersionAndConvert(interp, argv3, &argv3i, NULL) != TCL_OK) {
 	    return TCL_ERROR;
 	}
-	argv2 = TclGetString(objv[2]);
-	if (objc == 4) {
-	    MaterializePackage(interp, argv2);
-	    hPtr = Tcl_FindHashEntry(&iPtr->packageTable, argv2);
-	    if (hPtr == NULL) {
-		Tcl_Free(argv3i);
-		return TCL_OK;
-	    }
-	    pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
-	} else {
-	    pkgPtr = FindPackage(interp, argv2);
+	MaterializePackage(interp, argv2);
+	hPtr = Tcl_FindHashEntry(&iPtr->packageTable, argv2);
+	if (hPtr == NULL) {
+	    Tcl_Free(argv3i);
+	    return TCL_OK;
 	}
-	argv3 = TclGetStringFromObj(objv[3], &length);
-
-	for (availPtr = pkgPtr->availPtr, prevPtr = NULL; availPtr != NULL;
-		prevPtr = availPtr, availPtr = availPtr->nextPtr) {
+	pkgPtr = (Package *)Tcl_GetHashValue(hPtr);
+	for (availPtr = pkgPtr->availPtr; availPtr != NULL;
+		availPtr = availPtr->nextPtr) {
 	    char *avi;
 	    if (CheckVersionAndConvert(interp, availPtr->version, &avi,
 		    NULL) != TCL_OK) {
@@ -1335,45 +1340,13 @@ TclNRPackageObjCmd(
 	    Tcl_Free(avi);
 
 	    if (res == 0) {
-		if (objc == 4) {
-		    Tcl_Free(argv3i);
-		    Tcl_SetObjResult(interp,
-			    Tcl_NewStringObj(availPtr->script, -1));
-		    return TCL_OK;
-		}
-		Tcl_EventuallyFree(availPtr->script, TCL_DYNAMIC);
-		if (availPtr->pkgIndex) {
-		    Tcl_EventuallyFree(availPtr->pkgIndex, TCL_DYNAMIC);
-		    availPtr->pkgIndex = NULL;
-		}
+		Tcl_SetObjResult(interp,
+			Tcl_NewStringObj(availPtr->script, -1));
 		break;
 	    }
 	}
 	Tcl_Free(argv3i);
-
-	if (objc == 4) {
-	    return TCL_OK;
-	}
-	if (availPtr == NULL) {
-	    availPtr = (PkgAvail *)Tcl_Alloc(sizeof(PkgAvail));
-	    availPtr->pkgIndex = NULL;
-	    DupBlock(availPtr->version, argv3, length + 1);
-
-	    if (prevPtr == NULL) {
-		availPtr->nextPtr = pkgPtr->availPtr;
-		pkgPtr->availPtr = availPtr;
-	    } else {
-		availPtr->nextPtr = prevPtr->nextPtr;
-		prevPtr->nextPtr = availPtr;
-	    }
-	}
-	if (iPtr->scriptFile) {
-	    argv4 = TclGetStringFromObj(iPtr->scriptFile, &length);
-	    DupBlock(availPtr->pkgIndex, argv4, length + 1);
-	}
-	argv4 = TclGetStringFromObj(objv[4], &length);
-	DupBlock(availPtr->script, argv4, length + 1);
-	break;
+	return TCL_OK;
     }
     case PKG_NAMES:
 	if (objc != 2) {
@@ -1726,6 +1699,123 @@ FindPackage(
     return pkgPtr;
 }
 
+/*
+ *----------------------------------------------------------------------
+ *
+ * SetIfNeeded --
+ *
+ *	Sets the [package ifneeded] entry of a package name and version to a
+ *	script, replacing the one of an equal version (1.7.2 and 1.7.2.0 are
+ *	the same), and records the file pkgIndexObj names, if any, as the one
+ *	that declared it ([package files]). The set form of [package ifneeded]
+ *	and TclPkgSetIfNeeded.
+ *
+ * Results:
+ *	A standard Tcl result: TCL_ERROR for an invalid version, with the
+ *	message in errInterp if it is not NULL.
+ *
+ * Side effects:
+ *	May create a Package record. Evaluates nothing.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+SetIfNeeded(
+    Tcl_Interp *interp,		/* Interpreter whose package table to
+				 * change. */
+    Tcl_Interp *errInterp,	/* For the error message, or NULL. */
+    const char *name,		/* Package name. */
+    const char *version,	/* Package version. */
+    const char *script,		/* The [package ifneeded] script. */
+    Tcl_Obj *pkgIndexObj)	/* The file that declares the entry, or
+				 * NULL. */
+{
+    Package *pkgPtr;
+    PkgAvail *availPtr, *prevPtr;
+    char *vi, *avi;
+    const char *file;
+    Tcl_Size length;
+    int res;
+
+    if (CheckVersionAndConvert(errInterp, version, &vi, NULL) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    pkgPtr = FindPackage(interp, name);
+    for (availPtr = pkgPtr->availPtr, prevPtr = NULL; availPtr != NULL;
+	    prevPtr = availPtr, availPtr = availPtr->nextPtr) {
+	if (CheckVersionAndConvert(errInterp, availPtr->version, &avi,
+		NULL) != TCL_OK) {
+	    Tcl_Free(vi);
+	    return TCL_ERROR;
+	}
+	res = CompareVersions(avi, vi, NULL);
+	Tcl_Free(avi);
+	if (res == 0) {
+	    Tcl_EventuallyFree(availPtr->script, TCL_DYNAMIC);
+	    if (availPtr->pkgIndex) {
+		Tcl_EventuallyFree(availPtr->pkgIndex, TCL_DYNAMIC);
+		availPtr->pkgIndex = NULL;
+	    }
+	    break;
+	}
+    }
+    Tcl_Free(vi);
+
+    if (availPtr == NULL) {
+	availPtr = (PkgAvail *)Tcl_Alloc(sizeof(PkgAvail));
+	availPtr->pkgIndex = NULL;
+	DupString(availPtr->version, version);
+	if (prevPtr == NULL) {
+	    availPtr->nextPtr = pkgPtr->availPtr;
+	    pkgPtr->availPtr = availPtr;
+	} else {
+	    availPtr->nextPtr = prevPtr->nextPtr;
+	    prevPtr->nextPtr = availPtr;
+	}
+    }
+    if (pkgIndexObj != NULL) {
+	file = TclGetStringFromObj(pkgIndexObj, &length);
+	DupBlock(availPtr->pkgIndex, file, length + 1);
+    }
+    DupString(availPtr->script, script);
+    return TCL_OK;
+}
+
+#ifdef TCL_PKGMAP
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclPkgSetIfNeeded --
+ *
+ *	Sets a [package ifneeded] entry that the core adds itself, here a
+ *	line of the package map (RegisterStaticPackages and
+ *	TclRegisterCoreModules call SetIfNeeded alike), as the command does
+ *	but in C: not through the command [package], which a script may have
+ *	hidden, renamed or wrapped; evaluating nothing; and with no file
+ *	recorded for [package files], whatever file is being sourced. An
+ *	invalid version is ignored.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	May create a Package record. The interpreter state is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+void
+TclPkgSetIfNeeded(
+    Tcl_Interp *interp,
+    const char *name,		/* Package name. */
+    const char *version,	/* Package version. */
+    const char *script)		/* The [package ifneeded] script. */
+{
+    (void) SetIfNeeded(interp, NULL, name, version, script, NULL);
+}
+#endif /* TCL_PKGMAP */
+
 /*
  *----------------------------------------------------------------------
  *
@@ -2811,7 +2901,7 @@ MaterializePackage(
 				 * one. */
 {
 #ifdef TCL_HAVE_STATIC_PACKAGES
-    (void) RegisterStaticPackages(interp, name, REGISTER_FILL);
+    RegisterStaticPackages(interp, name, REGISTER_FILL);
 #endif
 #ifdef TCL_HAVE_CORE_MODULES
     TclRegisterCoreModules(interp, name, 0);
@@ -2871,19 +2961,19 @@ TclPkgBuiltinGap(
  *	packages the interpreter knows (that have an entry in its package
  *	table with a version provided or available) are defined again, so
  *	that a pkgIndex.tcl that declares the same version cannot replace
- *	them; a higher version still wins under Tcl's rules.
+ *	them; a higher version still wins under Tcl's rules. The entries are
+ *	set in C (SetIfNeeded), not through the command [package].
  *
  * Results:
- *	The number of entries defined; 0 without evaluating anything if there
- *	is none to define.
+ *	None.
  *
  * Side effects:
- *	May define [package ifneeded] entries. The interpreter state is kept.
+ *	May define [package ifneeded] entries. Evaluates nothing.
  *
  *----------------------------------------------------------------------
  */
 
-static int
+static void
 RegisterStaticPackages(
     Tcl_Interp *interp,
     const char *name,		/* Package name, or NULL for all. */
@@ -2891,15 +2981,13 @@ RegisterStaticPackages(
 {
     Interp *iPtr = (Interp *) interp;
     StaticPackage *pkgPtr;
-    Tcl_Obj *cmdsObj, *cmdv[5], *loadv[3], **elemv;
-    Tcl_Size elemc, i;
-    Tcl_InterpState state;
+    Tcl_DString script;
 
     /*
-     * Build the commands under the lock, run them without it.
+     * SetIfNeeded evaluates nothing, so the entries are set under the lock.
      */
 
-    cmdsObj = NULL;
+    Tcl_DStringInit(&script);
     Tcl_MutexLock(&staticPackageMutex);
     for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL;
 	    pkgPtr = pkgPtr->nextPtr) {
@@ -2919,33 +3007,15 @@ RegisterStaticPackages(
 		|| HasOwnEntry(iPtr, pkgPtr->package, pkgPtr->version)) {
 	    continue;
 	}
-	if (cmdsObj == NULL) {
-	    TclNewObj(cmdsObj);
-	    Tcl_IncrRefCount(cmdsObj);
-	}
-	loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
-	TclNewObj(loadv[1]);
-	loadv[2] = Tcl_NewStringObj(pkgPtr->prefix, TCL_AUTO_LENGTH);
-	cmdv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
-	cmdv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
-	cmdv[2] = Tcl_NewStringObj(pkgPtr->package, TCL_AUTO_LENGTH);
-	cmdv[3] = Tcl_NewStringObj(pkgPtr->version, TCL_AUTO_LENGTH);
-	cmdv[4] = Tcl_NewListObj(3, loadv);
-	Tcl_ListObjAppendElement(NULL, cmdsObj, Tcl_NewListObj(5, cmdv));
+	Tcl_DStringSetLength(&script, 0);
+	Tcl_DStringAppendElement(&script, "load");
+	Tcl_DStringAppendElement(&script, "");
+	Tcl_DStringAppendElement(&script, pkgPtr->prefix);
+	(void) SetIfNeeded(interp, NULL, pkgPtr->package, pkgPtr->version,
+		Tcl_DStringValue(&script), NULL);
     }
     Tcl_MutexUnlock(&staticPackageMutex);
-    if (cmdsObj == NULL) {
-	return 0;
-    }
-
-    state = Tcl_SaveInterpState(interp, TCL_OK);
-    (void) TclListObjGetElements(NULL, cmdsObj, &elemc, &elemv);
-    for (i = 0; i < elemc; i++) {
-	(void) Tcl_EvalObjEx(interp, elemv[i], TCL_EVAL_GLOBAL);
-    }
-    (void) Tcl_RestoreInterpState(interp, state);
-    Tcl_DecrRefCount(cmdsObj);
-    return (int) elemc;
+    Tcl_DStringFree(&script);
 }
 
 /*
@@ -3227,7 +3297,8 @@ CoreModuleWanted(
  *	registered, so that a scan does not add the others. Nothing is
  *	registered if there is no such directory, and nothing in a safe
  *	interpreter. Static core modules are registered by the application
- *	(TclRegisterStaticPackage).
+ *	(TclRegisterStaticPackage). The entries are set in C (SetIfNeeded),
+ *	not through the command [package].
  *
  * Results:
  *	None; errors are ignored.
@@ -3246,13 +3317,14 @@ TclRegisterCoreModules(
 				 * TCL_COREMOD_KNOWN_ONLY. */
 {
     const TclCoreModuleInfo *infoPtr;
-    Tcl_InterpState state = NULL;
-    Tcl_Obj *dirObj = NULL, *objv[5], *loadv[3], *pathv[2];
-    int i;
+    Tcl_Obj *dirObj = NULL, *fileObj, *pathv[2];
+    Tcl_DString script;
+    int searched = 0;
 
     if (Tcl_IsSafe(interp)) {
 	return;
     }
+    Tcl_DStringInit(&script);
     for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
 	if (!CoreModuleWanted(interp, infoPtr, name, flags)) {
 	    continue;
@@ -3262,44 +3334,32 @@ TclRegisterCoreModules(
 	 * Look for the directory only when there is an entry to register.
 	 */
 
-	if (state == NULL) {
-	    state = Tcl_SaveInterpState(interp, TCL_OK);
+	if (!searched) {
+	    searched = 1;
 	    dirObj = CoreModuleDir(interp);
-	    if (dirObj == NULL) {
-		break;
-	    }
-	    objv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
-	    objv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
-	    Tcl_IncrRefCount(objv[0]);
-	    Tcl_IncrRefCount(objv[1]);
+	}
+	if (dirObj == NULL) {
+	    break;
 	}
 	pathv[0] = Tcl_NewStringObj(infoPtr->name, TCL_AUTO_LENGTH);
 	pathv[1] = Tcl_ObjPrintf("%s%s", infoPtr->name, TCL_SHLIB_EXT);
 	Tcl_IncrRefCount(pathv[0]);
 	Tcl_IncrRefCount(pathv[1]);
-	loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
-	loadv[1] = Tcl_FSJoinToPath(dirObj, 2, pathv);
-	loadv[2] = Tcl_NewStringObj(infoPtr->prefix, TCL_AUTO_LENGTH);
-	objv[2] = Tcl_NewStringObj(infoPtr->package, TCL_AUTO_LENGTH);
-	objv[3] = Tcl_NewStringObj(infoPtr->version, TCL_AUTO_LENGTH);
-	objv[4] = Tcl_NewListObj(3, loadv);
-	for (i = 2; i < 5; i++) {
-	    Tcl_IncrRefCount(objv[i]);
-	}
+	fileObj = Tcl_FSJoinToPath(dirObj, 2, pathv);
+	Tcl_IncrRefCount(fileObj);
 	Tcl_DecrRefCount(pathv[0]);
 	Tcl_DecrRefCount(pathv[1]);
-	(void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
-	for (i = 2; i < 5; i++) {
-	    Tcl_DecrRefCount(objv[i]);
-	}
+	Tcl_DStringSetLength(&script, 0);
+	Tcl_DStringAppendElement(&script, "load");
+	Tcl_DStringAppendElement(&script, TclGetString(fileObj));
+	Tcl_DStringAppendElement(&script, infoPtr->prefix);
+	Tcl_DecrRefCount(fileObj);
+	(void) SetIfNeeded(interp, NULL, infoPtr->package, infoPtr->version,
+		Tcl_DStringValue(&script), NULL);
     }
+    Tcl_DStringFree(&script);
     if (dirObj != NULL) {
-	Tcl_DecrRefCount(objv[0]);
-	Tcl_DecrRefCount(objv[1]);
 	Tcl_DecrRefCount(dirObj);
-    }
-    if (state != NULL) {
-	(void) Tcl_RestoreInterpState(interp, state);
     }
 }
 #endif /* TCL_HAVE_CORE_MODULES */

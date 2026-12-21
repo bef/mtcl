@@ -924,6 +924,84 @@ test pkgmap-8.9 {lazy: forgotten names stay forgotten until required} -constrain
     removeDirectory pkgmap-a
 } -result {{} 0 {} 1.0 1.0}
 
+test pkgmap-8.10 {lazy: required through a hidden package command} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {interp invokehidden {} package provide pmfoo 1.0} foo.tcl $a
+} -body {
+    withMapChild [list $a] {
+	interp hide pkgmapChild package
+	pkgmapChild invokehidden package require pmfoo
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result 1.0
+
+test pkgmap-8.11 {lazy: a package wrapper sees no ifneeded} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {_pkg provide pmfoo 1.0} foo.tcl $a
+} -body {
+    mapChild [list $a] {
+	rename package _pkg
+	set ::calls {}
+	proc package {args} {
+	    if {[lindex $args 0] eq "ifneeded" && [llength $args] == 4} {
+		error "ifneeded not allowed"
+	    }
+	    lappend ::calls [lrange $args 0 1]
+	    uplevel 1 [list _pkg {*}$args]
+	}
+	list [package require pmfoo] $::calls
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1.0 {{require pmfoo}}}
+
+test pkgmap-8.12 {lazy: package files does not name the sourcing file} -constraints {
+    pkgmap
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide pmfoo 1.0} foo.tcl $a
+    makeFile {package require pmfoo} app.tcl $a
+} -body {
+    mapChild [list $a] [list apply {{app} {
+	source $app
+	lmap f [package files pmfoo] {file tail $f}
+    }} $a/app.tcl]
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result foo.tcl
+
+# testpkgmapload (tclTest.c) reads the map again for a child, as a repeated
+# Tcl_Init does.
+testConstraint testpkgmapload [llength [info commands testpkgmapload]]
+
+test pkgmap-8.13 {lazy: a repeated Tcl_Init replaces the snapshots} -constraints {
+    pkgmap testpkgmapload
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {pmfoo 1.0 source foo.tcl} foo.map $a
+    makeFile {pmbar 1.0 source bar.tcl} bar.map $b
+} -body {
+    withMapChild [list $a] {
+	set ::env(TCL_PKGMAP_PATH) $b
+	testpkgmapload pkgmapChild
+	pkgmapChild eval {
+	    list [package versions pmfoo] [package versions pmbar]
+	}
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {{} 1.0}
+
 # cleanup
 unset -nocomplain a b r lib sub name saved pkgaLib freshShell m t f later\
     script cwd old i ids n before
