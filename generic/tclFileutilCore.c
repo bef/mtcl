@@ -24,7 +24,7 @@
 #ifdef TCL_MOD_FILEUTIL
 
 /*
- * The package's table of commands (TclFileutilCommand, ended by an entry
+ * The package's table of commands (TclModuleCommand, ended by an entry
  * without a name), the same in every interpreter, cached for the process.
  */
 
@@ -127,13 +127,13 @@ TclFileutilMakeSafe(
  *----------------------------------------------------------------------
  */
 
-static const TclFileutilCommand *
+static const TclModuleCommand *
 FindCommand(
     Tcl_Interp *interp,
     void *clientData)
 {
     size_t i, index = PTR2INT(clientData);
-    const TclFileutilCommand *cmds = (const TclFileutilCommand *)
+    const TclModuleCommand *cmds = (const TclModuleCommand *)
 	    TclGetModuleHooks(interp, &tclFileutilModule);
 
     if (cmds == NULL) {
@@ -158,7 +158,7 @@ FileutilObjCmd(
     Tcl_Size objc,
     Tcl_Obj *const *objv)
 {
-    const TclFileutilCommand *cmdPtr = FindCommand(interp, clientData);
+    const TclModuleCommand *cmdPtr = FindCommand(interp, clientData);
 
     if (cmdPtr == NULL) {
 	return TCL_ERROR;
@@ -173,7 +173,7 @@ FileutilNRObjCmd(
     Tcl_Size objc,
     Tcl_Obj *const *objv)
 {
-    const TclFileutilCommand *cmdPtr = FindCommand(interp, clientData);
+    const TclModuleCommand *cmdPtr = FindCommand(interp, clientData);
 
     if (cmdPtr == NULL) {
 	return TCL_ERROR;

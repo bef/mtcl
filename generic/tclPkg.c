@@ -3262,14 +3262,33 @@ TclCreateLazyCommands(
  * library files are stub files (TCL_MOD_STUBFILES in tclInt.h).
  */
 
+#ifdef TCL_MOD_WORD
+/*
+ * The hooks of tcl::word are its table of commands (TclModuleCommand).
+ */
+
+static const void *wordHooks = NULL;
+static const TclModule wordModule = {"tcl::word", "Word", &wordHooks, NULL};
+#endif
+
 static const struct {
     const char *package;	/* For Tcl_GetIndexFromObjStruct. */
     const TclModule *module;
+    int createFree;		/* The module's hooks are its table of
+				 * commands: after the load, create those
+				 * whose names are free, also when the
+				 * package was loaded before (a stub file
+				 * is sourced again after a command was
+				 * deleted, as word.tcl would define all
+				 * its procs again). */
 } stubFileModules[] = {
 #ifdef TCL_MOD_FILEUTIL
-    {"tcl::fileutil", &tclFileutilModule},
+    {"tcl::fileutil", &tclFileutilModule, 0},
 #endif
-    {NULL, NULL}
+#ifdef TCL_MOD_WORD
+    {"tcl::word", &wordModule, 1},
+#endif
+    {NULL, NULL, 0}
 };
 
 /*
@@ -3281,8 +3300,11 @@ static const struct {
  *	that takes the place of a replaced library file: loads a module of
  *	stubFileModules (TclModuleRequire), in a safe interpreter through its
  *	nearest ancestor that is not safe, so that the module's SafeInit sets
- *	it up there. Other packages are refused, so that a safe interpreter
- *	can load nothing else this way.
+ *	it up there. A module whose hooks are its table of commands also gets
+ *	those commands created that don't exist (createFree), so that
+ *	autoloading a deleted command brings it back, as sourcing the script
+ *	would. Other packages are refused, so that a safe interpreter can load
+ *	nothing else this way.
  *
  * Results:
  *	A standard Tcl result, empty on success.
@@ -3312,6 +3334,22 @@ TclModuleRequireObjCmd(
     }
     if (TclModuleRequire(interp, stubFileModules[index].module) != TCL_OK) {
 	return TCL_ERROR;
+    }
+    if (stubFileModules[index].createFree) {
+	const TclModuleCommand *cmdPtr =
+		(const TclModuleCommand *) TclGetModuleHooks(interp,
+		stubFileModules[index].module);
+	Tcl_CmdInfo info;
+
+	if (cmdPtr == NULL) {
+	    return TCL_ERROR;
+	}
+	for (; cmdPtr->name != NULL; cmdPtr++) {
+	    if (!Tcl_GetCommandInfo(interp, cmdPtr->name, &info)) {
+		Tcl_CreateObjCommand2(interp, cmdPtr->name, cmdPtr->objProc2,
+			NULL, NULL);
+	    }
+	}
     }
     Tcl_ResetResult(interp);
     return TCL_OK;

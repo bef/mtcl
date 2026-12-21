@@ -382,8 +382,8 @@ ForeachLineObjCmd(
  * The package's commands, in the order of the core's (tclFileutilCore.c).
  */
 
-MODULE_SCOPE const TclFileutilCommand fileutilCommands[];
-const TclFileutilCommand fileutilCommands[] = {
+MODULE_SCOPE const TclModuleCommand fileutilCommands[];
+const TclModuleCommand fileutilCommands[] = {
     {"::foreachLine",	ForeachLineObjCmd,	ForeachLineNRObjCmd},
     {"::readFile",	ReadFileObjCmd,		NULL},
     {"::writeFile",	WriteFileObjCmd,	NULL},

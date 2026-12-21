@@ -18,7 +18,7 @@
 /* Must match "version" in module.conf. */
 #define FILEUTIL_PACKAGE_VERSION "1.0"
 
-MODULE_SCOPE const TclFileutilCommand fileutilCommands[];
+MODULE_SCOPE const TclModuleCommand fileutilCommands[];
 
 DLLEXPORT Tcl_LibraryInitProc Fileutil_Init;
 DLLEXPORT Tcl_LibraryInitProc Fileutil_SafeInit;
@@ -52,7 +52,7 @@ int
 Fileutil_SafeInit(
     Tcl_Interp *interp)
 {
-    const TclFileutilCommand *cmdPtr;
+    const TclModuleCommand *cmdPtr;
     Tcl_CmdInfo info;
 
     if (Tclslim_CoreInit(interp, "tcl::fileutil") != TCL_OK) {

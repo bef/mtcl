@@ -3899,7 +3899,7 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
 	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ) \
 	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING) \
-	|| defined(TCL_MOD_FILEUTIL)
+	|| defined(TCL_MOD_FILEUTIL) || defined(TCL_MOD_WORD)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -3933,24 +3933,26 @@ MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
  * TclModule to the allowlist in tclPkg.c.
  */
 
-#if defined(TCL_MOD_FILEUTIL)
+#if defined(TCL_MOD_FILEUTIL) || defined(TCL_MOD_WORD)
 #   define TCL_MOD_STUBFILES
 MODULE_SCOPE Tcl_ObjCmdProc2 TclModuleRequireObjCmd;
 #endif
 
-#if defined(TCL_MOD_FILEUTIL) || defined(BUILD_fileutil)
+#if defined(TCL_MOD_FILEUTIL) || defined(BUILD_fileutil) \
+	|| defined(TCL_MOD_WORD) || defined(BUILD_word)
 /*
- * readFile, writeFile and foreachLine as the package tcl::fileutil
- * (tclFileutilCore.c): the package's table of commands, its hooks, stored as
- * interpreter AssocData under the package name. Ended by an entry without
- * a name; the order is that of the core's commands.
+ * The commands of a module that has a table of them (readFile, writeFile
+ * and foreachLine of tcl::fileutil: tclFileutilCore.c; the five commands of
+ * tcl::word, which tclPkg.c creates again where a stub file is sourced
+ * again): the table is the module's hooks, stored as interpreter AssocData
+ * under the package name. Ended by an entry without a name.
  */
 
 typedef struct {
     const char *name;		/* Fully qualified command name. */
     Tcl_ObjCmdProc2 *objProc2;
     Tcl_ObjCmdProc2 *nreProc2;	/* NULL if the command is not NRE-enabled. */
-} TclFileutilCommand;
+} TclModuleCommand;
 #endif
 #ifdef TCL_MOD_FILEUTIL
 MODULE_SCOPE const TclModule tclFileutilModule;

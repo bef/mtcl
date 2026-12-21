@@ -611,7 +611,7 @@ namespace eval ::fileutiltest {
     } -cleanup {
 	interp delete $c
 	interp delete $s
-    } -result [lrepeat 2 1 {bad module "tcl::unicode": must be tcl::fileutil} 1 {bad module "nosuch": must be tcl::fileutil}]
+    } -match glob -result [lrepeat 2 1 {bad module "tcl::unicode": must be *tcl::fileutil*} 1 {bad module "nosuch": must be *tcl::fileutil*}]
 
     test fileutil-5.4.1 {::tcl::ModuleRequire in a safe interpreter} -constraints {
 	fileutilModule

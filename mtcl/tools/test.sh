@@ -59,9 +59,17 @@ test_skips() {
 	read -ra parts <<<"${cfg_[strip]-}"
 	read -ra groups <<<"${cfg_[zip_exclude]-}"
 	# A module's replaced script library is tested through the module unless
-	# the module is off (then its tests go like a zip group's).
+	# the module is off (then its tests go like a zip group's); this
+	# includes a group that the profile leaves out of the zip (word:
+	# word.test) when a static or shared module replaces it.
 	local -A mods=()
+	local -a replaced=() kept=()
 	modules_parse cfg_ mods || exit 1
+	modules_groups mods replaced '@(static|shared)' || exit 1
+	for group in "${groups[@]}"; do
+		[[ " ${replaced[*]} " == *" $group "* ]] || kept+=("$group")
+	done
+	groups=("${kept[@]}")
 	modules_groups mods groups off || exit 1
 	(( ${#parts[@]} )) && read_conf "$mtcl/config/strip-tests.conf" map
 	(( ${#groups[@]} )) && read_conf "$mtcl/config/zip-groups.conf" zg
