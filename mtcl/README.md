@@ -67,7 +67,7 @@ Each profile names the one it builds on (`base =`) and explains itself in its he
 | `embedded` | `lean` | The default for devices: dynamically linked, an export list with only the public C API (extensions without stubs still load). |
 | `embedded-nopie` | `embedded` | Position-dependent: no PIE relocations on disk or in RAM, but no ASLR. |
 | `embedded-strip` | `embedded` | Without the parts no device needs: bytecode assembler and disassembler, peephole optimizer, ICU loader, history recording. |
-| `embedded-zip` | `embedded-strip` | A trimmed library zip: no http, cookiejar, opt, platform, tcltest, safe base, own time zone files, localised clock messages. |
+| `embedded-zip` | `embedded-strip` | A trimmed library zip: no http, cookiejar, platform, tcltest, own time zone files, localised clock messages. |
 | `embedded-init` | `embedded-zip` | The minimal `init.tcl`: same behaviour, more loaded on first use. |
 | `embedded-squashfs` | `embedded-init` | The library zip stored uncompressed, for a root file system that compresses (squashfs). |
 | `embedded-slim` | `embedded-init` | The modules of the SDK: msgcat in C, clock's format/scan engine on demand, zlib, regexp, oo, socket, exec and others shared. The reference profile for devices and for the test suite. |
