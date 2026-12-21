@@ -144,10 +144,14 @@ static const char *const corePackages[] = {"Tcl", "tcl", "TclOO", NULL};
 
 /*
  * The cache: the snapshots of the directories that the second and later
- * reads of the process saw, keyed by their normalized path. The mutex guards
+ * reads of the process saw, keyed by normalized path, most recently used
+ * first. Bound both storage and lookup time when each child has its own
+ * TCL_PKGMAP_PATH. The mutex guards
  * the list, pkgMapReads and every reference count; the snapshots themselves
  * are never changed once built, so they are read without it.
  */
+
+#define PKGMAP_CACHE_LIMIT 16
 
 typedef struct MapCacheEntry {
     MapDir *dirPtr;
@@ -161,7 +165,7 @@ TCL_DECLARE_MUTEX(pkgMapMutex)
 
 static int		CompareTails(const void *aPtr, const void *bPtr);
 static int		DirStillValid(const MapDir *dirPtr, Tcl_Obj *normObj);
-static MapCacheEntry **	FindCacheEntry(const char *path);
+static MapCacheEntry *	FindCacheEntry(const char *path, int create);
 static int		IsSettled(const MapStat *statPtr, long long statSec);
 static void		KeepDir(Tcl_Interp *interp, MapDir *dirPtr);
 static int		LineSkipped(const MapLine *linePtr);
@@ -307,7 +311,7 @@ LoadDirectory(
 {
     Tcl_Obj *normObj;
     MapDir *dirPtr, *oldPtr = NULL;
-    MapCacheEntry **entryPtrPtr, *entryPtr;
+    MapCacheEntry *entryPtr;
     const char *path;
 
     normObj = Tcl_FSGetNormalizedPath(NULL, dirObj);
@@ -318,9 +322,9 @@ LoadDirectory(
     path = TclGetString(normObj);
     if (readerPtr->useCache) {
 	Tcl_MutexLock(&pkgMapMutex);
-	entryPtrPtr = FindCacheEntry(path);
-	if (*entryPtrPtr != NULL) {
-	    oldPtr = (*entryPtrPtr)->dirPtr;
+	entryPtr = FindCacheEntry(path, 0);
+	if (entryPtr != NULL) {
+	    oldPtr = entryPtr->dirPtr;
 	    oldPtr->refCount++;
 	}
 	Tcl_MutexUnlock(&pkgMapMutex);
@@ -336,20 +340,15 @@ LoadDirectory(
 	     * meanwhile. The later replacement wins; both are correct.
 	     */
 
-	    entryPtrPtr = FindCacheEntry(path);
-	    entryPtr = *entryPtrPtr;
+	    entryPtr = FindCacheEntry(path, dirPtr != NULL);
 	    if (dirPtr != NULL) {
 		dirPtr->refCount++;
-		if (entryPtr == NULL) {
-		    entryPtr = (MapCacheEntry *)Tcl_Alloc(sizeof(MapCacheEntry));
-		    entryPtr->nextPtr = NULL;
-		    *entryPtrPtr = entryPtr;
-		} else {
+		if (entryPtr->dirPtr != NULL) {
 		    ReleaseDir(entryPtr->dirPtr);
 		}
 		entryPtr->dirPtr = dirPtr;
 	    } else if (entryPtr != NULL) {
-		*entryPtrPtr = entryPtr->nextPtr;
+		pkgMapCache = entryPtr->nextPtr;
 		ReleaseDir(entryPtr->dirPtr);
 		Tcl_Free(entryPtr);
 	    }
@@ -441,21 +440,40 @@ TclPkgMapRelease(
 /*
  * FindCacheEntry --
  *
- *	The link that points at the cache entry of a directory, or at NULL
- *	(the end of the list) when it has none. The caller holds the mutex.
+ *	Move a hit to the front. On a miss return NULL unless create is
+ *	set, in which case return a new entry at the front, recycling the
+ *	least recently used entry if full. The caller holds the mutex and
+ *	replaces the returned entry's snapshot on creation or refresh.
  */
 
-static MapCacheEntry **
+static MapCacheEntry *
 FindCacheEntry(
-    const char *path)
+    const char *path,
+    int create)
 {
-    MapCacheEntry **entryPtrPtr = &pkgMapCache;
+    MapCacheEntry **linkPtr = &pkgMapCache, *entryPtr;
+    int count = 0;
 
-    while (*entryPtrPtr != NULL
-	    && strcmp((*entryPtrPtr)->dirPtr->path, path) != 0) {
-	entryPtrPtr = &(*entryPtrPtr)->nextPtr;
+    while ((entryPtr = *linkPtr) != NULL) {
+	if (strcmp(entryPtr->dirPtr->path, path) == 0) {
+	    break;
+	}
+	if (++count == PKGMAP_CACHE_LIMIT && create) {
+	    break;		/* Reuse the tail. */
+	}
+	linkPtr = &entryPtr->nextPtr;
     }
-    return entryPtrPtr;
+    if (entryPtr != NULL) {
+	*linkPtr = entryPtr->nextPtr;
+    } else if (create) {
+	entryPtr = (MapCacheEntry *)Tcl_Alloc(sizeof(MapCacheEntry));
+	entryPtr->dirPtr = NULL;
+    } else {
+	return NULL;
+    }
+    entryPtr->nextPtr = pkgMapCache;
+    pkgMapCache = entryPtr;
+    return entryPtr;
 }
 
 /*

@@ -532,12 +532,23 @@ test pkgmap-7.2 {cache: a rewrite in the same second with the same size} -constr
     pkgmap
 } -setup {
     set a [makeDirectory pkgmap-a]
-    makeFile {foo 1.0 source x.tcl} foo.map $a
 } -body {
-    set r [list [mapChild [list $a] {package ifneeded foo 1.0}]]
-    makeFile {foo 1.0 source y.tcl} foo.map $a
-    lappend r [mapChild [list $a] {package ifneeded foo 1.0}]
-    scriptTails $r
+    for {set attempt 0} {$attempt < 3} {incr attempt} {
+	waitSecond
+	set s [clock seconds]
+	set f [makeFile {foo 1.0 source x.tcl} foo.map $a]
+	file stat $f pmBefore
+	set x [mapChild [list $a] {package ifneeded foo 1.0}]
+	makeFile {foo 1.0 source y.tcl} foo.map $a
+	file stat $f pmAfter
+	set y [mapChild [list $a] {package ifneeded foo 1.0}]
+	if {$s == [clock seconds] && $pmBefore(mtime) == $pmAfter(mtime)
+		&& $pmBefore(ctime) == $pmAfter(ctime) && $pmBefore(size) == $pmAfter(size)
+		&& $pmBefore(ino) == $pmAfter(ino)} {
+	    return [scriptTails [list $x $y]]
+	}
+    }
+    error "could not rewrite the same file within one second"
 } -cleanup {
     removeDirectory pkgmap-a
 } -result {x.tcl y.tcl}
@@ -607,39 +618,58 @@ test pkgmap-7.6 {cache: an unreadable fragment is read once it is readable} -con
 testConstraint testthread [expr {[info commands testthread] ne {}}]
 
 test pkgmap-7.7 {cache: children in several threads} -constraints {
-    pkgmap testthread
+    pkgmap testthread testpkgmapreads
 } -setup {
     set a [makeDirectory pkgmap-a]
-    set old [expr {[clock seconds] - 100}]
     for {set i 0} {$i < 50} {incr i} {
-	set f [makeFile "pm$i 1.0 source x.tcl" pm$i.map $a]
-	if {$i % 2} {
-	    backdate $old $f
-	}
+	makeFile "pm$i 1.0 source x.tcl" pm$i.map $a
     }
+    waitSecond
+    waitSecond
+    mapChild [list $a] {}
     set saved [array get ::env TCL_PKGMAP_PATH]
     set ::env(TCL_PKGMAP_PATH) $a
-} -body {
     set ids {}
+} -body {
+    # Each worker has completed Tcl_Init when create returns.
+    set reads [testpkgmapreads]
     for {set i 0} {$i < 4} {incr i} {
 	lappend ids [testthread create -joinable {
+	    vwait start
+	    if {[package versions pm0] ne "1.0"} {
+		error "lost the worker's original snapshot"
+	    }
 	    for {set n 0} {$n < 25} {incr n} {
 		interp create pkgmapChild
+		set v [pkgmapChild eval {package versions pm0}]
 		set k [llength [lsearch -all -glob \
 			[pkgmapChild eval {package names}] pm*]]
 		interp delete pkgmapChild
-		if {$k != 50} {
-		    error "child $n has $k entries"
+		if {$k != 50 || $v ne "2.0"} {
+		    error "child $n has $k entries and pm0 version $v"
 		}
 	    }
 	}]
     }
-    lmap id $ids {testthread join $id}
+    set reused [expr {[testpkgmapreads] == $reads}]
+    makeFile {pm0 2.0 source changed.tcl} pm0.map $a
+    # Replace the cache while the workers still hold the old snapshot.
+    interp create refreshed
+    set version [refreshed eval {package versions pm0}]
+    list $reused $version
 } -cleanup {
+    foreach id $ids {
+	testthread send -async $id {set start 1}
+    }
+    set results [lmap id $ids {testthread join $id}]
+    catch {interp delete refreshed}
     unset -nocomplain ::env(TCL_PKGMAP_PATH)
     array set ::env $saved
     removeDirectory pkgmap-a
-} -result {0 0 0 0}
+    if {$results ne {0 0 0 0}} {
+	error "worker results: $results"
+    }
+} -result {1 2.0}
 
 test pkgmap-7.8 {cache: a relative directory means the one at each read} -constraints {
     pkgmap
@@ -739,6 +769,48 @@ test pkgmap-7.12 {skip the glob for a missing directory only} -constraints {
     array set ::env $savedEnv
     removeDirectory pkgmap-a
 } -result {1 0 1}
+
+test pkgmap-7.13 {cache: evict cold directories without losing live snapshots} -constraints {
+    pkgmap testpkgmapreads
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set dirs {}
+    for {set i 0} {$i < 17} {incr i} {
+	set d [file join $a $i]
+	file mkdir $d
+	makeFile "pm$i 1.0 source x.tcl" pm.map $d
+	lappend dirs $d
+    }
+    waitSecond
+    waitSecond
+    # Keep a zip's own pkgmap.d from taking one of the 16 slots.
+    set saved [array get ::env TCL_PKGMAP_PATH]
+    set savedLibrary [array get ::env TCL_LIBRARY]
+    makeFile {} init.tcl $a
+    set ::env(TCL_LIBRARY) $a
+    set ::env(TCL_PKGMAP_PATH) [join [lrange $dirs 0 15] :]
+} -body {
+    interp create held
+    # Touch the oldest entry, then add a seventeenth directory.
+    set hot [lrange $dirs 0 0]
+    set cold [lrange $dirs 1 1]
+    set n [testpkgmapreads]
+    mapChild $hot {}
+    set first [expr {[testpkgmapreads] - $n}]
+    mapChild [lrange $dirs end end] {}
+    set n [testpkgmapreads]
+    mapChild $hot {}
+    set second [expr {[testpkgmapreads] - $n}]
+    mapChild $cold {}
+    list $first $second [expr {[testpkgmapreads] - $n}] \
+	    [held eval {package versions pm1}]
+} -cleanup {
+    catch {interp delete held}
+    unset -nocomplain ::env(TCL_PKGMAP_PATH) ::env(TCL_LIBRARY)
+    array set ::env $savedLibrary
+    array set ::env $saved
+    removeDirectory pkgmap-a
+} -result {0 0 1 1.0}
 
 # Section 8: entries on first use. A child keeps the map snapshots of its
 # Tcl_Init and registers a line's entry only when a package of that name is
