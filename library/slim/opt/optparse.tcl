@@ -307,7 +307,7 @@ proc ::tcl::OptError {prefix desc {header 0}} {
 	if {[llength [lindex $item 0]] > 1} {
 	    set desc [concat $item $desc]
 	} else {
-	    lassign $item state name - type dv help
+	    lassign $item state name _ type dv help
 	    if {$state ne "header"} {set dv ($dv)}
 	    lappend items $name $type $dv $help
 	    SetMax nl [string length $name]

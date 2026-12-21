@@ -40,7 +40,11 @@ test optSlim-1.2 {package require opt does not scan} -constraints minimalInit -b
     interp delete $i
 } -result {0.4.10 0}
 
-test optSlim-1.3 {a Safe Base child loads opt} -body {
+# The Safe Base may be left out of a profile that keeps opt.
+testConstraint safeBase [expr {![catch {auto_load ::safe::interpCreate}] \
+	&& [llength [info commands ::safe::interpCreate]]}]
+
+test optSlim-1.3 {a Safe Base child loads opt} -constraints safeBase -body {
     set c [::safe::interpCreate]
     try {
 	$c eval {package require opt}
@@ -48,6 +52,22 @@ test optSlim-1.3 {a Safe Base child loads opt} -body {
 	::safe::interpDelete $c
     }
 } -result 0.4.10
+
+test optSlim-1.5 {upstream's optparse.tcl is the one the slim opt was checked against} -constraints sourceTree -body {
+    # Recorded for upstream commit 711fd8b71 (the slim file's header).
+    set f [open [file join [file dirname $::tcltest::testsDirectory] library opt optparse.tcl] rb]
+    set data [read $f]
+    close $f
+    set sum 0
+    foreach c [split $data ""] {
+	set sum [expr {($sum * 31 + [scan $c %c]) % 4294967291}]
+    }
+    set got [list [string length $data] $sum]
+    if {$got ne {30425 3760448988}} {
+	error "library/opt/optparse.tcl changed (size and checksum $got, recorded {30425 3760448988} for 711fd8b71): re-check library/slim/opt/optparse.tcl against upstream, then update the recorded values here and the commit in the slim file's header"
+    }
+    set got
+} -result {30425 3760448988}
 
 test optSlim-1.4 {the version matches library/opt/pkgIndex.tcl} -constraints {minimalInit sourceTree} -body {
     set f [file join [file dirname $::tcltest::testsDirectory] library opt pkgIndex.tcl]
