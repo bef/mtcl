@@ -85,12 +85,30 @@ pkgmap_overlay() {
 	fi
 }
 
+# stub_wanted <rel>: whether the stub or kept file library/<rel> goes into the
+# zip. One that tclIndex names (a top-level file the library's autoloading
+# reads, e.g. word.tcl) always does, since it is the only way to reach the
+# module. Any other is left out when the profile's own zip_exclude (the array
+# profex of the caller: its groups' paths) takes the group out of the zip.
+stub_wanted() {
+	local rel=$1 p
+	if [[ $rel != */* ]] && grep -qF "[file join \$dir $rel]" "$tcl_src/library/tclIndex"; then
+		return 0
+	fi
+	for p in "${profex[@]}"; do
+		# shellcheck disable=SC2053 # $p is a path with globs
+		[[ $rel == $p || $rel == $p/* ]] && return 1
+	done
+	return 0
+}
+
 # stubs_overlay <bdir> <dir>...: the zip overlay <bdir>/stubs-vfs with the
 # files of the modules' stubs/ directories (modules_stubdirs), at their
 # paths relative to stubs/, and the files of the library that the modules
 # keep (the array stub_keep of the caller, paths relative to library/,
-# copied from $tcl_src/library); removed when there are none. Two modules
-# may not bring the same file. REPLY: 1 if it changed, else 0.
+# copied from $tcl_src/library), as far as stub_wanted says; removed when
+# there are none. Two modules may not bring the same file. REPLY: 1 if it
+# changed, else 0.
 stubs_overlay() {
 	local bdir=$1 dir f rel vfs=$1/stubs-vfs
 	shift
@@ -105,6 +123,7 @@ stubs_overlay() {
 	for dir; do
 		while IFS= read -r -d '' f; do
 			rel=${f#"$dir"/}
+			stub_wanted "$rel" || continue
 			[[ -v seen[$rel] ]] && { printf '%s: stub file %s in both %s and %s\n' "${0##*/}" "$rel" "${seen[$rel]}" "$dir" >&2; return 1; }
 			seen[$rel]=$dir
 			[[ $rel == */* ]] && mkdir -p -- "$vfs.new/${rel%/*}"
@@ -112,6 +131,7 @@ stubs_overlay() {
 		done < <(find "$dir" -type f -print0)
 	done
 	for rel in "${stub_keep[@]}"; do
+		stub_wanted "$rel" || continue
 		[[ -f $tcl_src/library/$rel ]] || { printf '%s: keep: no file %s in the library\n' "${0##*/}" "$rel" >&2; return 1; }
 		[[ -v seen[$rel] ]] && { printf '%s: %s is a stub file and kept\n' "${0##*/}" "$rel" >&2; return 1; }
 		seen[$rel]=keep
@@ -279,6 +299,15 @@ main() {
 	local -a groups=()
 	local -A zg=()
 	read -ra groups <<<"${cfg[zip_exclude]-}"
+	read_conf "$mtcl/config/zip-groups.conf" zg
+	# The paths of the profile's own groups: stub and kept files in them
+	# are not packed (stub_wanted).
+	local -a profex=() gp=()
+	for group in "${groups[@]}"; do
+		[[ -v zg[$group] ]] || continue
+		read -ra gp <<<"${zg[$group]}"
+		profex+=("${gp[@]}")
+	done
 	# The script library a module replaces leaves the zip unless the module
 	# is "script"; its off_groups leave it when the module is off.
 	(( nozip )) || modules_groups mods groups '@(static|shared|off)' || exit 1
@@ -297,7 +326,6 @@ main() {
 		done < <(find "$sdir" -type f -print0)
 	done
 	if (( ${#groups[@]} )); then
-		read_conf "$mtcl/config/zip-groups.conf" zg
 		local -A seen=()
 		for group in "${groups[@]}"; do
 			[[ $group != *.* && -v zg[$group] ]] || die "unknown zip group: $group (profile $profile, see config/zip-groups.conf)"

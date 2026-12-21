@@ -133,9 +133,11 @@ modules_stubdirs() {
 
 # modules_keep <modules-name> <out-array-name>: the paths (relative to
 # library/) that the static and shared modules list in "keep": files of a
-# replaced zip group that the module still needs as data and that stay in the
-# zip (tools/build.sh copies them into the stub overlay; an installed library
-# has them anyway).
+# replaced zip group that the module still needs as data. tools/build.sh
+# copies them into the stub overlay, unless the profile's own zip_exclude
+# takes their group out of the zip; tools/install.sh keeps them in an
+# installed library, where Tcl's make install may have put them in a
+# different form (a .tm file) than the module replaces.
 modules_keep() {
 	local -n mk_mods_=$1
 	local -n mk_out_=$2
