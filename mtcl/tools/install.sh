@@ -125,6 +125,22 @@ main() {
 	[[ $ext == .+([[:alnum:]]) ]] || die "unexpected shared library suffix '$ext' from $bdir/tclsh"
 	local tmdir=${scriptdir%/*}/tcl9/9.0 coredir=$scriptdir/core-$id
 
+	# tm_of <path>: the module file that Tcl's make install made of the
+	# library file library/<path> (library/platform/shell.tcl:
+	# <tmdir>/platform/shell-1.1.4.tm; library/platform/platform.tcl:
+	# <tmdir>/platform-1.2.0.tm), in REPLY; fails if there is none.
+	tm_of() {
+		local base=${1%.tcl} f
+		local -a cand=("$tmdir/$base"-*.tm)
+		[[ ${base#*/} == "${base%/*}" ]] && cand+=("$tmdir/${base%/*}"-*.tm)
+		for f in "${cand[@]}"; do
+			[[ -f $f ]] || continue
+			REPLY=$f
+			return 0
+		done
+		return 1
+	}
+
 	if (( ! nozip )); then
 		printf '==> install %s\n' "$bindir/tclsh"
 		install -d -- "$bindir"
@@ -133,17 +149,35 @@ main() {
 
 	# The stub files of the static and shared modules (their stubs/
 	# directories) over the files of the script library they replace,
-	# which make install put there.
+	# which make install put there. A library file that Tcl installs as a
+	# module file (.tm) instead (platform: lib/tcl9/9.0/platform-1.2.0.tm and
+	# platform/shell-1.1.4.tm) is replaced there; a pkgIndex.tcl has no such
+	# file, because the module files need none. The files that the modules
+	# keep (key keep) are copied from that module file to <tmdir>/<path>,
+	# before the module's loader takes its place.
 	if (( nozip )); then
-		local -a stubdirs=()
-		local sdir sf rel
+		local -a stubdirs=() keep=()
+		local sdir sf rel tm
 		modules_stubdirs mods stubdirs || exit 1
+		modules_keep mods keep || exit 1
 		for sdir in "${stubdirs[@]}"; do
 			while IFS= read -r -d '' sf; do
 				rel=${sf#"$sdir"/}
-				[[ -f $scriptdir/$rel ]] || die "stub file $sf replaces no file of the installed library ($scriptdir/$rel)"
-				install -m 0644 -- "$sf" "$scriptdir/$rel"
+				if [[ -f $scriptdir/$rel ]]; then
+					install -m 0644 -- "$sf" "$scriptdir/$rel"
+				elif tm_of "$rel"; then
+					install -m 0644 -- "$sf" "$REPLY"
+				elif [[ $rel != */pkgIndex.tcl ]]; then
+					die "stub file $sf replaces no file of the installed library ($scriptdir/$rel)"
+				fi
 			done < <(find "$sdir" -type f -print0)
+		done
+		for rel in "${keep[@]}"; do
+			[[ -f $scriptdir/$rel ]] && continue
+			tm_of "$rel" || die "keep $rel: no such file in the installed library"
+			tm=$REPLY
+			install -d -- "$tmdir/${rel%/*}"
+			install -m 0644 -- "$tm" "$tmdir/$rel"
 		done
 	fi
 

@@ -131,6 +131,27 @@ modules_stubdirs() {
 	return 0
 }
 
+# modules_keep <modules-name> <out-array-name>: the paths (relative to
+# library/) that the static and shared modules list in "keep": files of a
+# replaced zip group that the module still needs as data and that stay in the
+# zip (tools/build.sh copies them into the stub overlay; an installed library
+# has them anyway).
+modules_keep() {
+	local -n mk_mods_=$1
+	local -n mk_out_=$2
+	local name
+	local -a mk_keep_=()
+	for name in $(printf '%s\n' "${!mk_mods_[@]}" | sort); do
+		[[ ${mk_mods_[$name]} == @(static|shared) ]] || continue
+		local -A mconf=()
+		module_conf "$name" mconf || return 1
+		read -ra mk_keep_ <<<"${mconf[keep]-}"
+		mk_out_+=("${mk_keep_[@]}")
+		unset mconf
+	done
+	return 0
+}
+
 # module_check_core <name> <conf-name>: a core module (core_cflags) must
 # check the core's build ID in its init (Tclslim_CoreInit, sdk/tclslimcore.h);
 # its own sources (those in its directory) must call it.
@@ -197,6 +218,7 @@ modules_stamp() {
 		REPLY+=":${mconf[cflags]-}:${mconf[core_cflags]-}:${mconf[core_make]-}:${mconf[stubs]-}:${mconf[shared_cflags]-}:${mconf[off_groups]-}:${mconf[off_cflags]-}"
 		# Only when set, so that the stamps of other modules stay as they were.
 		[[ -n ${mconf[provides]-} ]] && REPLY+=":${mconf[provides]}"
+		[[ -n ${mconf[keep]-} ]] && REPLY+=":keep=${mconf[keep]}"
 		[[ ${mconf[dir]} == "$mtcl/modules/$name" ]] || REPLY+=":${mconf[dir]}"
 		REPLY+=";"
 		unset mconf

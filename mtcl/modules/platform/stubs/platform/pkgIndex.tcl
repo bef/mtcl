@@ -1,0 +1,2 @@
+if {![package vsatisfies [package provide Tcl] 8.6-]} {return}
+package ifneeded platform::shell 1.1.4 [list source -encoding utf-8 [file join $dir shell.tcl]]

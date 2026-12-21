@@ -87,14 +87,16 @@ pkgmap_overlay() {
 
 # stubs_overlay <bdir> <dir>...: the zip overlay <bdir>/stubs-vfs with the
 # files of the modules' stubs/ directories (modules_stubdirs), at their
-# paths relative to stubs/; removed when there are none. Two modules may not
-# bring the same file. REPLY: 1 if it changed, else 0.
+# paths relative to stubs/, and the files of the library that the modules
+# keep (the array stub_keep of the caller, paths relative to library/,
+# copied from $tcl_src/library); removed when there are none. Two modules
+# may not bring the same file. REPLY: 1 if it changed, else 0.
 stubs_overlay() {
 	local bdir=$1 dir f rel vfs=$1/stubs-vfs
 	shift
 	local -A seen=()
 	REPLY=0
-	if (( $# == 0 )); then
+	if (( $# == 0 && ${#stub_keep[@]} == 0 )); then
 		[[ -e $vfs ]] && { rm -rf -- "$vfs"; REPLY=1; }
 		return 0
 	fi
@@ -108,6 +110,13 @@ stubs_overlay() {
 			[[ $rel == */* ]] && mkdir -p -- "$vfs.new/${rel%/*}"
 			cp -- "$f" "$vfs.new/$rel" || return 1
 		done < <(find "$dir" -type f -print0)
+	done
+	for rel in "${stub_keep[@]}"; do
+		[[ -f $tcl_src/library/$rel ]] || { printf '%s: keep: no file %s in the library\n' "${0##*/}" "$rel" >&2; return 1; }
+		[[ -v seen[$rel] ]] && { printf '%s: %s is a stub file and kept\n' "${0##*/}" "$rel" >&2; return 1; }
+		seen[$rel]=keep
+		[[ $rel == */* ]] && mkdir -p -- "$vfs.new/${rel%/*}"
+		cp -- "$tcl_src/library/$rel" "$vfs.new/$rel" || return 1
 	done
 	if [[ -d $vfs ]] && diff -r -- "$vfs" "$vfs.new" >/dev/null 2>&1; then
 		rm -rf -- "$vfs.new"
@@ -277,10 +286,11 @@ main() {
 	# replaced files (stubs_overlay, below). A path of a group that a stub
 	# file replaces as it is stays out of ZIP_EXCLUDE, so that its entry in
 	# tclIndex stays too.
-	local -a stubdirs=() gpaths=()
+	local -a stubdirs=() gpaths=() stub_keep=()
 	local -A stubbed=()
 	local sdir sf p
 	(( nozip )) || modules_stubdirs mods stubdirs || exit 1
+	(( nozip )) || modules_keep mods stub_keep || exit 1
 	for sdir in "${stubdirs[@]}"; do
 		while IFS= read -r -d '' sf; do
 			stubbed[${sf#"$sdir"/}]=1
@@ -318,7 +328,7 @@ main() {
 		*) die "init must be standard or minimal (profile $profile)" ;;
 	esac
 	(( ${#pmfiles[@]} )) && overlays+=("$bdir/pkgmap-vfs")
-	(( ${#stubdirs[@]} )) && overlays+=("$bdir/stubs-vfs")
+	(( ${#stubdirs[@]} + ${#stub_keep[@]} )) && overlays+=("$bdir/stubs-vfs")
 	# The zip packages, staged after the first make (packages_stage).
 	packages_have_zip pkgents && overlays+=("$bdir/packages-vfs")
 	# zip_format = deflate (default: configure's "zip -rq") | compact (no
