@@ -15,10 +15,12 @@ shopt -s inherit_errexit nullglob extglob
 #
 # -o <override file> gives entries a different file than tclIndex does: each
 # line is "<command> <file>" (blank lines and # comments are skipped), and
-# <command> must be in tclIndex. With -c, an override of tcl_findLibrary
-# (library/minimal/libindex.override: findlib.tcl, in the directory of the
-# override file) also checks that the proc in that file is the proc in
-# auto.tcl (the directory of tclIndex), which the copy must not drift from.
+# <command> must be in tclIndex. The files it names are those of the
+# minimal init, library/minimal beside tclIndex; the override file itself is
+# only read by the build (mtcl/config/libindex.override), so it stays out of
+# the library. With -c, an override of tcl_findLibrary (findlib.tcl) also
+# checks that the proc in that file is the proc in auto.tcl (the directory
+# of tclIndex), which the copy must not drift from.
 
 usage() {
 	printf 'Usage: %s [-c] [-o <override file>] <tclIndex> <header>\n' "${0##*/}"
@@ -47,8 +49,9 @@ proc_text() {
 	[[ -n $REPLY ]] || { printf '%s: %s: no proc %s\n' "${0##*/}" "$1" "$2" >&2; return 1; }
 }
 
-# check_findlib <tclIndex> <override file>: fail if the proc tcl_findLibrary
-# in the file the override names differs from the one in auto.tcl.
+# check_findlib <tclIndex>: fail if the proc tcl_findLibrary in the file the
+# override names (in the directory minimal beside tclIndex) differs from the
+# one in auto.tcl.
 check_findlib() {
 	local file orig copy
 	file=
@@ -56,11 +59,11 @@ check_findlib() {
 	[[ -n $file ]] || return 0
 	proc_text "${1%/*}/auto.tcl" tcl_findLibrary || return 1
 	orig=$REPLY
-	proc_text "${2%/*}/$file" tcl_findLibrary || return 1
+	proc_text "${1%/*}/minimal/$file" tcl_findLibrary || return 1
 	copy=$REPLY
 	if [[ $orig != "$copy" ]]; then
 		printf '%s: proc tcl_findLibrary in %s differs from the one in %s; copy it again\n' \
-			"${0##*/}" "${2%/*}/$file" "${1%/*}/auto.tcl" >&2
+			"${0##*/}" "${1%/*}/minimal/$file" "${1%/*}/auto.tcl" >&2
 		return 1
 	fi
 }
@@ -154,7 +157,7 @@ main() {
 	shift $((OPTIND - 1))
 	(( $# == 2 )) || { usage >&2; exit 2; }
 	[[ -z $ovfile ]] || read_override "$ovfile" || exit 1
-	(( ! check )) || [[ -z $ovfile ]] || check_findlib "$1" "$ovfile" || exit 1
+	(( ! check )) || [[ -z $ovfile ]] || check_findlib "$1" || exit 1
 	generate "$1" || exit 1
 	if (( check )); then
 		if [[ ! -f $2 || $(<"$2") != "$REPLY" ]]; then

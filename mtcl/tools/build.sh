@@ -350,7 +350,7 @@ main() {
 		minimal)
 			overlays+=("$tcl_src/library/minimal")
 			cflags+=" -DTCL_LIB_AUTOINDEX"
-			"$mtcl/tools/mklibindex.sh" -c -o "$tcl_src/library/minimal/libindex.override" "$tcl_src/library/tclIndex" "$tcl_src/generic/tclLibIndex.h" \
+			"$mtcl/tools/mklibindex.sh" -c -o "$mtcl/config/libindex.override" "$tcl_src/library/tclIndex" "$tcl_src/generic/tclLibIndex.h" \
 				|| die "the library's autoload table is out of date"
 			;;
 		*) die "init must be standard or minimal (profile $profile)" ;;
