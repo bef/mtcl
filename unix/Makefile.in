@@ -777,7 +777,8 @@ ZIP_EXCLUDE		=
 # linked to the source tree becomes a folder of links first, so nothing is
 # written through a link). Applied
 # after ZIP_EXCLUDE, so an overlay can put back a file (such as a
-# pkgIndex.tcl) into an excluded directory.
+# pkgIndex.tcl) into an excluded directory. library/minimal and library/slim
+# (replacement files) reach the zip only through an overlay.
 ZIP_OVERLAY		=
 SHARED_BUILD		= @SHARED_BUILD@
 INSTALL_LIBRARIES	= @INSTALL_LIBRARIES@
@@ -836,7 +837,8 @@ ${TCL_ZIP_FILE}: ${ZIP_INSTALL_OBJS} ${TCL_LIBRARY_FILES}
 	    cp -a $(TOP_DIR)/library/* ${TCL_VFS_PATH}; \
 	fi
 	mv ${TCL_VFS_PATH}/manifest.txt ${TCL_VFS_PATH}/pkgIndex.tcl
-	rm -rf ${TCL_VFS_PATH}/dde ${TCL_VFS_PATH}/minimal
+	rm -rf ${TCL_VFS_PATH}/dde ${TCL_VFS_PATH}/minimal \
+	    ${TCL_VFS_PATH}/slim
 	@if test -n "${ZIP_EXCLUDE}"; then \
 	    echo "excluding from ${TCL_VFS_PATH}: ${ZIP_EXCLUDE}"; \
 	    $(SHELL) $(UNIX_DIR)/zipExclude.sh ${TCL_VFS_PATH} '${ZIP_EXCLUDE}'; \

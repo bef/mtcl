@@ -15,6 +15,8 @@ shopt -s inherit_errexit nullglob extglob
 #     TclRegisterCoreModules);
 #   - the stub files of the modules (modules/<name>/stubs/) over the
 #     library files they replace;
+#   - the files of the key slim_library (tcl/library/slim/<name>) over the
+#     installed copies of the library files they replace;
 #   - each pure-stubs module where Tcl's make install put the script
 #     package it replaces (msgcat: lib/tcl9/9.0/msgcat-1.7.2.tm becomes a
 #     loader for msgcat-1.7.2.so beside it), or else into
@@ -194,6 +196,31 @@ main() {
 			tm=$REPLY
 			install -d -- "$tmdir/${rel%/*}"
 			install -m 0644 -- "$tm" "$tmdir/$rel"
+		done
+
+		# The files of the key slim_library (library/slim/<rel>) over the
+		# installed copy of library/<rel>: $scriptdir/<rel>, or else the
+		# one file below $scriptdir with the same content (make install
+		# puts library/opt/optparse.tcl at opt0.4/optparse.tcl).
+		local -a slimfiles=() same=()
+		local size f
+		slim_library_files cfg slimfiles || die "bad slim_library key (profile $profile)"
+		for rel in "${slimfiles[@]}"; do
+			sf=$tcl_src/library/slim/$rel
+			if [[ -f $scriptdir/$rel ]]; then
+				install -m 0644 -- "$sf" "$scriptdir/$rel"
+				continue
+			fi
+			size=$(wc -c <"$tcl_src/library/$rel")
+			size=${size//[[:space:]]/}
+			same=()
+			while IFS= read -r -d '' f; do
+				cmp -s -- "$f" "$tcl_src/library/$rel" && same+=("$f")
+			done < <(find "$scriptdir" -type f -size "${size}c" -print0)
+			(( ${#same[@]} == 1 )) \
+				|| die "slim_library: ${#same[@]} files below $scriptdir are library/$rel (need one): ${same[*]}"
+			printf '==> install %s as %s\n' "$sf" "${same[0]}"
+			install -m 0644 -- "$sf" "${same[0]}"
 		done
 	fi
 

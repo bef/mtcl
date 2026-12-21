@@ -552,6 +552,33 @@ test optSlim-3.8 {interpConfigure's lookup} -constraints optSources -body {
     set r
 } -result {same same}
 
+# The kit's tools/test.sh sets MTCL_SLIM_LIBRARY (the profile key
+# slim_library) when the library under test carries the profile's
+# replacement files: a zip build, or an installed one.
+testConstraint slimLibrary [expr {[info exists ::env(MTCL_SLIM_LIBRARY)]
+	&& [file readable $optUpstream] && [file readable $optSlim]}]
+
+test optSlim-4.1 {the loaded opt is the one the profile asks for} -constraints slimLibrary -setup {
+    set i [interp create]
+    set j [interp create]
+} -body {
+    set loaded [$i eval {
+	package require opt
+	info body ::tcl::OptKeyParse
+    }]
+    if {"opt" in $::env(MTCL_SLIM_LIBRARY)} {
+	set file $optSlim
+    } else {
+	set file $optUpstream
+    }
+    $j eval [list source -encoding utf-8 $file]
+    expr {$loaded eq [$j eval {info body ::tcl::OptKeyParse}]}
+} -cleanup {
+    interp delete $i
+    interp delete $j
+    unset -nocomplain i j loaded file
+} -result 1
+
 rename optRun {}
 rename optSame {}
 rename optDescs {}

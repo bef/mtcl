@@ -141,3 +141,35 @@ target_runner() {
 	# shellcheck disable=SC2034 # r_ is a nameref to the caller's array
 	binfmt_ok "${tr_[qemu]}" || r_=("${tr_[qemu]}")
 }
+
+# slim_library_files <cfg-name> <out-array-name>: the files of the profile's
+# key slim_library (names of entries under $tcl_src/library/slim/, each a
+# directory or file that mirrors library/<name>), as paths relative to
+# library/slim/ (and so to library/), sorted. Fails with a message if a name
+# has no entry there or a file replaces no file of the library.
+slim_library_files() {
+	local -n slf_cfg_=$1
+	local -n slf_out_=$2
+	local slf_dir_=$tcl_src/library/slim slf_name_ slf_f_ slf_rel_
+	local -a slf_names_=() slf_found_=()
+	local -A slf_seen_=()
+	read -ra slf_names_ <<<"${slf_cfg_[slim_library]-}"
+	for slf_name_ in "${slf_names_[@]}"; do
+		if [[ $slf_name_ != +([[:alnum:]._-]) || $slf_name_ == @(.|..) || ! -e $slf_dir_/$slf_name_ ]]; then
+			printf 'slim_library: no %s in %s\n' "$slf_name_" "$slf_dir_" >&2
+			return 1
+		fi
+		[[ -v slf_seen_[$slf_name_] ]] && continue
+		slf_seen_[$slf_name_]=1
+		slf_found_=()
+		mapfile -d '' -t slf_found_ < <(find "$slf_dir_/$slf_name_" -type f -print0 | sort -z)
+		(( ${#slf_found_[@]} )) || { printf 'slim_library: %s has no files\n' "$slf_dir_/$slf_name_" >&2; return 1; }
+		for slf_f_ in "${slf_found_[@]}"; do
+			slf_rel_=${slf_f_#"$slf_dir_"/}
+			[[ -f $tcl_src/library/$slf_rel_ ]] \
+				|| { printf 'slim_library: %s replaces no file of the library (%s)\n' "$slf_f_" "$tcl_src/library/$slf_rel_" >&2; return 1; }
+			slf_out_+=("$slf_rel_")
+		done
+	done
+	return 0
+}
