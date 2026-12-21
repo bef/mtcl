@@ -214,7 +214,10 @@ WriteFileObjCmd(
  * [gets] does. break, continue and other codes from the body act as in the
  * script's while loop; return passes up unchanged, which returns from the
  * caller as the script's [dict incr opt -level] does. The channel is closed
- * on every exit, also when a coroutine is deleted inside the body.
+ * on every exit of the loop; a coroutine deleted while the body is
+ * suspended leaves it open until the interpreter goes, as it leaves the
+ * script's channel open (its [try ... finally] does not run either; test
+ * fileutil-3.13).
  */
 
 typedef struct {
