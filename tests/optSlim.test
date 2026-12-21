@@ -1,0 +1,64 @@
+# Package covered:  opt/optparse.tcl (the slim opt of library/slim/opt and
+# how the minimal init.tcl finds it)
+#
+# This file contains tests for opt's registration in the minimal init.tcl
+# and for the slim opt. Sourcing this file into Tcl runs the tests and
+# generates output for errors.  No output means no errors were found.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+# Only the minimal init.tcl sets this variable.
+testConstraint minimalInit [info exists ::tcl::auto_initdir]
+
+test optSlim-1.1 {opt has an ifneeded script before any package unknown} -constraints minimalInit -body {
+    set i [interp create]
+    set r [$i eval {package ifneeded opt 0.4.10}]
+    interp delete $i
+    expr {$r ne ""}
+} -result 1
+
+test optSlim-1.2 {package require opt does not scan} -constraints minimalInit -body {
+    set i [interp create]
+    $i eval {
+	set old [package unknown]
+	proc probe args {
+	    lappend ::scanned $args
+	    uplevel 1 $::old $args
+	}
+	package unknown probe
+    }
+    set r [$i eval {package require opt}]
+    set scanned [$i eval {info exists ::scanned}]
+    interp delete $i
+    list $r $scanned
+} -result {0.4.10 0}
+
+test optSlim-1.3 {a Safe Base child loads opt} -body {
+    set c [::safe::interpCreate]
+    try {
+	$c eval {package require opt}
+    } finally {
+	::safe::interpDelete $c
+    }
+} -result 0.4.10
+
+test optSlim-1.4 {the version matches library/opt/pkgIndex.tcl} -constraints minimalInit -body {
+    set f [file join [file dirname $::tcltest::testsDirectory] library opt pkgIndex.tcl]
+    if {![file readable $f]} {
+	error "no source tree: $f"
+    }
+    set fd [open $f]
+    set data [read $fd]
+    close $fd
+    regexp {package ifneeded opt (\S+)} $data -> v
+    expr {$v eq [lindex [package versions opt] 0]}
+} -result 1
+
+::tcltest::cleanupTests
+return

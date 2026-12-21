@@ -55,6 +55,16 @@ if {![interp issafe] && $tcl_platform(os) eq "Darwin"
     package unknown {::tcl::tm::UnknownHandler ::tclPkgUnknown}
 }
 
+# opt is found without the [package unknown] scan of the auto_path
+# directories (about 130 kB of heap, once per process). The Safe Base needs
+# it, and a safe child's tcl_library is a token path that its source alias
+# resolves. No file call here: the line must stay free of startup cost. A
+# profile that drops the opt group of the library gets "couldn't read file"
+# from package require opt, as the autoload entries of dropped library files
+# already fail. Keep the version in step with library/opt/pkgIndex.tcl
+# (test optSlim-1.4).
+package ifneeded opt 0.4.10 [list source -encoding utf-8 $::tcl_library/opt/optparse.tcl]
+
 if {[namespace which -command exec] eq ""} {
     set auto_noexec 1
 }
