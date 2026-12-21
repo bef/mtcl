@@ -1,9 +1,14 @@
 # Tests for the core modules of an mtcl build (modules with
 # core_cflags that are static or shared): the core registers a [package
-# ifneeded] entry for each shared core module in C at startup
-# (TclRegisterCoreModules), requires them by their exact version and
-# registers the entries again after every [package unknown] run, so that a
-# pkgIndex.tcl found by the scan cannot replace them. The directory of the
+# ifneeded] entry for each shared core module in C (TclRegisterCoreModules)
+# when an interpreter that is not safe first asks for a package of that
+# name ([package require], loading the module, [package versions], [package
+# ifneeded] <p> <v>, [package names]), unless it has an entry of its own
+# for that version; it requires them by their exact version and registers
+# the entries of those the interpreter knows again after every [package
+# unknown] run, so that a pkgIndex.tcl found by the scan cannot replace
+# them. A module removed with [package forget] stays out of [package
+# names] until it is required again. The directory of the
 # shared modules: env(TCL_CORE_MODULE_DIR), then core-<build id> in [info
 # library] unless the library is in zipfs, then core-<build id> in the
 # configured install directory of the script library.
@@ -221,8 +226,8 @@ test pkgcore-1.10 {no core module directory searched in a library in zipfs} -con
 	close [open $d/tcl_library/$sub/regexp[info sharedlibextension] w]
 	zipfs mkzip @DIR@/lib.zip $d $d
 	zipfs mount @DIR@/lib.zip //zipfs:/pkgcoretest
-	unset env(TCL_CORE_MODULE_DIR)
 	set v [package versions tcl::regexp]
+	unset env(TCL_CORE_MODULE_DIR)
 	set r {}
 	foreach lib [list $d/tcl_library //zipfs:/pkgcoretest/tcl_library] {
 	    set env(TCL_LIBRARY) $lib
@@ -510,9 +515,177 @@ test pkgcore-3.9 {static packages: forgotten, a user's higher version satisfies 
     interp delete pkgcoreChild
 } -result {2.0 2.0}
 
+# Section 4: shared core modules on first use. A non-safe interpreter has
+# no records of the shared core modules until a package of that name is
+# asked for; loading a module (a lazy command, or tcl::oo through its
+# stand-in entry) registers only that module; a [package unknown] run
+# registers again only those the interpreter knows.
+
+# tcl::lseq is a shared core module whose entry a fresh shell has.
+testConstraint sharedLseqEntry [expr {[testConstraint sharedCoreEntry]
+    && "tcl::lseq" in [::tcl::pkgconfig get coremodules] && ![catch {
+    runCore {puts [lindex [package ifneeded tcl::lseq \
+	[package versions tcl::lseq]] 0]}
+} r] && $r eq "load"}]
+
+# countUnknown: a [package unknown] handler that counts its calls in ::n
+# and then calls the previous one.
+set countUnknown {
+    set ::n 0
+    package unknown [list apply {{orig args} {
+	incr ::n
+	if {$orig ne ""} {uplevel #0 $orig $args}
+    }} [package unknown]]
+}
+
+test pkgcore-4.1 {shared core modules: no records in a new interpreter} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    set t [testpackagetable pkgcoreChild]
+    list [expr {"tcl::lseq" in $t}] [expr {"tcl::zlib" in $t}] \
+	[expr {"tcl::regexp" in $t}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain t
+} -result {0 0 0}
+
+test pkgcore-4.2 {shared core modules: package versions and ifneeded} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    set v [pkgcoreChild eval {package versions tcl::lseq}]
+    list [llength $v] [pkgcoreChild eval [list package ifneeded tcl::lseq $v]]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain v
+} -match glob -result {1 {load */lseq/lseq* *}}
+
+# runTestShell <script>: runCore with the test shell, which has
+# testpackagetable: for a module that the process has not loaded yet (a
+# module with hooks is loaded only once per process).
+proc runTestShell {script} {
+    set saved $::freshShell
+    set ::freshShell [interpreter]
+    try {
+	return [runCore $script]
+    } finally {
+	set ::freshShell $saved
+    }
+}
+
+test pkgcore-4.3 {shared core modules: loading one registers no other} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    runTestShell {
+	interp create c
+	set r [c eval {lseq 3}]
+	set t [testpackagetable c]
+	puts [list $r [expr {"tcl::lseq" in $t}] [expr {"tcl::zlib" in $t}]]
+    }
+} -result {{0 1 2} 1 0}
+
+test pkgcore-4.4 {shared core modules: TclOO loads tcl::oo without a scan} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval $countUnknown
+    pkgcoreChild eval {
+	oo::class create C
+	list [expr {[package present tcl::oo] ne ""}] $::n
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {1 0}
+
+test pkgcore-4.5 {shared core modules: a user's entry of the same version wins} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    set v [package versions tcl::lseq]
+    interp create pkgcoreChild
+    pkgcoreChild eval [list package ifneeded tcl::lseq $v \
+	"set ::x user; package provide tcl::lseq $v"]
+    pkgcoreChild eval {list [package require tcl::lseq] $::x}
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain v
+} -match glob -result {* user}
+
+test pkgcore-4.6 {shared core modules: a scan registers none the interpreter did not ask for} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    # No pkgIndex.tcl on the path that declares core modules (the build's
+    # pkgs/ has some).
+    pkgcoreChild eval {
+	set ::auto_path {}
+	package versions tcl::regexp
+	catch {package require pkgcoreNoSuch}
+    }
+    set t [testpackagetable pkgcoreChild]
+    list [expr {"tcl::regexp" in $t}] [expr {"tcl::zlib" in $t}] \
+	[expr {"tcl::lseq" in $t}]
+} -cleanup {
+    interp delete pkgcoreChild
+    unset -nocomplain t
+} -result {1 0 0}
+
+test pkgcore-4.7 {shared core modules: a safe child loads through its parent} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    runTestShell {
+	interp create c
+	c eval {interp create -safe s}
+	set r [c eval {s eval {lseq 3}}]
+	set pt [testpackagetable c]
+	set st [testpackagetable {c s}]
+	# Core modules the safe child has a record of without having loaded
+	# them (tcl::oo: the stand-in entry that every interpreter has).
+	set entries [lmap m [::tcl::pkgconfig get coremodules] {
+	    if {$m eq "tcl::oo" || $m ni $st
+		    || ![catch {c eval [list s eval [list package present $m]]}]} {
+		continue
+	    }
+	    set m
+	}]
+	puts [list $r [expr {"tcl::lseq" in $pt}] [expr {"tcl::zlib" in $pt}] \
+	    $entries [c eval {s eval {package versions tcl::zlib}}]]
+    }
+} -result {{0 1 2} 1 0 {} {}}
+
+test pkgcore-4.8 {shared core modules: back after package forget, without a scan} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval $countUnknown
+    pkgcoreChild eval {
+	package forget tcl::lseq
+	list [package require tcl::lseq] $::n [lseq 2]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -match glob -result {* 0 {0 1}}
+
+test pkgcore-4.9 {shared core modules: forgotten until required again} -constraints {
+    sharedLseqEntry testpackagetable
+} -body {
+    interp create pkgcoreChild
+    pkgcoreChild eval {
+	package versions tcl::lseq
+	package forget tcl::lseq
+	set r [list [package versions tcl::lseq] \
+	    [expr {"tcl::lseq" in [package names]}]]
+	lappend r [expr {[package require tcl::lseq] ne ""}] \
+	    [llength [package versions tcl::lseq]]
+    }
+} -cleanup {
+    interp delete pkgcoreChild
+} -result {{} 0 1 1}
+
 # cleanup
-unset -nocomplain dir shlib freshShell r
+unset -nocomplain dir shlib freshShell r countUnknown
 rename runCore {}
+rename runTestShell {}
 ::tcltest::cleanupTests
 return
 

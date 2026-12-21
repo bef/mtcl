@@ -4046,7 +4046,15 @@ typedef struct {
     int isStatic;		/* Linked into the application. */
 } TclCoreModuleInfo;
 MODULE_SCOPE const TclCoreModuleInfo *TclFindCoreModule(const char *package);
-MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp);
+/*
+ * Flags of TclRegisterCoreModules: replace an entry the interpreter has
+ * (else fill gaps only); only modules the interpreter has a record of.
+ */
+
+#define TCL_COREMOD_REPLACE	1
+#define TCL_COREMOD_KNOWN_ONLY	2
+MODULE_SCOPE void	TclRegisterCoreModules(Tcl_Interp *interp,
+			    const char *name, int flags);
 MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 #endif
 

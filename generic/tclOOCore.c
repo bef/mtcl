@@ -401,7 +401,7 @@ OoLoadObjCmd(
      */
 
 #ifdef TCL_HAVE_CORE_MODULES
-    TclRegisterCoreModules(interp);
+    TclRegisterCoreModules(interp, "tcl::oo", 0);
     cmdObj = Tcl_NewStringObj(
 	    "::package ifneeded tcl::oo " TCLOO_PATCHLEVEL, TCL_AUTO_LENGTH);
     Tcl_IncrRefCount(cmdObj);

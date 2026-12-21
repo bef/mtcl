@@ -860,16 +860,6 @@ Tcl_Init(
     }
 
     result = RunPreInitScript(interp);
-#ifdef TCL_HAVE_CORE_MODULES
-    /*
-     * The entries of the core modules come first: loading the system
-     * encoding below may need one.
-     */
-
-    if (result == TCL_OK) {
-	TclRegisterCoreModules(interp);
-    }
-#endif
 #ifdef TCL_MOD_ENCODING
     /*
      * The system encoding may be a file that only the package

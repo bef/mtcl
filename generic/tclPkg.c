@@ -107,6 +107,14 @@ static int		PkgRequireCoreFinal(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreCleanup(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep1(void *data[], Tcl_Interp *interp, int result);
 static int		PkgRequireCoreStep2(void *data[], Tcl_Interp *interp, int result);
+#if defined(TCL_HAVE_STATIC_PACKAGES) || defined(TCL_HAVE_CORE_MODULES)
+/*
+ * Built-in [package ifneeded] entries (static packages, shared core
+ * modules), which interpreters get on first use (MaterializePackage).
+ */
+
+#define LAZY_PACKAGES
+#endif
 #ifdef TCL_HAVE_STATIC_PACKAGES
 /*
  * How RegisterStaticPackages treats an entry the interpreter has already:
@@ -121,16 +129,19 @@ enum RegisterMode {
 				 * knows. */
 };
 
+static int		RegisterStaticPackages(Tcl_Interp *interp,
+			    const char *name, enum RegisterMode mode);
+#endif
+#ifdef LAZY_PACKAGES
 static int		HasOwnEntry(Interp *iPtr, const char *name,
 			    const char *version);
-static int		IsBuiltinPackage(const char *name);
+static int		IsBuiltinPackage(Tcl_Interp *interp,
+			    const char *name);
 static int		IsForgotten(Tcl_Interp *interp, const char *name);
 static void		MarkForgotten(Tcl_Interp *interp, const char *name,
 			    int forgotten);
 static void		MaterializePackage(Tcl_Interp *interp,
 			    const char *name);
-static int		RegisterStaticPackages(Tcl_Interp *interp,
-			    const char *name, enum RegisterMode mode);
 #else
 #define MarkForgotten(interp, name, forgotten) ((void) 0)
 #define MaterializePackage(interp, name) ((void) 0)
@@ -509,7 +520,7 @@ PkgRequireCore(
     reqPtr->name = name;
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
-#ifdef TCL_HAVE_STATIC_PACKAGES
+#ifdef LAZY_PACKAGES
 	/*
 	 * Not provided yet: add the built-in entries of the name first,
 	 * which interpreters get on first use only. A forgotten one only if
@@ -554,7 +565,7 @@ PkgRequireCoreStep1(
 	return TCL_OK;
     }
 
-#ifdef TCL_HAVE_STATIC_PACKAGES
+#ifdef LAZY_PACKAGES
     /*
      * No registered version satisfies the request. A built-in package
      * removed with [package forget] gets its entries back now, before the
@@ -616,8 +627,8 @@ PkgRequireCoreStep2(
 
     /*
      * The handler may have sourced a pkgIndex.tcl that replaced the entry
-     * of a static or core module: register the core's own again. Static
-     * packages only if the interpreter knows them: one it has not asked for
+     * of a static or core module: register the core's own again, only
+     * for the packages the interpreter knows: one it has not asked for
      * yet, or removed with [package forget] and not declared by the
      * handler, gets its entry when it is asked for (MaterializePackage).
      */
@@ -626,7 +637,8 @@ PkgRequireCoreStep2(
     (void) RegisterStaticPackages(interp, NULL, REGISTER_KNOWN);
 #endif
 #ifdef TCL_HAVE_CORE_MODULES
-    TclRegisterCoreModules(interp);
+    TclRegisterCoreModules(interp, NULL,
+	    TCL_COREMOD_REPLACE | TCL_COREMOD_KNOWN_ONLY);
 #endif
     if ((result != TCL_OK) && (result != TCL_ERROR)) {
 	Tcl_SetObjResult(interp, Tcl_ObjPrintf(
@@ -2551,7 +2563,9 @@ FreeStaticPackages(
     }
     Tcl_MutexUnlock(&staticPackageMutex);
 }
+#endif /* TCL_HAVE_STATIC_PACKAGES */
 
+#ifdef LAZY_PACKAGES
 /*
  * Scripts of the core's own stand-in entries for TclOO (ooIfNeededScript in
  * tclOOCore.c, the [package ifneeded] in tclOO.c): an entry with one of
@@ -2645,8 +2659,10 @@ FreeForgotten(
  *
  * IsBuiltinPackage --
  *
- *	Tells whether a package name has built-in entries, which
- *	MaterializePackage adds: a static package (TclRegisterStaticPackage).
+ *	Tells whether a package name has built-in entries in an interpreter,
+ *	which MaterializePackage adds: a static package
+ *	(TclRegisterStaticPackage), or a core module of this build, in an
+ *	interpreter that is not safe.
  *
  * Results:
  *	1 if it has, 0 if not.
@@ -2659,10 +2675,12 @@ FreeForgotten(
 
 static int
 IsBuiltinPackage(
+    Tcl_Interp *interp,
     const char *name)
 {
-    StaticPackage *pkgPtr;
     int found = 0;
+#ifdef TCL_HAVE_STATIC_PACKAGES
+    StaticPackage *pkgPtr;
 
     Tcl_MutexLock(&staticPackageMutex);
     for (pkgPtr = firstStaticPackagePtr; pkgPtr != NULL && !found;
@@ -2670,6 +2688,14 @@ IsBuiltinPackage(
 	found = (strcmp(pkgPtr->package, name) == 0);
     }
     Tcl_MutexUnlock(&staticPackageMutex);
+#endif
+#ifdef TCL_HAVE_CORE_MODULES
+    if (!found && !Tcl_IsSafe(interp)) {
+	found = (TclFindCoreModule(name) != NULL);
+    }
+#else
+    (void) interp;
+#endif
     return found;
 }
 
@@ -2726,7 +2752,7 @@ MarkForgotten(
 	}
 	return;
     }
-    if (!IsBuiltinPackage(name)) {
+    if (!IsBuiltinPackage(interp, name)) {
 	return;
     }
     if (tablePtr == NULL) {
@@ -2748,7 +2774,9 @@ MarkForgotten(
  *	([package require] of a package not provided yet, [package versions],
  *	[package ifneeded] <p> <v>, [package names]). The built-in entries are
  *	those of the static packages (TclRegisterStaticPackage), in every
- *	interpreter, safe ones too. An entry is added only where the
+ *	interpreter, safe ones too, and those of the shared core modules
+ *	(TclRegisterCoreModules), only in an interpreter that is not safe.
+ *	An entry is added only where the
  *	interpreter has none of its own for that version (HasOwnEntry), so a
  *	user's [package ifneeded] made before the first use wins, and none for
  *	a name the interpreter forgot (IsForgotten).
@@ -2768,9 +2796,17 @@ MaterializePackage(
     const char *name)		/* Package name, or NULL for every built-in
 				 * one. */
 {
+#ifdef TCL_HAVE_STATIC_PACKAGES
     (void) RegisterStaticPackages(interp, name, REGISTER_FILL);
+#endif
+#ifdef TCL_HAVE_CORE_MODULES
+    TclRegisterCoreModules(interp, name, 0);
+#endif
 }
 
+#endif /* LAZY_PACKAGES */
+
+#ifdef TCL_HAVE_STATIC_PACKAGES
 /*
  *----------------------------------------------------------------------
  *
@@ -3076,17 +3112,74 @@ CoreModuleDir(
 /*
  *----------------------------------------------------------------------
  *
+ * CoreModuleWanted --
+ *
+ *	Tells whether TclRegisterCoreModules registers the entry of a core
+ *	module, for its arguments name and flags.
+ *
+ * Results:
+ *	1 if it does, 0 if not.
+ *
+ * Side effects:
+ *	None.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static int
+CoreModuleWanted(
+    Tcl_Interp *interp,
+    const TclCoreModuleInfo *infoPtr,
+    const char *name,		/* Package name, or NULL for all. */
+    int flags)			/* As for TclRegisterCoreModules. */
+{
+    Interp *iPtr = (Interp *) interp;
+
+    if (infoPtr->isStatic
+	    || (name != NULL && strcmp(infoPtr->package, name) != 0)) {
+	return 0;
+    }
+    if (flags & TCL_COREMOD_KNOWN_ONLY) {
+	Tcl_HashEntry *hPtr = Tcl_FindHashEntry(&iPtr->packageTable,
+		infoPtr->package);
+	Package *pkgPtr = hPtr ? (Package *) Tcl_GetHashValue(hPtr) : NULL;
+
+	if (pkgPtr == NULL
+		|| (pkgPtr->version == NULL && pkgPtr->availPtr == NULL)) {
+	    return 0;
+	}
+    }
+    if (!(flags & TCL_COREMOD_REPLACE)
+	    && (IsForgotten(interp, infoPtr->package)
+	    || HasOwnEntry(iPtr, infoPtr->package, infoPtr->version))) {
+	return 0;
+    }
+    return 1;
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
  * TclRegisterCoreModules --
  *
  *	Registers the [package ifneeded] entries of the shared core modules
- *	of this build: [load <dir>/<name>/<name><suffix> <prefix>], with the
- *	directory that CoreModuleDir finds. They replace the entries that the
- *	[package unknown] handler registered for the same versions, such as
- *	those of a module built for another core found on the package path;
- *	the core requires its modules by their exact version, so a higher
- *	version does not count. Nothing is registered if there is no such
- *	directory, and nothing in a safe interpreter. Static core modules
- *	are registered by the application (TclRegisterStaticPackage).
+ *	of this build, or of the one with a given name: [load
+ *	<dir>/<name>/<name><suffix> <prefix>], with the directory that
+ *	CoreModuleDir finds. Interpreters get them on first use
+ *	(MaterializePackage, flags 0): then an entry is registered only where
+ *	the interpreter has none of its own for that version (HasOwnEntry;
+ *	the core's TclOO stand-ins count as none) and the name is not
+ *	forgotten (IsForgotten). With TCL_COREMOD_REPLACE, it replaces the
+ *	entry the interpreter has, such as one that the [package unknown]
+ *	handler registered for the same version, from a module built for
+ *	another core found on the package path; the core requires its modules
+ *	by their exact version, so a higher version does not count. With
+ *	TCL_COREMOD_KNOWN_ONLY, only modules that have a record in the
+ *	interpreter's package table (a version provided or available) are
+ *	registered, so that a scan does not add the others. Nothing is
+ *	registered if there is no such directory, and nothing in a safe
+ *	interpreter. Static core modules are registered by the application
+ *	(TclRegisterStaticPackage).
  *
  * Results:
  *	None; errors are ignored.
@@ -3099,65 +3192,67 @@ CoreModuleDir(
 
 void
 TclRegisterCoreModules(
-    Tcl_Interp *interp)
+    Tcl_Interp *interp,
+    const char *name,		/* Package name, or NULL for all. */
+    int flags)			/* TCL_COREMOD_REPLACE,
+				 * TCL_COREMOD_KNOWN_ONLY. */
 {
     const TclCoreModuleInfo *infoPtr;
-    Tcl_InterpState state;
-    Tcl_Obj *dirObj, *objv[5], *loadv[3], *pathv[2];
+    Tcl_InterpState state = NULL;
+    Tcl_Obj *dirObj = NULL, *objv[5], *loadv[3], *pathv[2];
     int i;
 
     if (Tcl_IsSafe(interp)) {
 	return;
     }
-
-    /*
-     * No directory to look for when every core module is static.
-     */
-
     for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
-	if (!infoPtr->isStatic) {
-	    break;
+	if (!CoreModuleWanted(interp, infoPtr, name, flags)) {
+	    continue;
+	}
+
+	/*
+	 * Look for the directory only when there is an entry to register.
+	 */
+
+	if (state == NULL) {
+	    state = Tcl_SaveInterpState(interp, TCL_OK);
+	    dirObj = CoreModuleDir(interp);
+	    if (dirObj == NULL) {
+		break;
+	    }
+	    objv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
+	    objv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
+	    Tcl_IncrRefCount(objv[0]);
+	    Tcl_IncrRefCount(objv[1]);
+	}
+	pathv[0] = Tcl_NewStringObj(infoPtr->name, TCL_AUTO_LENGTH);
+	pathv[1] = Tcl_ObjPrintf("%s%s", infoPtr->name, TCL_SHLIB_EXT);
+	Tcl_IncrRefCount(pathv[0]);
+	Tcl_IncrRefCount(pathv[1]);
+	loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
+	loadv[1] = Tcl_FSJoinToPath(dirObj, 2, pathv);
+	loadv[2] = Tcl_NewStringObj(infoPtr->prefix, TCL_AUTO_LENGTH);
+	objv[2] = Tcl_NewStringObj(infoPtr->package, TCL_AUTO_LENGTH);
+	objv[3] = Tcl_NewStringObj(infoPtr->version, TCL_AUTO_LENGTH);
+	objv[4] = Tcl_NewListObj(3, loadv);
+	for (i = 2; i < 5; i++) {
+	    Tcl_IncrRefCount(objv[i]);
+	}
+	Tcl_DecrRefCount(pathv[0]);
+	Tcl_DecrRefCount(pathv[1]);
+	(void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
+	for (i = 2; i < 5; i++) {
+	    Tcl_DecrRefCount(objv[i]);
 	}
     }
-    if (infoPtr->package == NULL) {
-	return;
-    }
-    state = Tcl_SaveInterpState(interp, TCL_OK);
-    dirObj = CoreModuleDir(interp);
     if (dirObj != NULL) {
-	objv[0] = Tcl_NewStringObj("::package", TCL_AUTO_LENGTH);
-	objv[1] = Tcl_NewStringObj("ifneeded", TCL_AUTO_LENGTH);
-	Tcl_IncrRefCount(objv[0]);
-	Tcl_IncrRefCount(objv[1]);
-	for (infoPtr = coreModules; infoPtr->package != NULL; infoPtr++) {
-	    if (infoPtr->isStatic) {
-		continue;
-	    }
-	    pathv[0] = Tcl_NewStringObj(infoPtr->name, TCL_AUTO_LENGTH);
-	    pathv[1] = Tcl_ObjPrintf("%s%s", infoPtr->name, TCL_SHLIB_EXT);
-	    Tcl_IncrRefCount(pathv[0]);
-	    Tcl_IncrRefCount(pathv[1]);
-	    loadv[0] = Tcl_NewStringObj("load", TCL_AUTO_LENGTH);
-	    loadv[1] = Tcl_FSJoinToPath(dirObj, 2, pathv);
-	    loadv[2] = Tcl_NewStringObj(infoPtr->prefix, TCL_AUTO_LENGTH);
-	    objv[2] = Tcl_NewStringObj(infoPtr->package, TCL_AUTO_LENGTH);
-	    objv[3] = Tcl_NewStringObj(infoPtr->version, TCL_AUTO_LENGTH);
-	    objv[4] = Tcl_NewListObj(3, loadv);
-	    for (i = 2; i < 5; i++) {
-		Tcl_IncrRefCount(objv[i]);
-	    }
-	    Tcl_DecrRefCount(pathv[0]);
-	    Tcl_DecrRefCount(pathv[1]);
-	    (void) Tcl_EvalObjv(interp, 5, objv, TCL_EVAL_GLOBAL);
-	    for (i = 2; i < 5; i++) {
-		Tcl_DecrRefCount(objv[i]);
-	    }
-	}
 	Tcl_DecrRefCount(objv[0]);
 	Tcl_DecrRefCount(objv[1]);
 	Tcl_DecrRefCount(dirObj);
     }
-    (void) Tcl_RestoreInterpState(interp, state);
+    if (state != NULL) {
+	(void) Tcl_RestoreInterpState(interp, state);
+    }
 }
 #endif /* TCL_HAVE_CORE_MODULES */
 
@@ -3261,8 +3356,13 @@ ModuleLoadInterp(
 	loader = Tcl_GetParent(loader);
     }
 #ifdef TCL_HAVE_CORE_MODULES
+    /*
+     * The entry of this module only, as the core's own: the others come
+     * when they are asked for (MaterializePackage).
+     */
+
     if (loader != NULL) {
-	TclRegisterCoreModules(loader);
+	TclRegisterCoreModules(loader, modPtr->package, TCL_COREMOD_REPLACE);
     }
 #endif
     if (loader == interp) {
