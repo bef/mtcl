@@ -140,15 +140,15 @@ summary() {
 # test_installed <bdir> <quiet> <flags-name> <offflags-name> <cfg-name>: the
 # suite and the modules' own tests with the tclsh9.1 that tools/install.sh
 # installed for this build, TCL_LIBRARY, TCLLIBPATH, TCL_CORE_MODULE_DIR and
-# TCL_PKGMAP_PATH unset, in <bdir>/installtest/. Uses $run, $profile and
-# $target of main.
+# TCL_PKGMAP_PATH unset, MTCL_SLIM_LIBRARY set to the key slim_library, in
+# <bdir>/installtest/. Uses $run, $profile and $target of main.
 test_installed() {
 	local bdir=$1 quiet=$2
 	local -n ti_flags_=$3 ti_off_=$4
 	# shellcheck disable=SC2034 # read by modules_parse through a nameref
 	local -n ti_cfg_=$5
 	local itclsh log=$bdir/test-installed.log rc=0
-	local -a env=(env -u TCL_LIBRARY -u TCLLIBPATH -u TCL_CORE_MODULE_DIR -u TCL_PKGMAP_PATH)
+	local -a env=(env -u TCL_LIBRARY -u TCLLIBPATH -u TCL_CORE_MODULE_DIR -u TCL_PKGMAP_PATH "MTCL_SLIM_LIBRARY=${ti_cfg_[slim_library]-}")
 	itclsh=$(env -u TCL_LIBRARY LD_LIBRARY_PATH="$bdir" "${run[@]}" "$bdir/tclsh" \
 		<<<'puts [file join [::tcl::pkgconfig get bindir,install] tclsh[info tclversion]]')
 	[[ -x $itclsh ]] || die "no installed $itclsh; run tools/install.sh -p $profile -t $target first"
@@ -228,6 +228,12 @@ main() {
 		mkdir -p -- "$bdir/pkgs"
 		ln -sfn -- "$tcl_src/library/tcltest" "$bdir/pkgs/tcltest"
 	fi
+	# MTCL_SLIM_LIBRARY (key slim_library; tests/optSlim.test) only when
+	# the library under test carries the replacement files: a zip build,
+	# or an installed one. A build without zipfs runs the plain source
+	# tree's library.
+	local nozip=0
+	[[ " ${tgt[configure]} ${cfg[configure]-} " == *" --disable-zipfs "* ]] && nozip=1
 	if (( installed )); then
 		test_installed "$bdir" "$quiet" flags offflags cfg
 		return
@@ -238,7 +244,8 @@ main() {
 	# own library. make test sets TCLLIBPATH to pkgs/ itself; the core
 	# modules there need TCL_CORE_MODULE_DIR, the map fragments of the other
 	# shared modules TCL_PKGMAP_PATH (module_env).
-	local -a menv=(env -u TCL_LIBRARY -u TCL_CORE_MODULE_DIR -u TCL_PKGMAP_PATH)
+	local -a menv=(env -u TCL_LIBRARY -u TCL_CORE_MODULE_DIR -u TCL_PKGMAP_PATH -u MTCL_SLIM_LIBRARY)
+	(( nozip )) || menv+=("MTCL_SLIM_LIBRARY=${cfg[slim_library]-}")
 	module_env "$bdir" menv
 	if (( quiet )); then
 		"${menv[@]}" make -C "$bdir" test TESTFLAGS="$testflags" >"$log" 2>&1 || rc=$?

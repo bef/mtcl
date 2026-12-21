@@ -59,16 +59,46 @@ namespace eval ::platformtest {
 	return $c
     }
 
+    # processLibc: the libc this process runs on, from the libraries mapped
+    # into it (glibc or musl), or "" where that can't be told (no /proc, a
+    # static binary).
+    proc processLibc {} {
+	if {[catch {open /proc/self/maps} f]} {
+	    return ""
+	}
+	try {
+	    set maps [read $f]
+	} finally {
+	    close $f
+	}
+	if {[string match */ld-musl-* $maps]} {
+	    return musl
+	} elseif {[regexp {/libc\.so\.6\s} $maps]} {
+	    return glibc
+	}
+	return ""
+    }
+
     # The script's identify asks ldd on Linux; without a working one it says
-    # "unknown" (the module does not ask).
+    # "unknown" (the module does not ask). The ldd it finds may also belong
+    # to another libc than this process runs on (under qemu-user the host's,
+    # for a static binary the system's): then the two can't agree either.
     testConstraint scriptIdentifies [expr {
 	[llength [info commands exec]] && [apply {{} {
 	    set c [scriptChild]
 	    try {
-		expr {![string match *unknown* [$c eval {platform::identify}]]}
+		set id [$c eval {platform::identify}]
 	    } finally {
 		interp delete $c
 	    }
+	    if {[string match *unknown* $id]} {
+		return 0
+	    }
+	    if {$::tcl_platform(os) ne "Linux"} {
+		return 1
+	    }
+	    set libc [processLibc]
+	    expr {$libc ne "" && [string match linux-$libc-* $id]}
 	} ::platformtest}]
     }]
 

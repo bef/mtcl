@@ -15,6 +15,8 @@ shopt -s inherit_errexit nullglob extglob
 #     TclRegisterCoreModules);
 #   - the stub files of the modules (modules/<name>/stubs/) over the
 #     library files they replace;
+#   - the files of the key slim_library (tcl/library/slim/<name>) over the
+#     installed copies of the library files they replace;
 #   - each pure-stubs module where Tcl's make install put the script
 #     package it replaces (msgcat: lib/tcl9/9.0/msgcat-1.7.2.tm becomes a
 #     loader for msgcat-1.7.2.so beside it), or else into
@@ -128,11 +130,27 @@ main() {
 	# tm_of <path>: the module file that Tcl's make install made of the
 	# library file library/<path> (library/platform/shell.tcl:
 	# <tmdir>/platform/shell-1.1.4.tm; library/platform/platform.tcl:
-	# <tmdir>/platform-1.2.0.tm), in REPLY; fails if there is none.
+	# <tmdir>/platform-1.2.0.tm), in REPLY; fails if there is none. The
+	# version is the one the source file provides (as in Tcl's Makefile),
+	# so that an older module file left in a reused prefix is not taken;
+	# without a literal "package provide" line, the only module file of
+	# that name.
 	tm_of() {
-		local base=${1%.tcl} f
-		local -a cand=("$tmdir/$base"-*.tm)
-		[[ ${base#*/} == "${base%/*}" ]] && cand+=("$tmdir/${base%/*}"-*.tm)
+		local base=${1%.tcl} f ver='*' line
+		local -a cand=()
+		if [[ -f $tcl_src/library/$1 ]]; then
+			while IFS= read -r line; do
+				if [[ $line =~ ^package\ provide\ [^[:space:]]+\ ([0-9][0-9.ab]*)[[:space:]]*$ ]]; then
+					ver=${BASH_REMATCH[1]}
+					break
+				fi
+			done <"$tcl_src/library/$1"
+		fi
+		# shellcheck disable=SC2206 # $ver is a version or the glob *
+		cand=("$tmdir/$base"-$ver.tm)
+		# shellcheck disable=SC2206 # the same
+		[[ ${base#*/} == "${base%/*}" ]] && cand+=("$tmdir/${base%/*}"-$ver.tm)
+		[[ $ver == '*' ]] && (( ${#cand[@]} > 1 )) && return 1
 		for f in "${cand[@]}"; do
 			[[ -f $f ]] || continue
 			REPLY=$f
@@ -178,6 +196,31 @@ main() {
 			tm=$REPLY
 			install -d -- "$tmdir/${rel%/*}"
 			install -m 0644 -- "$tm" "$tmdir/$rel"
+		done
+
+		# The files of the key slim_library (library/slim/<rel>) over the
+		# installed copy of library/<rel>: $scriptdir/<rel>, or else the
+		# one file below $scriptdir with the same content (make install
+		# puts library/opt/optparse.tcl at opt0.4/optparse.tcl).
+		local -a slimfiles=() same=()
+		local size f
+		slim_library_files cfg slimfiles || die "bad slim_library key (profile $profile)"
+		for rel in "${slimfiles[@]}"; do
+			sf=$tcl_src/library/slim/$rel
+			if [[ -f $scriptdir/$rel ]]; then
+				install -m 0644 -- "$sf" "$scriptdir/$rel"
+				continue
+			fi
+			size=$(wc -c <"$tcl_src/library/$rel")
+			size=${size//[[:space:]]/}
+			same=()
+			while IFS= read -r -d '' f; do
+				cmp -s -- "$f" "$tcl_src/library/$rel" && same+=("$f")
+			done < <(find "$scriptdir" -type f -size "${size}c" -print0)
+			(( ${#same[@]} == 1 )) \
+				|| die "slim_library: ${#same[@]} files below $scriptdir are library/$rel (need one): ${same[*]}"
+			printf '==> install %s as %s\n' "$sf" "${same[0]}"
+			install -m 0644 -- "$sf" "${same[0]}"
 		done
 	fi
 
