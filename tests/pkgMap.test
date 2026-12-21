@@ -714,6 +714,32 @@ test pkgmap-7.11 {cache: a fragment changed in the last two seconds is read agai
     removeDirectory pkgmap-a
 } -result 1
 
+testConstraint testfilesystem [llength [info commands testfilesystem]]
+test pkgmap-7.12 {skip the glob for a missing directory only} -constraints {
+    pkgmap testfilesystem
+} -setup {
+    set a [file normalize [makeDirectory pkgmap-a]]
+    set missing [file join $a missing]
+    # The reporting filesystem opens native files only.
+    set savedEnv [array get ::env]
+    set ::env(TCL_PKGMAP_PATH) [join [list $missing $a] :]
+    makeFile {} init.tcl $a
+    set ::env(TCL_LIBRARY) $a
+    testfilesystem 1
+} -body {
+    set ::filesystemReport {}
+    interp create pkgmapChild
+    list [expr {[list stat $missing] in $::filesystemReport}] \
+	    [expr {[list matchindirectory $missing] in $::filesystemReport}] \
+	    [expr {[list matchindirectory $a] in $::filesystemReport}]
+} -cleanup {
+    testfilesystem 0
+    catch {interp delete pkgmapChild}
+    unset -nocomplain ::filesystemReport ::env(TCL_LIBRARY) ::env(TCL_PKGMAP_PATH)
+    array set ::env $savedEnv
+    removeDirectory pkgmap-a
+} -result {1 0 1}
+
 # Section 8: entries on first use. A child keeps the map snapshots of its
 # Tcl_Init and registers a line's entry only when a package of that name is
 # asked for ([package require], [package versions], [package ifneeded] <p>

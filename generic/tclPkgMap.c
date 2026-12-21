@@ -594,7 +594,7 @@ StatNow(
  *
  * Results:
  *	A new snapshot with a reference count of 1, or NULL when the
- *	directory can't be stat'ed and has no fragments.
+ *	directory is missing or can't be stat'ed and has no fragments.
  *
  * Side effects:
  *	None besides reading files.
@@ -617,13 +617,24 @@ ReadDirSnapshot(
     const char *name, *path;
     Tcl_Size pathLen;
     int statOk, fragOk, globOk;
+    long long statSec;
+
+    /*
+     * A glob in zipfs walks the whole archive, even for a missing
+     * pkgmap.d. Leave no snapshot so the next interpreter checks again.
+     */
+
+    statSec = StatNow(normObj, &buf, &statOk);
+    if (!statOk && Tcl_GetErrno() == ENOENT) {
+	return NULL;
+    }
 
     dirPtr = (MapDir *)Tcl_Alloc(sizeof(MapDir));
     dirPtr->refCount = 1;
     path = Tcl_GetStringFromObj(normObj, &pathLen);
     dirPtr->path = (char *)Tcl_Alloc(pathLen + 1);
     memcpy(dirPtr->path, path, pathLen + 1);
-    dirPtr->statSec = StatNow(normObj, &buf, &statOk);
+    dirPtr->statSec = statSec;
     memset(&dirPtr->stat, 0, sizeof(MapStat));
     if (statOk) {
 	RecordStat(&dirPtr->stat, &buf);
