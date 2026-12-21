@@ -1,0 +1,827 @@
+# Tests for the module "fileutil" (package tcl::fileutil): readFile,
+# writeFile and foreachLine in C. The core creates them in every interpreter
+# that is not safe, as commands that load the package on their first call;
+# safe interpreters get them from the module's SafeInit, through the stub
+# files that take the place of the script files in the library
+# (::tcl::ModuleRequire). Every expected value is what the script version in
+# tcl/library gives in a child interpreter, so that a difference fails.
+# parray stays the script (tcltest copies its body with [info body]).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+namespace eval ::fileutiltest {
+    namespace import ::tcltest::*
+
+    variable here [file dirname [file normalize [info script]]]
+    variable libDir [file normalize [file join $here .. .. .. .. library]]
+    variable stubDir [file normalize [file join $here .. stubs]]
+    variable files {readfile writefile foreachline}
+
+    testConstraint fileutilModule [expr {
+	![catch {package require tcl::fileutil}]
+	&& [file exists [file join $libDir readfile.tcl]]
+    }]
+    testConstraint exec [llength [info commands exec]]
+    # The library has the stub files in place of the script files (zip,
+    # installed tree), not the originals (the source tree of a build
+    # without zip).
+    testConstraint stubLibrary [expr {
+	[file isfile [file join [info library] readfile.tcl]]
+	&& [apply {{f} {
+	    # Not with readFile: the tests of a first use in a new process
+	    # (fileutil-5.7, -5.8) must not depend on this one, and the
+	    # others should not count on a warm module either.
+	    set c [open $f]
+	    try {
+		string match *ModuleRequire* [read $c]
+	    } finally {
+		close $c
+	    }
+	}} [file join [info library] readfile.tcl]]
+    }]
+    testConstraint safeBase [expr {
+	![catch {auto_load ::safe::interpCreate}]
+	&& [llength [info commands ::safe::interpCreate]]
+    }]
+
+    # A child interpreter with the script versions of the three commands
+    # (sourced from tcl/library over the lazy commands), or, for a safe
+    # one, sourced by the parent.
+    proc scriptChild {{safe 0}} {
+	variable libDir
+	variable files
+	if {$safe} {
+	    set c [interp create -safe]
+	    foreach f $files {
+		interp invokehidden $c source [file join $libDir $f.tcl]
+	    }
+	} else {
+	    set c [interp create]
+	    foreach f $files {
+		$c eval [list source [file join $libDir $f.tcl]]
+	    }
+	}
+	return $c
+    }
+
+    # A child interpreter with the module's commands: the lazy commands, or
+    # in a safe one, those its SafeInit creates when the parent sources a
+    # stub file there.
+    proc moduleChild {{safe 0}} {
+	variable stubDir
+	if {$safe} {
+	    set c [interp create -safe]
+	    interp invokehidden $c source [file join $stubDir readfile.tcl]
+	} else {
+	    set c [interp create]
+	}
+	return $c
+    }
+
+    # Runs a script in a module child and in a script child, each with the
+    # variables of vars (a dict) set globally first. Returns {code result
+    # errorcode} of the module child, or raises an error that shows both
+    # when they differ.
+    proc same {script {vars {}} {safe 0}} {
+	set r {}
+	foreach make {moduleChild scriptChild} {
+	    set c [$make $safe]
+	    try {
+		dict for {k v} $vars {
+		    $c eval [list set ::$k $v]
+		}
+		set code [$c eval [list catch $script ::res ::opt]]
+		set res [$c eval {set ::res}]
+		set ec [$c eval {
+		    expr {[dict exists $::opt -errorcode]
+			    ? [dict get $::opt -errorcode] : ""}
+		}]
+		if {$code != 1} {
+		    set ec ""
+		}
+		lappend r [list $code $res $ec]
+	    } finally {
+		interp delete $c
+	    }
+	}
+	lassign $r mod scr
+	if {$mod ne $scr} {
+	    return -code error "module: $mod\nscript: $scr"
+	}
+	return $mod
+    }
+
+    # Runs a script in a new process and returns what it writes to stdout.
+    proc runFresh {script} {
+	set f [makeFile $script fileutil-fresh.tcl]
+	try {
+	    return [exec [interpreter] $f]
+	} finally {
+	    removeFile fileutil-fresh.tcl
+	}
+    }
+
+    set lines [makeFile "alpha\nbeta\ngamma\ndelta" fileutil-lines.txt]
+    set empty [makeFile "" fileutil-empty.txt]
+    file delete $empty
+    close [open $empty w]
+    set out [file join [temporaryDirectory] fileutil-out.bin]
+    set missing [file join [temporaryDirectory] fileutil-nosuchfile]
+
+    # fileutil-1: the lazy commands.
+
+    test fileutil-1.1 {lazy commands exist before first use} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval {
+	    lmap n {readFile writeFile foreachLine} {
+		list [llength [info commands ::$n]] [llength [info procs ::$n]]
+	    }
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {{1 0} {1 0} {1 0}}
+
+    test fileutil-1.2 {a proc defined before first use replaces the lazy command} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set out $out]
+	$c eval {
+	    proc readFile args {return mine}
+	    writeFile $out x
+	    list [readFile x] [llength [info procs readFile]]
+	}
+    } -cleanup {
+	interp delete $c
+	file delete $out
+    } -result {mine 1}
+
+    test fileutil-1.3 {a deleted lazy command stays deleted} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set out $out]
+	$c eval {
+	    rename readFile {}
+	    writeFile $out x
+	    lappend r [info commands readFile]
+	    lappend r [catch {package require tcl::fileutil}] [info commands readFile]
+	}
+    } -cleanup {
+	interp delete $c
+	file delete $out
+    } -result {{} 0 {}}
+
+    # A command's own stub file brings it back when its name is free, as
+    # sourcing the script file again does (the expected values are what a
+    # build with the scripts gives); loading through another command or
+    # [package require] brings nothing back (fileutil-1.3, -1.4).
+
+    test fileutil-1.3.1 {a deleted command comes back through its own stub file, as with the script} -constraints {
+	fileutilModule stubLibrary
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval {
+	    rename readFile {}
+	    lappend r [readFile $lines] [info commands readFile] \
+		[llength [info procs readFile]]
+	}
+    } -cleanup {
+	interp delete $c
+    } -result [list "alpha\nbeta\ngamma\ndelta\n" readFile 0]
+
+    test fileutil-1.3.2 {the own stub file brings back only its command} -constraints {
+	fileutilModule stubLibrary
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval {
+	    rename readFile {}
+	    rename writeFile {}
+	    readFile $lines
+	    list [info commands readFile] [info commands writeFile]
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {readFile {}}
+
+    test fileutil-1.3.3 {auto_reset: the commands work again, as with the scripts} -constraints {
+	fileutilModule stubLibrary
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval [list set out $out]
+	$c eval {
+	    readFile $lines
+	    auto_reset
+	    writeFile $out x
+	    set r [list [readFile $out]]
+	    foreachLine l $out {lappend r $l}
+	    set r
+	}
+    } -cleanup {
+	interp delete $c
+	file delete $out
+    } -result {x x}
+
+    test fileutil-1.3.4 {yield in a foreachLine that its stub file brought back} -constraints {
+	fileutilModule stubLibrary
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval {
+	    rename foreachLine {}
+	    auto_load foreachLine
+	    coroutine co apply {{f} {
+		yield [info coroutine]
+		foreachLine l $f {yield $l}
+		return done
+	    }} $lines
+	    list [co] [co] [co] [co] [co]
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {alpha beta gamma delta done}
+
+    test fileutil-1.3.5 {::tcl::ModuleRequire: only the module's own command names} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+    } -body {
+	list [catch {$c eval {::tcl::ModuleRequire tcl::fileutil ::parray}} m] $m \
+	    [catch {$c eval {::tcl::ModuleRequire tcl::fileutil readFile}} m] $m \
+	    [catch {$c eval {::tcl::ModuleRequire tcl::fileutil ::readFile x}} m] $m
+    } -cleanup {
+	interp delete $c
+    } -result {1 {bad command "::parray": must be ::foreachLine, ::readFile, or ::writeFile} 1 {bad command "readFile": must be ::foreachLine, ::readFile, or ::writeFile} 1 {wrong # args: should be "::tcl::ModuleRequire package ?command?"}}
+
+    test fileutil-1.4 {first use in a new process: proc and deletion stay} -constraints {
+	fileutilModule exec
+    } -body {
+	runFresh [string map [list @out@ [list $out]] {
+	    proc readFile args {return mine}
+	    rename foreachLine {}
+	    writeFile @out@ x
+	    package require tcl::fileutil
+	    puts [list [readFile x] [info commands foreachLine]]
+	}]
+    } -cleanup {
+	file delete $out
+    } -result {mine {}}
+
+    test fileutil-1.5 {a renamed lazy command still works} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval {
+	    rename readFile rf
+	    list [rf $lines] [info commands readFile]
+	}
+    } -cleanup {
+	interp delete $c
+    } -result [list "alpha\nbeta\ngamma\ndelta\n" {}]
+
+    test fileutil-1.6 {no lazy commands in a safe interpreter} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create -safe]
+    } -body {
+	$c eval {
+	    lmap n {readFile writeFile foreachLine} {info commands $n}
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {{} {} {}}
+
+    test fileutil-1.7 {package version} -constraints fileutilModule -body {
+	package require tcl::fileutil
+    } -result 1.0
+
+    # fileutil-2: readFile and writeFile.
+
+    test fileutil-2.1 {text round trip} -constraints fileutilModule -body {
+	same {
+	    writeFile $out "a\u00e9\x00b\n"
+	    list [readFile $out] [file size $out]
+	} [list out $out]
+    } -cleanup {
+	file delete $out
+    } -result [list 0 [list "a\u00e9\x00b\n" 6] {}]
+
+    test fileutil-2.2 {binary round trip} -constraints fileutilModule -body {
+	same {
+	    writeFile $out binary "\x00\xff\xfe\r\n"
+	    list [readFile $out binary] [file size $out]
+	} [list out $out]
+    } -cleanup {
+	file delete $out
+    } -result [list 0 [list "\x00\xff\xfe\r\n" 5] {}]
+
+    test fileutil-2.3 {explicit text mode, mode prefixes} -constraints fileutilModule -body {
+	same {
+	    writeFile $out t "x\ny"
+	    list [readFile $out text] [readFile $out b] [readFile $out te]
+	} [list out $out]
+    } -cleanup {
+	file delete $out
+    } -result [list 0 [list "x\ny" "x\ny" "x\ny"] {}]
+
+    test fileutil-2.4 {readFile: bad mode} -constraints fileutilModule -body {
+	same {readFile $lines x} [list lines $lines]
+    } -result {1 {bad mode "x": must be binary or text} {TCL LOOKUP MODE x}}
+
+    test fileutil-2.5 {readFile: empty mode} -constraints fileutilModule -body {
+	lindex [same {readFile $lines ""} [list lines $lines]] 0
+    } -result 1
+
+    test fileutil-2.6 {writeFile: bad mode} -constraints fileutilModule -body {
+	same {writeFile $out q data} [list out $out]
+    } -cleanup {
+	file delete $out
+    } -result {1 {bad mode "q": must be binary or text} {TCL LOOKUP MODE q}}
+
+    test fileutil-2.7 {readFile: wrong # args} -constraints fileutilModule -body {
+	list [same {readFile}] [same {readFile a b c}]
+    } -result [lrepeat 2 {1 {wrong # args: should be "readFile filename ?mode?"} {TCL WRONGARGS}}]
+
+    test fileutil-2.8 {writeFile: wrong # args} -constraints fileutilModule -body {
+	list [same {writeFile}] [same {writeFile a}] [same {writeFile a b c d}]
+    } -result [lrepeat 3 {1 {wrong # args: should be "writeFile filename ?mode? data"} {TCL WRONGARGS}}]
+
+    test fileutil-2.9 {readFile: missing file} -constraints fileutilModule -body {
+	same {readFile $missing} [list missing $missing]
+    } -match glob -result {1 {couldn't open "*nosuchfile": no such file or directory} {POSIX ENOENT {no such file or directory}}}
+
+    test fileutil-2.10 {a leading | names a file, not a pipeline} -constraints {
+	fileutilModule
+    } -setup {
+	set old [pwd]
+	cd [temporaryDirectory]
+	file delete |fileutil-pipe
+    } -body {
+	same {
+	    writeFile |fileutil-pipe "piped"
+	    list [readFile |fileutil-pipe] [readFile ./|fileutil-pipe]
+	}
+    } -cleanup {
+	file delete |fileutil-pipe
+	cd $old
+    } -result {0 {piped piped} {}}
+
+    test fileutil-2.11 {readFile and writeFile close their channels} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    set n [llength [chan names]]
+	    writeFile $out x
+	    readFile $out
+	    catch {readFile $out x}
+	    catch {readFile $missing}
+	    expr {[llength [chan names]] - $n}
+	} [list out $out missing $missing]
+    } -cleanup {
+	file delete $out
+    } -result {0 0 {}}
+
+    test fileutil-2.12 {readFile of an empty file} -constraints fileutilModule -body {
+	same {readFile $empty} [list empty $empty]
+    } -result {0 {} {}}
+
+    # fileutil-3: foreachLine.
+
+    test fileutil-3.1 {lines in order; the variable is empty at the end} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    set r {}
+	    lappend r [foreachLine l $lines {lappend r $l}]
+	    lappend r $l
+	} [list lines $lines]
+    } -result {0 {alpha beta gamma delta {} {}} {}}
+
+    test fileutil-3.2 {break and continue} -constraints fileutilModule -body {
+	same {
+	    set r {}
+	    foreachLine l $lines {
+		if {$l eq "beta"} continue
+		if {$l eq "delta"} break
+		lappend r $l
+	    }
+	    list $r $l
+	} [list lines $lines]
+    } -result {0 {{alpha gamma} delta} {}}
+
+    test fileutil-3.3 {return in the body returns from the caller} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    proc p {f} {
+		foreachLine l $f {
+		    if {$l eq "beta"} {return -code ok "got $l"}
+		}
+		return notreached
+	    }
+	    proc q {f} {
+		set x [p $f]
+		return "q:$x"
+	    }
+	    list [p $lines] [q $lines]
+	} [list lines $lines]
+    } -result {0 {{got beta} {q:got beta}} {}}
+
+    test fileutil-3.4 {return -level 2 in the body} -constraints fileutilModule -body {
+	same {
+	    proc p {f} {
+		foreachLine l $f {return -level 2 deep}
+		return notreached
+	    }
+	    proc q {f} {
+		p $f
+		return notreached
+	    }
+	    q $lines
+	} [list lines $lines]
+    } -result {0 deep {}}
+
+    test fileutil-3.5 {an error in the body} -constraints fileutilModule -body {
+	same {
+	    foreachLine l $lines {
+		set x 1
+		error "boom $l" "" {FILEUTIL TEST}
+	    }
+	} [list lines $lines]
+    } -result {1 {boom alpha} {FILEUTIL TEST}}
+
+    test fileutil-3.6 {errorInfo of an error in the body names its line} -constraints {
+	fileutilModule
+    } -setup {
+	set c [moduleChild]
+    } -body {
+	$c eval [list set lines $lines]
+	$c eval {
+	    catch {
+		foreachLine l $lines {
+		    set x 1
+		    error "boom $l"
+		}
+	    } m o
+	    dict get $o -errorinfo
+	}
+    } -cleanup {
+	interp delete $c
+    } -match glob -result {boom alpha
+    while executing
+"error "boom $l""
+    (*body line 3)*}
+
+    test fileutil-3.7 {foreachLine: missing file} -constraints fileutilModule -body {
+	same {foreachLine l $missing {}} [list missing $missing]
+    } -match glob -result {1 {couldn't open "*nosuchfile": no such file or directory} {POSIX ENOENT {no such file or directory}}}
+
+    test fileutil-3.8 {foreachLine: wrong # args} -constraints fileutilModule -body {
+	list [same {foreachLine a b}] [same {foreachLine a b c d}]
+    } -result [lrepeat 2 {1 {wrong # args: should be "foreachLine varName filename body"} {TCL WRONGARGS}}]
+
+    test fileutil-3.9 {a leading | names a file, not a pipeline} -constraints {
+	fileutilModule
+    } -setup {
+	set old [pwd]
+	cd [temporaryDirectory]
+	set f [open ./|fileutil-pipe w]
+	puts $f "one\ntwo"
+	close $f
+    } -body {
+	same {
+	    set r {}
+	    foreachLine l |fileutil-pipe {lappend r $l}
+	    set r
+	}
+    } -cleanup {
+	file delete |fileutil-pipe
+	cd $old
+    } -result {0 {one two} {}}
+
+    test fileutil-3.10 {the channel is closed after every kind of exit} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    proc p {f} {
+		foreachLine l $f {return x}
+	    }
+	    set n [llength [chan names]]
+	    foreachLine l $lines {}
+	    foreachLine l $lines break
+	    foreachLine l $lines continue
+	    p $lines
+	    catch {foreachLine l $lines {error x}}
+	    catch {foreachLine l $lines {return -code 7}}
+	    catch {foreachLine l $missing {}}
+	    expr {[llength [chan names]] - $n}
+	} [list lines $lines missing $missing]
+    } -result {0 0 {}}
+
+    test fileutil-3.11 {an unusual return code from the body} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    list [catch {foreachLine l $lines {return -code 7 seven}} m] $m \
+		[catch {foreachLine l $lines {return -level 0 -code 7 seven}} m] $m
+	} [list lines $lines]
+    } -result {0 {2 seven 7 seven} {}}
+
+    test fileutil-3.12 {yield in the body} -constraints fileutilModule -body {
+	same {
+	    set n [llength [chan names]]
+	    coroutine co apply {{f} {
+		yield [info coroutine]
+		foreachLine l $f {yield $l}
+		return done
+	    }} $lines
+	    set r [list [co] [co] [co] [co] [co]]
+	    lappend r [expr {[llength [chan names]] - $n}]
+	} [list lines $lines]
+    } -result {0 {alpha beta gamma delta done 0} {}}
+
+    # Tcl runs no [try ... finally] in a coroutine that is deleted while
+    # suspended, so the script leaves its channel open (until the
+    # interpreter goes); the module too, as its [close] cannot run then.
+    test fileutil-3.13 {a coroutine deleted inside the body} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    set n [llength [chan names]]
+	    coroutine co apply {{f} {
+		foreachLine l $f {yield $l}
+	    }} $lines
+	    co
+	    rename co {}
+	    expr {[llength [chan names]] - $n}
+	} [list lines $lines]
+    } -result {0 1 {}}
+
+    test fileutil-3.14 {yield on the first call in a new process} -constraints {
+	fileutilModule exec
+    } -body {
+	runFresh [string map [list @lines@ [list $lines]] {
+	    set n [llength [chan names]]
+	    coroutine co apply {{f} {
+		yield [info coroutine]
+		foreachLine l $f {yield $l}
+		return done
+	    }} @lines@
+	    puts [list [co] [co] [co] [co] [co] [expr {[llength [chan names]] - $n}]]
+	}]
+    } -result {alpha beta gamma delta done 0}
+
+    test fileutil-3.15 {foreachLine of an empty file sets the variable} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    foreachLine l $empty {error notreached}
+	    list [info exists l] $l
+	} [list empty $empty]
+    } -result {0 {1 {}} {}}
+
+    test fileutil-3.16 {foreachLine sets a variable of the caller's frame} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    proc p {f} {
+		set n 0
+		foreachLine line $f {incr n}
+		list $n [info exists ::line]
+	    }
+	    p $lines
+	} [list lines $lines]
+    } -result {0 {4 0} {}}
+
+    test fileutil-3.17 {foreachLine: the variable is an array} -constraints {
+	fileutilModule
+    } -body {
+	same {
+	    array set b {1 1}
+	    set n [llength [chan names]]
+	    list [catch {foreachLine b $lines {}} m] $m \
+		[expr {[llength [chan names]] - $n}]
+	} [list lines $lines]
+    } -result {0 {1 {can't set "line": variable is array} 0} {}}
+
+    # fileutil-4: parray stays the script.
+
+    test fileutil-4.1 {parray is a procedure, as tcltest needs} -setup {
+	set c [interp create]
+    } -body {
+	$c eval {
+	    auto_load ::parray
+	    expr {[string length [info body ::parray]] > 0}
+	}
+    } -cleanup {
+	interp delete $c
+    } -result 1
+
+    # fileutil-5: safe interpreters, through the stub files.
+
+    test fileutil-5.1 {safe: the stub file creates the commands} -constraints {
+	fileutilModule
+    } -setup {
+	set c [moduleChild 1]
+    } -body {
+	$c eval {
+	    lmap n {readFile writeFile foreachLine} {
+		list [llength [info commands $n]] [llength [info procs $n]]
+	    }
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {{1 0} {1 0} {1 0}}
+
+    test fileutil-5.2 {safe: the file commands fail through open} -constraints {
+	fileutilModule
+    } -body {
+	list [same {readFile x} {} 1] [same {writeFile x y} {} 1] \
+	    [same {foreachLine l x {}} {} 1]
+    } -result [lrepeat 3 {1 {invalid command name "open"} {TCL LOOKUP COMMAND open}}]
+
+    test fileutil-5.3 {safe: a command the script defined stays} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create -safe]
+    } -body {
+	$c eval {proc readFile args {return mine}}
+	interp invokehidden $c source [file join $stubDir writefile.tcl]
+	$c eval {list [readFile x] [llength [info commands writeFile]]}
+    } -cleanup {
+	interp delete $c
+    } -result {mine 1}
+
+    test fileutil-5.4 {::tcl::ModuleRequire: only modules with stub files} -constraints {
+	fileutilModule
+    } -setup {
+	set c [interp create]
+	set s [interp create -safe]
+    } -body {
+	set r {}
+	foreach i [list $c $s] {
+	    foreach m {tcl::unicode nosuch} {
+		lappend r [catch {$i eval [list ::tcl::ModuleRequire $m]} msg] $msg
+	    }
+	}
+	set r
+    } -cleanup {
+	interp delete $c
+	interp delete $s
+    } -match glob -result [lrepeat 2 1 {bad module "tcl::unicode": must be *tcl::fileutil*} 1 {bad module "nosuch": must be *tcl::fileutil*}]
+
+    test fileutil-5.4.1 {::tcl::ModuleRequire in a safe interpreter} -constraints {
+	fileutilModule
+    } -setup {
+	set s [interp create -safe]
+    } -body {
+	list [$s eval {::tcl::ModuleRequire tcl::fileutil}] \
+	    [llength [info commands readFile]] [$s eval {info commands readFile}]
+    } -cleanup {
+	interp delete $s
+    } -result {{} 1 readFile}
+
+    test fileutil-5.5 {Safe Base: the file commands fail as the scripts do} -constraints {
+	fileutilModule safeBase
+    } -setup {
+	set c [::safe::interpCreate]
+	set s [scriptChild 1]
+    } -body {
+	set r {}
+	foreach i [list $c $s] {
+	    lappend r [$i eval {
+		list [catch {readFile x} m] $m [catch {writeFile x y} m] $m
+	    }]
+	}
+	lassign $r rc rs
+	list [expr {$rc eq $rs}] $rc
+    } -cleanup {
+	::safe::interpDelete $c
+	interp delete $s
+    } -result {1 {1 {invalid command name "open"} 1 {invalid command name "open"}}}
+
+    test fileutil-5.6 {Safe Base: a stub file loads the module} -constraints {
+	fileutilModule safeBase
+    } -setup {
+	set c [::safe::interpCreate -accessPath [list [info library] $stubDir]]
+    } -body {
+	set tok [::safe::interpFindInAccessPath $c $stubDir]
+	$c eval [list source [file join $tok foreachline.tcl]]
+	$c eval {
+	    list [llength [info procs foreachLine]] \
+		[llength [info commands readFile]] \
+		[catch {foreachLine l x {}} m] $m
+	}
+    } -cleanup {
+	::safe::interpDelete $c
+    } -result {0 1 1 {invalid command name "open"}}
+
+    # The first use in a new process from a safe interpreter: nothing has
+    # loaded the module or filled its table before.
+
+    test fileutil-5.7 {safe: ::tcl::ModuleRequire as the first use in a new process} -constraints {
+	fileutilModule exec
+    } -body {
+	runFresh {
+	    interp create -safe s
+	    set r [list [catch {s eval {::tcl::ModuleRequire tcl::fileutil}} m] $m]
+	    lappend r [s eval {info commands readFile}]
+	    catch {s eval {readFile x}} m o
+	    lappend r $m [dict get $o -errorcode]
+	    puts $r
+	}
+    } -result [list 0 {} readFile {invalid command name "open"} {TCL LOOKUP COMMAND open}]
+
+    test fileutil-5.8 {Safe Base: readFile as the first use in a new process} -constraints {
+	fileutilModule exec safeBase
+    } -setup {
+	set s [scriptChild 1]
+    } -body {
+	catch {$s eval {readFile x}} m o
+	set expected [list $m [dict get $o -errorcode]]
+	set got [runFresh {
+	    set s [::safe::interpCreate]
+	    catch {$s eval {readFile x}} m o
+	    puts [list $m [dict get $o -errorcode]]
+	}]
+	list [expr {$got eq $expected}] $got
+    } -cleanup {
+	interp delete $s
+    } -result {1 {{invalid command name "open"} {TCL LOOKUP COMMAND open}}}
+
+    test fileutil-5.9 {safe: a deleted command comes back through its own stub file only} -constraints {
+	fileutilModule
+    } -setup {
+	set c [moduleChild 1]
+    } -body {
+	$c eval {rename readFile {}; rename writeFile {}}
+	interp invokehidden $c source [file join $stubDir readfile.tcl]
+	$c eval {
+	    list [info commands readFile] [info commands writeFile] \
+		[catch {readFile x} m] $m
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {readFile {} 1 {invalid command name "open"}}
+
+    test fileutil-5.10 {safe: yield in a foreachLine that its stub file brought back} -constraints {
+	fileutilModule
+    } -setup {
+	set c [moduleChild 1]
+	interp expose $c open
+    } -body {
+	$c eval {rename foreachLine {}}
+	interp invokehidden $c source [file join $stubDir foreachline.tcl]
+	$c eval [list set lines $lines]
+	$c eval {
+	    coroutine co apply {{f} {
+		yield [info coroutine]
+		foreachLine l $f {yield $l}
+		return done
+	    }} $lines
+	    list [co] [co] [co] [co] [co]
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {alpha beta gamma delta done}
+
+    test fileutil-5.11 {Safe Base: the commands work again after interpConfigure's auto_reset} -constraints {
+	fileutilModule safeBase stubLibrary
+    } -setup {
+	set c [::safe::interpCreate]
+    } -body {
+	set r [list [catch {$c eval {readFile x}} m] $m]
+	::safe::interpConfigure $c -accessPath \
+	    [lindex [::safe::interpConfigure $c -accessPath] 1]
+	foreach cmd {{readFile x} {writeFile x y} {foreachLine l x {}}} {
+	    lappend r [catch {$c eval $cmd} m] $m
+	}
+	set r
+    } -cleanup {
+	::safe::interpDelete $c
+    } -result [lrepeat 4 1 {invalid command name "open"}]
+
+    removeFile fileutil-lines.txt
+    removeFile fileutil-empty.txt
+}
+
+namespace delete ::fileutiltest
+::tcltest::cleanupTests
+return

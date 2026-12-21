@@ -12,10 +12,60 @@ shopt -s inherit_errexit nullglob extglob
 # Other lines must be blank or comments. -c checks that the header matches
 # tclIndex instead of writing it (exit 1 if not); tools/build.sh runs it for
 # init = minimal builds.
+#
+# -o <override file> gives entries a different file than tclIndex does: each
+# line is "<command> <file>" (blank lines and # comments are skipped), and
+# <command> must be in tclIndex. The files it names are those of the
+# minimal init, library/minimal beside tclIndex; the override file itself is
+# only read by the build (mtcl/config/libindex.override), so it stays out of
+# the library. With -c, an override of tcl_findLibrary (findlib.tcl) also
+# checks that the proc in that file is the proc in auto.tcl (the directory
+# of tclIndex), which the copy must not drift from.
 
 usage() {
-	printf 'Usage: %s [-c] <tclIndex> <header>\n' "${0##*/}"
+	printf 'Usage: %s [-c] [-o <override file>] <tclIndex> <header>\n' "${0##*/}"
 	printf '  -c  check that <header> is what <tclIndex> generates\n'
+	printf '  -o  file names that replace those of single entries: lines "<command> <file>"\n'
+}
+
+# read_override <file>: the entries in the array override (set by the caller).
+read_override() {
+	local line name file n=0
+	while IFS= read -r line || [[ -n $line ]]; do
+		(( ++n ))
+		[[ $line == *([[:space:]]) || $line == *([[:space:]])#* ]] && continue
+		if [[ ! $line =~ ^([^[:space:]]+)[[:space:]]+([[:alnum:]_.-]+)[[:space:]]*$ ]]; then
+			printf '%s: %s:%d: not a line of the form <command> <file>\n' "${0##*/}" "$1" "$n" >&2
+			return 1
+		fi
+		override[${BASH_REMATCH[1]}]=${BASH_REMATCH[2]}
+	done <"$1"
+}
+
+# proc_text <file> <proc>: the text of a proc in REPLY, from its first line
+# to the first line that is a closing brace.
+proc_text() {
+	REPLY=$(awk -v p="proc $2 " 'index($0, p) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1")
+	[[ -n $REPLY ]] || { printf '%s: %s: no proc %s\n' "${0##*/}" "$1" "$2" >&2; return 1; }
+}
+
+# check_findlib <tclIndex>: fail if the proc tcl_findLibrary in the file the
+# override names (in the directory minimal beside tclIndex) differs from the
+# one in auto.tcl.
+check_findlib() {
+	local file orig copy
+	file=
+	[[ -v override[tcl_findLibrary] ]] && file=${override[tcl_findLibrary]}
+	[[ -n $file ]] || return 0
+	proc_text "${1%/*}/auto.tcl" tcl_findLibrary || return 1
+	orig=$REPLY
+	proc_text "${1%/*}/minimal/$file" tcl_findLibrary || return 1
+	copy=$REPLY
+	if [[ $orig != "$copy" ]]; then
+		printf '%s: proc tcl_findLibrary in %s differs from the one in %s; copy it again\n' \
+			"${0##*/}" "${1%/*}/minimal/$file" "${1%/*}/auto.tcl" >&2
+		return 1
+	fi
 }
 
 # generate <tclIndex>: the header text in REPLY. The table holds no pointers
@@ -25,7 +75,7 @@ usage() {
 generate() {
 	local line name file n=0 noff=0 foff=0
 	local -a rows=() nlines=() flines=()
-	local -A fileoff=()
+	local -A fileoff=() used=()
 	# shellcheck disable=SC2016 # $dir is literal text of tclIndex
 	local re='^set auto_index\(([^() "\\]+)\) \[list ::tcl::Pkg::source \[file join \$dir ([[:alnum:]_.-]+)\]\]$'
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -39,6 +89,10 @@ generate() {
 		fi
 		name=${BASH_REMATCH[1]}
 		file=${BASH_REMATCH[2]}
+		if [[ -v override[$name] ]]; then
+			file=${override[$name]}
+			used[$name]=1
+		fi
 		if [[ ! -v fileoff[$file] ]]; then
 			fileoff[$file]=$foff
 			flines+=("    \"$file\\0\"")
@@ -48,6 +102,12 @@ generate() {
 		rows+=("    {$noff, ${fileoff[$file]}},")
 		(( noff += ${#name} + 1 ))
 	done <"$1"
+	for name in "${!override[@]}"; do
+		[[ -v used[$name] ]] || {
+			printf '%s: override for %s, which %s does not have\n' "${0##*/}" "$name" "$1" >&2
+			return 1
+		}
+	done
 	(( ${#rows[@]} )) || { printf '%s: %s: no entries\n' "${0##*/}" "$1" >&2; return 1; }
 	(( noff <= 65535 && foff <= 65535 )) || { printf '%s: %s: too many entries\n' "${0##*/}" "$1" >&2; return 1; }
 	REPLY=$(printf '%s\n' \
@@ -84,16 +144,20 @@ generate() {
 }
 
 main() {
-	local opt check=0
-	while getopts ':ch' opt; do
+	local opt check=0 ovfile=
+	local -A override=()
+	while getopts ':cho:' opt; do
 		case $opt in
 			c) check=1 ;;
+			o) ovfile=$OPTARG ;;
 			h) usage; exit 0 ;;
 			\?) printf '%s: unknown option -%s\n' "${0##*/}" "$OPTARG" >&2; usage >&2; exit 2 ;;
 		esac
 	done
 	shift $((OPTIND - 1))
 	(( $# == 2 )) || { usage >&2; exit 2; }
+	[[ -z $ovfile ]] || read_override "$ovfile" || exit 1
+	(( ! check )) || [[ -z $ovfile ]] || check_findlib "$1" || exit 1
 	generate "$1" || exit 1
 	if (( check )); then
 		if [[ ! -f $2 || $(<"$2") != "$REPLY" ]]; then

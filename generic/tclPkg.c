@@ -3045,8 +3045,32 @@ ModuleLoadInterp(
     }
 
     state = Tcl_SaveInterpState(loader, TCL_OK);
+#ifdef TCL_MOD_STUBFILES
+    {
+	/*
+	 * The loader loads the package only for the child and asked for
+	 * nothing itself: while it does, this AssocData tells a module whose
+	 * init creates its commands itself (tcl::word) to create none here.
+	 */
+
+	void *forChild = Tcl_GetAssocData(loader, TCL_MODULE_FOR_CHILD_KEY,
+		NULL);
+
+	Tcl_SetAssocData(loader, TCL_MODULE_FOR_CHILD_KEY, NULL,
+		(void *)modPtr->package);
+	code = (Tcl_PkgRequireEx(loader, modPtr->package, version, exact,
+		NULL) == NULL) ? TCL_ERROR : TCL_OK;
+	if (forChild != NULL) {
+	    Tcl_SetAssocData(loader, TCL_MODULE_FOR_CHILD_KEY, NULL,
+		    forChild);
+	} else {
+	    Tcl_DeleteAssocData(loader, TCL_MODULE_FOR_CHILD_KEY);
+	}
+    }
+#else
     code = (Tcl_PkgRequireEx(loader, modPtr->package, version, exact, NULL)
 	    == NULL) ? TCL_ERROR : TCL_OK;
+#endif
     if (code == TCL_OK) {
 	code = Tcl_GetInterpPath(loader, interp);
     }
@@ -3255,6 +3279,153 @@ TclCreateLazyCommands(
 		(void *)commands, NULL);
     }
 }
+
+#ifdef TCL_MOD_STUBFILES
+/*
+ * The modules that [::tcl::ModuleRequire] loads: those whose replaced
+ * library files are stub files (TCL_MOD_STUBFILES in tclInt.h). The hooks
+ * of each are its table of commands (TclModuleCommand).
+ */
+
+#ifdef TCL_MOD_WORD
+static const void *wordHooks = NULL;
+static const TclModule wordModule = {"tcl::word", "Word", &wordHooks, NULL};
+
+/*
+ * WordSetup --
+ *	What sourcing library/word.tcl again does besides defining the
+ *	commands: sets ::tcl_wordchars and ::tcl_nonwordchars unless they
+ *	exist.
+ */
+
+static int
+WordSetup(
+    Tcl_Interp *interp)
+{
+    static const char *const vars[] = {
+	"tcl_wordchars", "\\w", "tcl_nonwordchars", "\\W", NULL
+    };
+    int i;
+
+    for (i = 0; vars[i] != NULL; i += 2) {
+	if (Tcl_GetVar2Ex(interp, vars[i], NULL, TCL_GLOBAL_ONLY) == NULL
+		&& Tcl_SetVar2(interp, vars[i], NULL, vars[i + 1],
+			TCL_GLOBAL_ONLY|TCL_LEAVE_ERR_MSG) == NULL) {
+	    return TCL_ERROR;
+	}
+    }
+    return TCL_OK;
+}
+#endif
+
+static const struct {
+    const char *package;	/* For Tcl_GetIndexFromObjStruct. */
+    const TclModule *module;
+    int createAll;		/* Without a command name, create every
+				 * command of the table whose name is free,
+				 * as sourcing the script file again (one
+				 * file with all of them) would. Otherwise
+				 * only [... <package> <command>] creates
+				 * that command. */
+    int (*createProc)(Tcl_Interp *interp, const char *name);
+				/* Creates a command of the core's own in
+				 * place of the package's, returns 1 if it
+				 * did; may be NULL. */
+    int (*setupProc)(Tcl_Interp *interp);
+				/* What else the script file does; may be
+				 * NULL. */
+} stubFileModules[] = {
+#ifdef TCL_MOD_FILEUTIL
+    {"tcl::fileutil", &tclFileutilModule, 0, TclFileutilCreateCommand, NULL},
+#endif
+#ifdef TCL_MOD_WORD
+    {"tcl::word", &wordModule, 1, NULL, WordSetup},
+#endif
+    {NULL, NULL, 0, NULL, NULL}
+};
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclModuleRequireObjCmd --
+ *
+ *	Implements [::tcl::ModuleRequire <package> ?command?], the line of a
+ *	stub file that takes the place of a replaced library file: loads a
+ *	module of stubFileModules (TclModuleRequire), in a safe interpreter
+ *	through its nearest ancestor that is not safe, so that the module's
+ *	SafeInit sets it up there. Then it does what sourcing the script file
+ *	again would where the module is loaded already: it creates the
+ *	commands of the file whose names are free (given the command, only
+ *	that one, which must be one of the package's table; else all of them
+ *	for a module with createAll), so that autoloading a command that was
+ *	deleted (by [rename], or [auto_reset]) brings it back; loading through
+ *	another file or [package require] brings back nothing. Other packages
+ *	are refused, so that a safe interpreter can load nothing else this
+ *	way.
+ *
+ * Results:
+ *	A standard Tcl result, empty on success.
+ *
+ * Side effects:
+ *	May load the module; may create commands and variables.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclModuleRequireObjCmd(
+    TCL_UNUSED(void *),
+    Tcl_Interp *interp,
+    Tcl_Size objc,
+    Tcl_Obj *const *objv)
+{
+    const TclModuleCommand *cmdPtr, *endPtr = NULL;
+    Tcl_CmdInfo info;
+    int index, cmdIndex;
+
+    if (objc < 2 || objc > 3) {
+	Tcl_WrongNumArgs(interp, 1, objv, "package ?command?");
+	return TCL_ERROR;
+    }
+    if (Tcl_GetIndexFromObjStruct(interp, objv[1], stubFileModules,
+	    sizeof(stubFileModules[0]), "module", TCL_EXACT, &index) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    if (TclModuleRequire(interp, stubFileModules[index].module) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    cmdPtr = (const TclModuleCommand *) TclGetModuleHooks(interp,
+	    stubFileModules[index].module);
+    if (cmdPtr == NULL) {
+	return TCL_ERROR;
+    }
+    if (objc == 3) {
+	if (Tcl_GetIndexFromObjStruct(interp, objv[2], cmdPtr,
+		sizeof(TclModuleCommand), "command", TCL_EXACT,
+		&cmdIndex) != TCL_OK) {
+	    return TCL_ERROR;
+	}
+	cmdPtr += cmdIndex;
+	endPtr = cmdPtr + 1;
+    } else if (!stubFileModules[index].createAll) {
+	endPtr = cmdPtr;
+    }
+    if (stubFileModules[index].setupProc != NULL
+	    && stubFileModules[index].setupProc(interp) != TCL_OK) {
+	return TCL_ERROR;
+    }
+    for (; cmdPtr != endPtr && cmdPtr->name != NULL; cmdPtr++) {
+	if (Tcl_GetCommandInfo(interp, cmdPtr->name, &info)
+		|| (stubFileModules[index].createProc != NULL
+		&& stubFileModules[index].createProc(interp, cmdPtr->name))) {
+	    continue;
+	}
+	TclCreateModuleCommand(interp, cmdPtr);
+    }
+    Tcl_ResetResult(interp);
+    return TCL_OK;
+}
+#endif /* TCL_MOD_STUBFILES */
 #endif /* TCL_MOD_HELPERS */
 
 /*

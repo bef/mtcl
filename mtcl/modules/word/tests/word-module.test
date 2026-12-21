@@ -1,0 +1,569 @@
+# Tests for the module "word" (package tcl::word): tcl_wordBreakAfter,
+# tcl_wordBreakBefore, tcl_endOfWord, tcl_startOfNextWord and
+# tcl_startOfPreviousWord in C. Every expected value is what the script
+# version in tcl/library/word.tcl gives in a child interpreter, so that a
+# difference fails. The commands exist only after the package is loaded (the
+# library's stub file loads it on first use).
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+namespace eval ::wordtest {
+    namespace import ::tcltest::*
+
+    variable here [file dirname [file normalize [info script]]]
+    variable libDir [file normalize [file join $here .. .. .. .. library]]
+    variable stubDir [file normalize [file join $here .. stubs]]
+    variable cmds {tcl_wordBreakAfter tcl_wordBreakBefore tcl_endOfWord
+	tcl_startOfNextWord tcl_startOfPreviousWord}
+
+    testConstraint wordModule [expr {
+	![catch {package require tcl::word}]
+	&& [file exists [file join $libDir word.tcl]]
+    }]
+    testConstraint exec [llength [info commands exec]]
+    testConstraint memory [llength [info commands memory]]
+    testConstraint safeBase [expr {
+	![catch {auto_load ::safe::interpCreate}]
+	&& [llength [info commands ::safe::interpCreate]]
+    }]
+    # Only the build with the module in the library has the stub file.
+    testConstraint stubLibrary [expr {
+	[file isfile [file join [info library] word.tcl]]
+	&& [apply {{f} {
+	    set c [open $f]
+	    try {
+		string match *ModuleRequire* [read $c]
+	    } finally {
+		close $c
+	    }
+	}} [file join [info library] word.tcl]]
+    }]
+    # A build whose regex engine is "off" fails on a pattern that is no glob.
+    testConstraint regexpOn [expr {![catch {regexp {a.b} axb}]}]
+    testConstraint regexpOff [expr {[catch {regexp {a.b} axb}]}]
+
+    proc scriptChild {{safe 0}} {
+	variable libDir
+	if {$safe} {
+	    set c [interp create -safe]
+	    interp invokehidden $c source [file join $libDir word.tcl]
+	} else {
+	    set c [interp create]
+	    $c eval [list source [file join $libDir word.tcl]]
+	}
+	return $c
+    }
+
+    proc moduleChild {{safe 0}} {
+	variable stubDir
+	if {$safe} {
+	    set c [interp create -safe]
+	    interp invokehidden $c source [file join $stubDir word.tcl]
+	} else {
+	    set c [interp create]
+	    $c eval {package require tcl::word}
+	}
+	return $c
+    }
+
+    # Calls cmd for every string and start in a child and returns the list of
+    # {string start result}.
+    proc table {c cmd strings starts} {
+	set r {}
+	foreach s $strings {
+	    foreach i $starts {
+		lappend r [list $s $i [$c eval [list catch [list $cmd $s $i] m]] \
+			[$c eval {set m}]]
+	    }
+	}
+	return $r
+    }
+
+    # The commands over a table of strings and starts in both children;
+    # returns {} if the results equal, else the differing entries.
+    proc diff {cmd strings starts {vars {}}} {
+	set m [moduleChild]
+	set s [scriptChild]
+	try {
+	    dict for {k v} $vars {
+		$m eval [list set ::$k $v]
+		$s eval [list set ::$k $v]
+	    }
+	    set tm [table $m $cmd $strings $starts]
+	    set ts [table $s $cmd $strings $starts]
+	} finally {
+	    interp delete $m $s
+	}
+	set d {}
+	foreach a $tm b $ts {
+	    if {$a ne $b} {
+		lappend d [list module $a script $b]
+	    }
+	}
+	return $d
+    }
+
+    variable strings [list "" "abc def" "  a" "ab\u00e9 cd" "x\U1F600y z" \
+	    "a_b-c" "a\nb c" "\U1F600 \U1F601" "ab " " ab" "a" " " "foo  bar  baz"]
+    variable starts {-1 0 1 2 3 4 5 6 7 8 9 12 13 100 end end-1 end-2 end+1 end-100 -100 { 2 } {} 0x2 1099511627776 99999999999999999999 -99999999999999999999}
+
+    # word-1: the default word characters.
+
+    set n 0
+    foreach cmd $cmds {
+	test word-1.[incr n] "$cmd: results equal the script's" -constraints {
+	    wordModule
+	} -body {
+	    diff $cmd $strings $starts
+	} -result {}
+    }
+
+    test word-1.6 {the table has real results} -constraints wordModule -body {
+	set m [moduleChild]
+	try {
+	    list [$m eval {tcl_wordBreakAfter "abc def" 0}] \
+		[$m eval {tcl_wordBreakBefore "abc def" 6}] \
+		[$m eval {tcl_endOfWord "abc def" 0}] \
+		[$m eval {tcl_startOfNextWord "abc def" 0}] \
+		[$m eval {tcl_startOfPreviousWord "abc def" 6}] \
+		[$m eval {tcl_endOfWord "x\U1F600y z" 0}]
+	} finally {
+	    interp delete $m
+	}
+    } -result {3 4 3 4 4 1}
+
+    test word-1.7 {errors: wrong # args and a bad start equal the script's} -constraints {
+	wordModule
+    } -body {
+	set r {}
+	foreach cmd $cmds {
+	    foreach args {{} {a} {a b c} {a foo} {a 1.5}} {
+		set e {}
+		foreach make {moduleChild scriptChild} {
+		    set c [$make]
+		    lappend e [$c eval [list catch [list $cmd {*}$args] m]] \
+			[$c eval {set m}]
+		    interp delete $c
+		}
+		lassign $e c1 m1 c2 m2
+		if {$c1 != $c2 || [string map [list $cmd X] $m1] ne [string map [list $cmd X] $m2]} {
+		    lappend r [list $cmd $args $e]
+		}
+	    }
+	}
+	set r
+    } -result {}
+
+    # word-2: other word characters, set before the first call and changed
+    # between calls.
+
+    set n 0
+    foreach cmd $cmds {
+	test word-2.[incr n] "$cmd: tcl_wordchars {\\S}, tcl_nonwordchars {\\s}" -constraints {
+	    wordModule regexpOn
+	} -body {
+	    diff $cmd $strings $starts {tcl_wordchars {\S} tcl_nonwordchars {\s}}
+	} -result {}
+    }
+
+    set n 5
+    foreach {wc nwc} {{[a-c]} {[^a-c]} {\w} {\s} {\S} {\W} {[[:alpha:]]} {[[:space:]_]}} {
+	test word-2.[incr n] "other values: $wc $nwc" -constraints {
+	    wordModule regexpOn
+	} -body {
+	    set d {}
+	    foreach cmd $cmds {
+		lappend d {*}[diff $cmd $strings {-1 0 1 3 4 8 100 end} \
+			[list tcl_wordchars $wc tcl_nonwordchars $nwc]]
+	    }
+	    set d
+	} -result {}
+    }
+
+    test word-2.20 {values changed between calls take effect} -constraints {
+	wordModule regexpOn
+    } -body {
+	set r {}
+	foreach make {moduleChild scriptChild} {
+	    set c [$make]
+	    set x {}
+	    foreach {wc nwc} {{\w} {\W} {\S} {\s} {[a-c]} {[^a-c]} {\w} {\W}} {
+		$c eval [list set ::tcl_wordchars $wc]
+		$c eval [list set ::tcl_nonwordchars $nwc]
+		foreach cmd $cmds {
+		    lappend x [$c eval [list $cmd "ab cd-ef" 1]] \
+			[$c eval [list $cmd "ab cd-ef" 5]]
+		}
+	    }
+	    lappend r $x
+	    interp delete $c
+	}
+	lassign $r a b
+	expr {$a eq $b ? "same" : "module: $a\nscript: $b"}
+    } -result same
+
+    test word-2.21 {a bad pattern fails like the script} -constraints {
+	wordModule regexpOn
+    } -body {
+	set r {}
+	foreach make {moduleChild scriptChild} {
+	    set c [$make]
+	    $c eval {set ::tcl_wordchars {[}}
+	    lappend r [$c eval {list [catch {tcl_wordBreakAfter "a b" 0} m] $m}]
+	    interp delete $c
+	}
+	lassign $r a b
+	list [expr {$a eq $b}] $a
+    } -result {1 {1 {cannot compile regular expression pattern: invalid escape \ sequence}}}
+
+    test word-2.22 {without regular expressions, other values fail with an error that names them} -constraints {
+	wordModule regexpOff
+    } -body {
+	set c [moduleChild]
+	try {
+	    $c eval {set ::tcl_wordchars {\S}}
+	    set r [$c eval {list [catch {tcl_wordBreakAfter "a b" 0} m] $m}]
+	    list [lindex $r 0] [string match *regexp* [lindex $r 1]]
+	} finally {
+	    interp delete $c
+	}
+    } -result {1 1}
+
+    # word-3: no regexp and no growth with the default values.
+
+    test word-3.1 {default values: no memory kept per call} -constraints {
+	wordModule memory
+    } -body {
+	set c [moduleChild]
+	try {
+	    # The first rounds fill caches of the interpreter; something kept
+	    # per call would still show in the last window.
+	    set r {}
+	    for {set w 0} {$w < 4} {incr w} {
+		set before [lindex [split [memory info] \n] 3 end]
+		for {set i 0} {$i < 100} {incr i} {
+		    foreach cmd $cmds {
+			$c eval [list $cmd "abc def \U1F600 gh" 3]
+		    }
+		}
+		set r [expr {[lindex [split [memory info] \n] 3 end] - $before}]
+	    }
+	    set r
+	} finally {
+	    interp delete $c
+	}
+    } -result 0
+
+    test word-3.2 {other values: no memory kept over 100 calls after a warm-up} -constraints {
+	wordModule memory regexpOn
+    } -body {
+	set c [moduleChild]
+	try {
+	    $c eval {set ::tcl_wordchars {\S}; set ::tcl_nonwordchars {\s}}
+	    # The first rounds fill caches of the interpreter; a library that
+	    # kept something per call would still grow in the second window.
+	    for {set i 0} {$i < 100} {incr i} {
+		foreach cmd $cmds {
+		    $c eval [list $cmd "abc def gh" 3]
+		}
+	    }
+	    set before [lindex [split [memory info] \n] 3 end]
+	    for {set i 0} {$i < 100} {incr i} {
+		foreach cmd $cmds {
+		    $c eval [list $cmd "abc def gh" 3]
+		}
+	    }
+	    expr {[lindex [split [memory info] \n] 3 end] - $before}
+	} finally {
+	    interp delete $c
+	}
+    } -result 0
+
+    # word-4: the package and its variables.
+
+    test word-4.1 {the package sets the variables when they are unset} -constraints {
+	wordModule
+    } -body {
+	set c [interp create]
+	try {
+	    $c eval {package require tcl::word}
+	    $c eval {list $::tcl_wordchars $::tcl_nonwordchars}
+	} finally {
+	    interp delete $c
+	}
+    } -result {{\w} {\W}}
+
+    test word-4.2 {values set before the load stay} -constraints wordModule -body {
+	set c [interp create]
+	try {
+	    $c eval {set ::tcl_wordchars {\S}; set ::tcl_nonwordchars {\s}}
+	    $c eval {package require tcl::word}
+	    $c eval {list $::tcl_wordchars $::tcl_nonwordchars}
+	} finally {
+	    interp delete $c
+	}
+    } -result {{\S} {\s}}
+
+    test word-4.3 {a proc defined before the load stays; the others are created} -constraints {
+	wordModule
+    } -body {
+	set c [interp create]
+	try {
+	    $c eval {proc tcl_endOfWord {s i} {return mine}}
+	    $c eval {package require tcl::word}
+	    $c eval {
+		list [tcl_endOfWord "ab cd" 0] [llength [info procs tcl_endOfWord]] \
+		    [tcl_wordBreakAfter "ab cd" 0] \
+		    [lmap n {tcl_wordBreakAfter tcl_wordBreakBefore
+			    tcl_startOfNextWord tcl_startOfPreviousWord} {
+			llength [info commands $n]}]
+	    }
+	} finally {
+	    interp delete $c
+	}
+    } -result {mine 1 2 {1 1 1 1}}
+
+    test word-4.4 {a command of another kind under a name stays} -constraints {
+	wordModule
+    } -body {
+	set c [interp create]
+	try {
+	    $c eval {interp alias {} tcl_startOfNextWord {} list}
+	    $c eval {package require tcl::word}
+	    $c eval {list [tcl_startOfNextWord x 0] [tcl_endOfWord "ab cd" 0]}
+	} finally {
+	    interp delete $c
+	}
+    } -result {{x 0} 2}
+
+    test word-4.5 {the load of one interpreter does not touch another} -constraints {
+	wordModule
+    } -body {
+	set a [interp create]
+	set b [interp create]
+	try {
+	    $a eval {package require tcl::word}
+	    list [llength [$a eval {info commands tcl_endOfWord}]] \
+		[llength [$b eval {info commands tcl_endOfWord}]]
+	} finally {
+	    interp delete $a $b
+	}
+    } -result {1 0}
+
+    # word-5: the library's stub file, Safe Base and a new process.
+
+    test word-5.1 {the stub file takes the place of word.tcl} -constraints {
+	wordModule stubLibrary
+    } -body {
+	set f [open [file join [info library] word.tcl]]
+	try {
+	    string trim [read $f]
+	} finally {
+	    close $f
+	}
+    } -match glob -result {*::tcl::ModuleRequire tcl::word}
+
+    test word-5.2 {first use in a new process autoloads the module} -constraints {
+	wordModule stubLibrary exec
+    } -body {
+	set f [makeFile {
+	    puts [list [tcl_wordBreakAfter "abc def" 0] \
+		    [info exists ::tcl_wordchars] \
+		    [llength [info procs tcl_wordBreakAfter]] \
+		    [package provide tcl::word]]
+	} word-fresh.tcl]
+	try {
+	    exec [interpreter] $f
+	} finally {
+	    removeFile word-fresh.tcl
+	}
+    } -result {3 1 0 1.0}
+
+    test word-5.3 {a proc of the script's own is not replaced by the autoload of another} -constraints {
+	wordModule stubLibrary exec
+    } -body {
+	set f [makeFile {
+	    proc tcl_endOfWord {s i} {return mine}
+	    puts [list [tcl_wordBreakAfter "abc def" 0] [tcl_endOfWord "ab cd" 0] \
+		    [llength [info procs tcl_endOfWord]]]
+	} word-fresh.tcl]
+	try {
+	    exec [interpreter] $f
+	} finally {
+	    removeFile word-fresh.tcl
+	}
+    } -result {3 mine 1}
+
+    test word-5.4 {Safe Base: the autoloaded commands equal the script's} -constraints {
+	wordModule safeBase stubLibrary
+    } -setup {
+	set c [::safe::interpCreate]
+	set s [scriptChild 1]
+    } -body {
+	set r {}
+	foreach i [list $c $s] {
+	    lappend r [$i eval {
+		list [tcl_wordBreakAfter "ab\u00e9 cd" 0] [tcl_endOfWord "a b" 0] \
+		    [tcl_startOfPreviousWord "ab cd" 4] [tcl_wordBreakBefore "x\U1F600 y" 3]
+	    }]
+	}
+	lassign $r rc rs
+	list [expr {$rc eq $rs}] $rc
+    } -cleanup {
+	::safe::interpDelete $c
+	interp delete $s
+    } -result {1 {3 1 3 3}}
+
+    test word-5.5 {a safe interpreter: ::tcl::ModuleRequire tcl::word creates the commands} -constraints {
+	wordModule stubLibrary
+    } -setup {
+	set s [interp create -safe]
+    } -body {
+	$s eval {::tcl::ModuleRequire tcl::word}
+	$s eval {list [tcl_endOfWord "ab cd" 0] $::tcl_wordchars}
+    } -cleanup {
+	interp delete $s
+    } -result {2 {\w}}
+
+    test word-5.6 {a safe interpreter without the stub has none of the commands} -constraints {
+	wordModule
+    } -setup {
+	set s [interp create -safe]
+    } -body {
+	$s eval {info commands tcl_endOfWord}
+    } -cleanup {
+	interp delete $s
+    } -result {}
+
+    test word-5.7 {a safe interpreter: a proc of its own stays} -constraints {
+	wordModule stubLibrary
+    } -setup {
+	set s [interp create -safe]
+    } -body {
+	$s eval {proc tcl_endOfWord {s i} {return mine}}
+	$s eval {::tcl::ModuleRequire tcl::word}
+	$s eval {list [tcl_endOfWord "ab cd" 0] [tcl_wordBreakAfter "ab cd" 0]}
+    } -cleanup {
+	interp delete $s
+    } -result {mine 2}
+
+    test word-5.8 {Safe Base: first use in a new process} -constraints {
+	wordModule stubLibrary exec safeBase
+    } -body {
+	set f [makeFile {
+	    set s [::safe::interpCreate]
+	    puts [$s eval {tcl_endOfWord "ab cd" 0}]
+	} word-fresh.tcl]
+	try {
+	    exec [interpreter] $f
+	} finally {
+	    removeFile word-fresh.tcl
+	}
+    } -result 2
+    test word-5.9 {a command deleted after the load comes back by autoloading, as with the script} -constraints {
+	wordModule stubLibrary exec
+    } -body {
+	set f [makeFile {
+	    set r [list [tcl_endOfWord "ab cd" 0]]
+	    rename tcl_endOfWord {}
+	    lappend r [info commands tcl_endOfWord]
+	    lappend r [tcl_endOfWord "ab cd" 0] [llength [info commands tcl_endOfWord]]
+	    proc tcl_startOfNextWord {s i} {return mine}
+	    rename tcl_wordBreakAfter {}
+	    lappend r [tcl_wordBreakAfter "ab cd" 0] [tcl_startOfNextWord "ab cd" 0]
+	    puts $r
+	} word-fresh.tcl]
+	try {
+	    exec [interpreter] $f
+	} finally {
+	    removeFile word-fresh.tcl
+	}
+    } -result {2 {} 2 1 2 mine}
+
+    test word-5.10 {Safe Base: a deleted command comes back by autoloading} -constraints {
+	wordModule safeBase stubLibrary
+    } -setup {
+	set c [::safe::interpCreate]
+    } -body {
+	$c eval {
+	    set r [list [tcl_endOfWord "ab cd" 0]]
+	    rename tcl_endOfWord {}
+	    lappend r [info commands tcl_endOfWord] [tcl_endOfWord "ab cd" 0]
+	}
+    } -cleanup {
+	::safe::interpDelete $c
+    } -result {2 {} 2}
+
+    # word-6: a safe interpreter's load puts nothing into its parent, which
+    # loads the package for it; the stub file sourced again sets the
+    # variables again, as word.tcl does.
+
+    test word-6.1 {a safe child's load leaves the parent without the commands and variables} -constraints {
+	wordModule
+    } -setup {
+	set p [interp create]
+    } -body {
+	$p eval {
+	    interp create -safe s
+	    s eval {::tcl::ModuleRequire tcl::word}
+	    list [info commands tcl_*] [info exists ::tcl_wordchars] \
+		[info exists ::tcl_nonwordchars] [s eval {tcl_endOfWord "ab cd" 0}]
+	}
+    } -cleanup {
+	interp delete $p
+    } -result {{} 0 0 2}
+
+    test word-6.2 {after a safe child's load, the parent's own stub load gives it the commands} -constraints {
+	wordModule
+    } -setup {
+	set p [interp create]
+    } -body {
+	$p eval {
+	    interp create -safe s
+	    s eval {::tcl::ModuleRequire tcl::word}
+	    ::tcl::ModuleRequire tcl::word
+	    list [tcl_endOfWord "ab cd" 0] $::tcl_wordchars $::tcl_nonwordchars \
+		[llength [info commands tcl_*]]
+	}
+    } -cleanup {
+	interp delete $p
+    } -result {2 {\w} {\W} 5}
+
+    test word-6.3 {the stub file again: unset variables are set again, as by word.tcl} -constraints {
+	wordModule
+    } -setup {
+	set c [moduleChild]
+    } -body {
+	$c eval {
+	    unset ::tcl_wordchars ::tcl_nonwordchars
+	    rename tcl_endOfWord {}
+	    ::tcl::ModuleRequire tcl::word
+	    list [tcl_endOfWord "ab cd" 0] $::tcl_wordchars $::tcl_nonwordchars
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {2 {\w} {\W}}
+
+    test word-6.4 {::tcl::ModuleRequire tcl::word with a command: only that one} -constraints {
+	wordModule
+    } -setup {
+	set c [moduleChild]
+    } -body {
+	$c eval {
+	    rename tcl_endOfWord {}
+	    rename tcl_wordBreakAfter {}
+	    ::tcl::ModuleRequire tcl::word ::tcl_endOfWord
+	    list [info commands tcl_endOfWord] [info commands tcl_wordBreakAfter] \
+		[catch {::tcl::ModuleRequire tcl::word ::readFile} m] $m
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {tcl_endOfWord {} 1 {bad command "::readFile": must be ::tcl_wordBreakAfter, ::tcl_wordBreakBefore, ::tcl_endOfWord, ::tcl_startOfNextWord, or ::tcl_startOfPreviousWord}}
+}
+
+namespace delete ::wordtest
+::tcltest::cleanupTests
+return

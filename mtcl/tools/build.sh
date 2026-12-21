@@ -85,6 +85,68 @@ pkgmap_overlay() {
 	fi
 }
 
+# stub_wanted <rel>: whether the stub or kept file library/<rel> goes into the
+# zip. One that tclIndex names (a top-level file the library's autoloading
+# reads, e.g. word.tcl) always does, since it is the only way to reach the
+# module. Any other is left out when the profile's own zip_exclude (the array
+# profex of the caller: its groups' paths) takes the group out of the zip.
+stub_wanted() {
+	local rel=$1 p
+	if [[ $rel != */* ]] && grep -qF "[file join \$dir $rel]" "$tcl_src/library/tclIndex"; then
+		return 0
+	fi
+	for p in "${profex[@]}"; do
+		# shellcheck disable=SC2053 # $p is a path with globs
+		[[ $rel == $p || $rel == $p/* ]] && return 1
+	done
+	return 0
+}
+
+# stubs_overlay <bdir> <dir>...: the zip overlay <bdir>/stubs-vfs with the
+# files of the modules' stubs/ directories (modules_stubdirs), at their
+# paths relative to stubs/, and the files of the library that the modules
+# keep (the array stub_keep of the caller, paths relative to library/,
+# copied from $tcl_src/library), as far as stub_wanted says; removed when
+# there are none. Two modules may not bring the same file. REPLY: 1 if it
+# changed, else 0.
+stubs_overlay() {
+	local bdir=$1 dir f rel vfs=$1/stubs-vfs
+	shift
+	local -A seen=()
+	REPLY=0
+	if (( $# == 0 && ${#stub_keep[@]} == 0 )); then
+		[[ -e $vfs ]] && { rm -rf -- "$vfs"; REPLY=1; }
+		return 0
+	fi
+	rm -rf -- "$vfs.new"
+	mkdir -p -- "$vfs.new"
+	for dir; do
+		while IFS= read -r -d '' f; do
+			rel=${f#"$dir"/}
+			stub_wanted "$rel" || continue
+			[[ -v seen[$rel] ]] && { printf '%s: stub file %s in both %s and %s\n' "${0##*/}" "$rel" "${seen[$rel]}" "$dir" >&2; return 1; }
+			seen[$rel]=$dir
+			[[ $rel == */* ]] && mkdir -p -- "$vfs.new/${rel%/*}"
+			cp -- "$f" "$vfs.new/$rel" || return 1
+		done < <(find "$dir" -type f -print0)
+	done
+	for rel in "${stub_keep[@]}"; do
+		stub_wanted "$rel" || continue
+		[[ -f $tcl_src/library/$rel ]] || { printf '%s: keep: no file %s in the library\n' "${0##*/}" "$rel" >&2; return 1; }
+		[[ -v seen[$rel] ]] && { printf '%s: %s is a stub file and kept\n' "${0##*/}" "$rel" >&2; return 1; }
+		seen[$rel]=keep
+		[[ $rel == */* ]] && mkdir -p -- "$vfs.new/${rel%/*}"
+		cp -- "$tcl_src/library/$rel" "$vfs.new/$rel" || return 1
+	done
+	if [[ -d $vfs ]] && diff -r -- "$vfs" "$vfs.new" >/dev/null 2>&1; then
+		rm -rf -- "$vfs.new"
+	else
+		rm -rf -- "$vfs"
+		mv -- "$vfs.new" "$vfs"
+		REPLY=1
+	fi
+}
+
 main() {
 	local opt profile=baseline target=host jobs='' reconf=0
 	while getopts ':p:t:j:rh' opt; do
@@ -237,19 +299,44 @@ main() {
 	local -a groups=()
 	local -A zg=()
 	read -ra groups <<<"${cfg[zip_exclude]-}"
+	read_conf "$mtcl/config/zip-groups.conf" zg
+	# The paths of the profile's own groups: stub and kept files in them
+	# are not packed (stub_wanted).
+	local -a profex=() gp=()
+	for group in "${groups[@]}"; do
+		[[ -v zg[$group] ]] || continue
+		read -ra gp <<<"${zg[$group]}"
+		profex+=("${gp[@]}")
+	done
 	# The script library a module replaces leaves the zip unless the module
 	# is "script"; its off_groups leave it when the module is off.
 	(( nozip )) || modules_groups mods groups '@(static|shared|off)' || exit 1
+	# The stub files of those modules go into the zip in place of the
+	# replaced files (stubs_overlay, below). A path of a group that a stub
+	# file replaces as it is stays out of ZIP_EXCLUDE, so that its entry in
+	# tclIndex stays too.
+	local -a stubdirs=() gpaths=() stub_keep=()
+	local -A stubbed=()
+	local sdir sf p
+	(( nozip )) || modules_stubdirs mods stubdirs || exit 1
+	(( nozip )) || modules_keep mods stub_keep || exit 1
+	for sdir in "${stubdirs[@]}"; do
+		while IFS= read -r -d '' sf; do
+			stubbed[${sf#"$sdir"/}]=1
+		done < <(find "$sdir" -type f -print0)
+	done
 	if (( ${#groups[@]} )); then
-		read_conf "$mtcl/config/zip-groups.conf" zg
 		local -A seen=()
 		for group in "${groups[@]}"; do
 			[[ $group != *.* && -v zg[$group] ]] || die "unknown zip group: $group (profile $profile, see config/zip-groups.conf)"
 			[[ -v seen[$group] ]] && continue
 			seen[$group]=1
-			paths+=" ${zg[$group]}"
+			read -ra gpaths <<<"${zg[$group]}"
+			for p in "${gpaths[@]}"; do
+				[[ -v stubbed[$p] ]] || paths+=" $p"
+			done
 		done
-		makeargs+=("ZIP_EXCLUDE=${paths# }")
+		[[ -n $paths ]] && makeargs+=("ZIP_EXCLUDE=${paths# }")
 	fi
 	# init = standard (default) | minimal: minimal packs tcl/library/minimal
 	# (a smaller init.tcl, initlazy.tcl, autoload.tcl) over the library in the zip.
@@ -263,12 +350,13 @@ main() {
 		minimal)
 			overlays+=("$tcl_src/library/minimal")
 			cflags+=" -DTCL_LIB_AUTOINDEX"
-			"$mtcl/tools/mklibindex.sh" -c "$tcl_src/library/tclIndex" "$tcl_src/generic/tclLibIndex.h" \
+			"$mtcl/tools/mklibindex.sh" -c -o "$mtcl/config/libindex.override" "$tcl_src/library/tclIndex" "$tcl_src/generic/tclLibIndex.h" \
 				|| die "the library's autoload table is out of date"
 			;;
 		*) die "init must be standard or minimal (profile $profile)" ;;
 	esac
 	(( ${#pmfiles[@]} )) && overlays+=("$bdir/pkgmap-vfs")
+	(( ${#stubdirs[@]} + ${#stub_keep[@]} )) && overlays+=("$bdir/stubs-vfs")
 	# The zip packages, staged after the first make (packages_stage).
 	packages_have_zip pkgents && overlays+=("$bdir/packages-vfs")
 	# zip_format = deflate (default: configure's "zip -rq") | compact (no
@@ -298,6 +386,8 @@ main() {
 	local pmchanged=0
 	pkgmap_overlay "$bdir" "${pmfiles[@]}" || exit 1
 	pmchanged=$REPLY
+	stubs_overlay "$bdir" "${stubdirs[@]}" || exit 1
+	(( REPLY )) && pmchanged=1
 	if [[ ${cfg[init]-standard} == minimal ]]; then
 		local dir
 		for dir in "${overlays[@]}"; do
@@ -326,8 +416,8 @@ main() {
 		printf '%s\n' "$stamp" >"$bdir/.config-stamp"
 		: >"$bdir/make.log"
 	fi
-	# make does not know the files of the pkgmap overlay: a changed one
-	# rebuilds the zip.
+	# make does not know the files of the pkgmap and stub overlays: a
+	# changed one rebuilds the zip.
 	(( pmchanged )) && remove_zip "$bdir"
 	if [[ -n $zipopts ]] && grep -q '^NATIVE_ZIP[[:space:]]*=.*minizip' "$bdir/Makefile"; then
 		die "zip_format ${cfg[zip_format]} needs Info-ZIP zip, which configure did not find (install the zip package)"

@@ -3898,7 +3898,8 @@ MODULE_SCOPE void	TclClockInit(Tcl_Interp *interp);
 	|| defined(TCL_MOD_REFCHAN) || defined(TCL_MOD_EXEC) \
 	|| defined(TCL_MOD_REGEXP) || defined(TCL_MOD_COMPILE) \
 	|| defined(TCL_MOD_OO) || defined(TCL_MOD_LSEQ) \
-	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING)
+	|| defined(TCL_MOD_SOCKET) || defined(TCL_MOD_ENCODING) \
+	|| defined(TCL_MOD_FILEUTIL) || defined(TCL_MOD_WORD)
 #   define TCL_MOD_HELPERS
 typedef struct {
     const char *package;	/* Package name; also the AssocData key of
@@ -3922,6 +3923,80 @@ MODULE_SCOPE const void *TclGetModuleHooks(Tcl_Interp *interp,
 MODULE_SCOPE Tcl_ObjCmdProc2 TclLazyObjCmd;
 MODULE_SCOPE void	TclCreateLazyCommands(Tcl_Interp *interp,
 			    const TclLazyCommand *commands);
+#endif
+
+/*
+ * Modules whose replaced library files are stub files that load them with
+ * [::tcl::ModuleRequire <package> ?command?] (tclPkg.c): a stub file takes
+ * the place of a script file of the library, so that autoloading, also in a
+ * Safe Base interpreter, reaches the module. Add a module's guard here and
+ * its TclModule to the allowlist in tclPkg.c.
+ */
+
+#if defined(TCL_MOD_FILEUTIL) || defined(TCL_MOD_WORD)
+#   define TCL_MOD_STUBFILES
+MODULE_SCOPE Tcl_ObjCmdProc2 TclModuleRequireObjCmd;
+#endif
+
+#if defined(TCL_MOD_FILEUTIL) || defined(BUILD_fileutil) \
+	|| defined(TCL_MOD_WORD) || defined(BUILD_word)
+/*
+ * The commands of a module that has a table of them (readFile, writeFile
+ * and foreachLine of tcl::fileutil: tclFileutilCore.c; the five commands of
+ * tcl::word): the table is the module's hooks, stored as interpreter
+ * AssocData under the package name. Ended by an entry without a name.
+ * [::tcl::ModuleRequire] creates commands from it again where a stub file
+ * is sourced again, as sourcing the script file again would.
+ */
+
+typedef struct {
+    const char *name;		/* Fully qualified command name. */
+    Tcl_ObjCmdProc2 *objProc2;
+    Tcl_ObjCmdProc2 *nreProc2;	/* NULL if the command is not NRE-enabled. */
+} TclModuleCommand;
+
+/*
+ * TclCreateModuleCommand creates a command of such a table unless the
+ * interpreter has a command of that name already (a script's own proc, for
+ * one), NRE-enabled when the entry has nreProc2.
+ * Inline, so that the core and the modules, also shared ones, share it.
+ */
+
+static inline void
+TclCreateModuleCommand(
+    Tcl_Interp *interp,
+    const TclModuleCommand *cmdPtr)
+{
+    Tcl_CmdInfo info;
+
+    if (Tcl_GetCommandInfo(interp, cmdPtr->name, &info)) {
+	return;
+    }
+    if (cmdPtr->nreProc2 != NULL) {
+	Tcl_NRCreateCommand2(interp, cmdPtr->name, cmdPtr->objProc2,
+		cmdPtr->nreProc2, NULL, NULL);
+    } else {
+	Tcl_CreateObjCommand2(interp, cmdPtr->name, cmdPtr->objProc2, NULL,
+		NULL);
+    }
+}
+
+/*
+ * While the core loads a module into an interpreter only so that it can put
+ * it into a safe child (ModuleLoad in tclPkg.c), the interpreter has
+ * AssocData under this key whose value is the package name: an init function
+ * that sees its own package there creates no commands, so that the
+ * interpreter gets nothing it did not ask for.
+ */
+
+#define TCL_MODULE_FOR_CHILD_KEY "tcl::moduleForChild"
+#endif
+#ifdef TCL_MOD_FILEUTIL
+MODULE_SCOPE const TclModule tclFileutilModule;
+MODULE_SCOPE void	TclFileutilInit(Tcl_Interp *interp);
+MODULE_SCOPE void	TclFileutilMakeSafe(Tcl_Interp *interp);
+MODULE_SCOPE int	TclFileutilCreateCommand(Tcl_Interp *interp,
+			    const char *name);
 #endif
 
 #ifdef TCL_HAVE_BUILD_ID

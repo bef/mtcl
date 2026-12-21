@@ -67,6 +67,20 @@ check msgcat {expr {[package require msgcat] ne ""}} 1
 check {clock format} {clock format 0 -gmt 1 -format %Y-%m-%d} 1970-01-01
 check {clock scan} {clock scan 1970-01-02 -gmt 1 -format %Y-%m-%d} 86400
 
+# The word helpers (module word, if the profile has it) scan without regular
+# expressions for the default word characters.
+set haveWord [expr {![catch {package require tcl::word}]}]
+check {word, default characters} {
+    expr {!$haveWord || [list [tcl_wordBreakAfter "ab cd" 0] \
+	    [tcl_startOfPreviousWord "ab cd" 4]] eq {2 3}}
+} 1
+check {word, other characters} {
+    expr {!$haveWord || ([catch {
+	set ::tcl_wordchars {\S}
+	tcl_wordBreakAfter "a b" 0
+    } msg] && [string match *tcl::regexp* $msg])}
+} 1
+
 check {.tm package} {
     set tmdir [file tempdir]
     set f [open [file join $tmdir smoketm-1.0.tm] w]

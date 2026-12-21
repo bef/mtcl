@@ -1,0 +1,318 @@
+# Tests for the module "platform" (package platform 1.2.0):
+# platform::generic, platform::identify and platform::patterns in C. Every
+# expected value is what the script version in tcl/library/platform gives in
+# a child interpreter, so that a difference fails. platform.test of the Tcl
+# suite tests the package itself; this file covers values the host does not
+# have, by setting tcl_platform in two children.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+namespace eval ::platformtest {
+    namespace import ::tcltest::*
+
+    variable here [file dirname [file normalize [info script]]]
+    variable libDir [file normalize [file join $here .. .. .. .. library platform]]
+
+    # The package comes from the module: its commands are not procs.
+    testConstraint platformModule [expr {
+	![catch {package require platform 1.2.0}]
+	&& [catch {info body ::platform::generic}]
+	&& [file exists [file join $libDir platform.tcl]]
+    }]
+    testConstraint exec [llength [info commands exec]]
+    testConstraint sourceTree [expr {
+	[file exists [file join $libDir shell.tcl]]
+	&& [file exists [file join $here .. stubs platform shell.tcl]]
+    }]
+    # Only a library with the stub files (zip, installed tree) has the
+    # shell.tcl that finds platform.tcl beside itself; the file is the last
+    # word of the package's ifneeded script (a .tm file in an installed tree).
+    testConstraint stubLibrary [expr {
+	![catch {package require platform::shell}]
+	&& [apply {{f} {
+	    set c [open $f]
+	    try {
+		string match {*ifneeded platform::shell*} [read $c]
+	    } finally {
+		close $c
+	    }
+	}} [lindex [package ifneeded platform::shell [package provide platform::shell]] end]]
+    }]
+    testConstraint shell [expr {
+	[llength [info commands exec]]
+	&& ![catch {package require platform::shell}]
+    }]
+
+    test platform-module-0.1 {package platform comes from the module} -body {
+	package require platform 1.2.0
+	# A C command, not a proc.
+	expr {[catch {info body ::platform::generic}] == 1}
+    } -result 1
+
+    proc scriptChild {} {
+	variable libDir
+	set c [interp create]
+	$c eval [list source [file join $libDir platform.tcl]]
+	return $c
+    }
+
+    # The script's identify asks ldd on Linux; without a working one it says
+    # "unknown" (the module does not ask).
+    testConstraint scriptIdentifies [expr {
+	[llength [info commands exec]] && [apply {{} {
+	    set c [scriptChild]
+	    try {
+		expr {![string match *unknown* [$c eval {platform::identify}]]}
+	    } finally {
+		interp delete $c
+	    }
+	} ::platformtest}]
+    }]
+
+    proc moduleChild {} {
+	set c [interp create]
+	$c eval {package require platform 1.2.0}
+	return $c
+    }
+
+    # Runs script in a module child and a script child, after setting
+    # tcl_platform entries (a dict) in both; returns {module script}.
+    proc both {script {plat {}}} {
+	set r {}
+	foreach make {moduleChild scriptChild} {
+	    set c [$make]
+	    try {
+		dict for {k v} $plat {
+		    $c eval [list set ::tcl_platform($k) $v]
+		}
+		lappend r [$c eval [list catch $script m]] [$c eval {set m}]
+	    } finally {
+		interp delete $c
+	    }
+	}
+	lassign $r c1 m1 c2 m2
+	return [list [list $c1 $m1] [list $c2 $m2]]
+    }
+
+    # A difference between the module and the script, or {}.
+    proc same {script {plat {}}} {
+	lassign [both $script $plat] a b
+	if {$a eq $b} {
+	    return {}
+	}
+	return [list module $a script $b]
+    }
+
+    # The machines of tcl_platform: os machine wordSize osVersion platform.
+    variable machines {
+	{Linux x86_64 8 6.1 unix}
+	{Linux x86_64 4 6.1 unix}
+	{Linux i686 4 6.1 unix}
+	{Linux i386 4 6.1 unix}
+	{Linux ia32 4 6.1 unix}
+	{Linux intel 4 6.1 unix}
+	{Linux armv7l 4 6.1 unix}
+	{Linux aarch64 8 6.1 unix}
+	{Linux mips 4 6.1 unix}
+	{Linux riscv64 8 6.1 unix}
+	{Linux ppc 4 6.1 unix}
+	{Linux ppc64le 8 6.1 unix}
+	{Linux Power-Macintosh 4 6.1 unix}
+	{Linux PowerPC 4 6.1 unix}
+	{Linux ia64 8 6.1 unix}
+	{Linux ia64 4 6.1 unix}
+	{Windows\ NT amd64 8 10.0 windows}
+	{Windows\ NT intel 4 10.0 windows}
+	{Windows\ NT amd64 4 10.0 windows}
+	{Windows\ NT x86_64 8 10.0 unix}
+	{CYGWIN_NT-10.0 x86_64 8 3.5 unix}
+	{SunOS sun4u 4 5.10 unix}
+	{SunOS sun4v 8 5.11 unix}
+	{SunOS i86pc 8 5.11 unix}
+	{SunOS i86pc 4 5.11 unix}
+	{SunOS ia64 8 5.8 unix}
+	{SunOS sun4u 8 5.8 unix}
+	{Darwin x86_64 8 18.7.0 unix}
+	{Darwin i386 8 9.8.0 unix}
+	{Darwin i386 4 9.8.0 unix}
+	{Darwin x86_64 8 19.6.0 unix}
+	{Darwin x86_64 8 20.6.0 unix}
+	{Darwin arm64 8 23.4.0 unix}
+	{Darwin arm64 8 24.1.0 unix}
+	{Darwin arm64 8 25.2.0 unix}
+	{Darwin arm64 8 26.0.0 unix}
+	{Darwin Power-Macintosh 4 8.11.0 unix}
+	{AIX 00F6 4 3 unix}
+	{AIX 00F6 8 3 unix}
+	{HP-UX 9000/800 8 B.11.31 unix}
+	{HP-UX 9000/800 4 B.11.31 unix}
+	{HP-UX ia64 8 B.11.31 unix}
+	{OSF1 alpha 8 V5.1 unix}
+	{FreeBSD amd64 8 14.0 unix}
+	{NetBSD x86_64 8 10.0 unix}
+	{Haiku BePC 4 1 unix}
+	{GNU_Hurd i686 4 0.9 unix}
+    }
+
+    set n 0
+    foreach m $machines {
+	lassign $m os machine ws osv plat
+	set pdict [dict create os $os machine $machine wordSize $ws \
+		osVersion $osv platform $plat]
+	test platform-module-1.[incr n] "generic: $os $machine $ws $osv" -constraints \
+		platformModule -body {
+	    same {platform::generic} $pdict
+	} -result {}
+	# On Linux the module says what it was compiled for, the script asks
+	# ldd: compared on the real host only (platform-module-2.*).
+	if {[string tolower [lindex $os 0]] ne "linux"} {
+	    test platform-module-1.$n.i "identify: $os $machine $ws $osv" -constraints \
+		    platformModule -body {
+		same {platform::identify} $pdict
+	    } -result {}
+	}
+    }
+
+    test platform-module-1.generic-error {a missing tcl_platform entry} -constraints platformModule -body {
+	same {unset ::tcl_platform(machine); platform::generic}
+    } -result {}
+
+    # The real host.
+    test platform-module-2.1 {generic equals the script's} -constraints platformModule -body {
+	same {platform::generic}
+    } -result {}
+    test platform-module-2.2 {identify equals the script's} -constraints {
+	platformModule exec scriptIdentifies
+    } -body {
+	same {platform::identify}
+    } -result {}
+    test platform-module-2.3 {identify on Linux names the libc it was built for} -constraints {
+	platformModule
+    } -body {
+	set id [platform::identify]
+	expr {$::tcl_platform(os) ne "Linux" || [regexp {^linux-(glibc|musl|unknown)-[^-]+$} $id]}
+    } -result 1
+    test platform-module-2.4 {identify starts no process} -constraints {
+	platformModule exec
+    } -body {
+	set c [moduleChild]
+	try {
+	    $c eval {rename exec {}}
+	    set r [$c eval {platform::identify}]
+	} finally {
+	    interp delete $c
+	}
+	expr {$r eq [platform::identify] && $r ne ""}
+    } -result 1
+    # patterns of every value identify can return, and more.
+    variable ids {linux-glibc-x86_64 linux-musl-x86_64 linux-uclibc-x86_64
+	linux-glibc-arm linux-unknown-arm linux-musl-arm linux-unknown-mips
+	linux--x86_64 linux-a-b-c linux-glibc linuxfoo-bar-baz
+	macosx10.5-ix86 macos14-arm64 macos11-arm macos15-x86_64
+	macos26-arm64 macos25-arm macos20-ix86 macos10-x86_64 macos12-ix86
+	macosx10.14-x86_64 macosx10.13-x86_64 macosx10.9-ix86 macosx11-arm
+	macosx-powerpc macosx-x86_64 macosx-ix86 macosx-universal macosx-arm
+	macos-x86_64 macos-arm macosx-
+	solaris2.10-sparc solaris2.6-sparc solaris2.8-sparc64 solaris-sparc
+	solaris2.7-ix86 solaris5.11-x86_64
+	win32-x86_64 win32-ix86 cygwin-x86_64 freebsd-amd64 hpux-parisc64
+	aix-powerpc64 tcl x y-z}
+    set n 0
+    foreach id $ids {
+	test platform-module-3.[incr n] "patterns $id" -constraints platformModule -body {
+	    same [list platform::patterns $id]
+	} -result {}
+    }
+
+    test platform-module-3.real {the values the module gives} -constraints platformModule -body {
+	list [platform::patterns linux-musl-x86_64] \
+	    [platform::patterns linux-unknown-arm] \
+	    [platform::patterns macos14-arm64] \
+	    [platform::patterns tcl]
+    } -result {{linux-musl-x86_64 linux-unknown-x86_64 tcl} {linux-unknown-arm tcl} {macos14-arm64 macos13-arm64 macos12-arm64 macos11-arm64 macosx10.15-arm64 macosx10.14-arm64 macosx10.13-arm64 macosx10.12-arm64 macosx10.11-arm64 macosx10.10-arm64 macosx10.9-arm64 tcl} tcl}
+
+    test platform-module-4.1 {wrong # args} -constraints platformModule -body {
+	list [catch {platform::patterns} m1] $m1 [catch {platform::generic x} m2] $m2 \
+	    [catch {platform::identify x} m3] $m3
+    } -result {1 {wrong # args: should be "platform::patterns id"} 1 {wrong # args: should be "platform::generic"} 1 {wrong # args: should be "platform::identify"}}
+
+    test platform-module-4.2 {the errors equal the script's} -constraints platformModule -body {
+	list [same {platform::patterns} {}] [same {platform::generic x}] \
+	    [same {platform::identify x}] \
+	    [same {platform::patterns solaris2-sparc}] \
+	    [same {platform::patterns solaris2.x-sparc}] \
+	    [same {platform::patterns macos14-x86_64}] \
+	    [same {platform::patterns macosfoo-arm}]
+    } -result {{} {} {} {} {} {} {}}
+
+    test platform-module-5.1 {platform::shell finds platform.tcl and runs a shell} -constraints {
+	platformModule shell stubLibrary
+    } -body {
+	set exe [info nameofexecutable]
+	expr {[platform::shell::generic $exe] eq [platform::generic]
+	    && [platform::shell::platform $exe] eq $::tcl_platform(platform)}
+    } -result 1
+
+    test platform-module-5.2 {platform::shell::identify with the shell} -constraints {
+	platformModule shell stubLibrary scriptIdentifies
+    } -body {
+	expr {[platform::shell::identify [info nameofexecutable]] eq [platform::identify]}
+    } -result 1
+
+    test platform-module-5.0 {stubs/platform/shell.tcl is the library's shell.tcl, but for LOCATE} -constraints {
+	sourceTree
+    } -body {
+	variable libDir
+	variable here
+	set l {}
+	foreach f [list [file join $libDir shell.tcl] \
+		[file join $here .. stubs platform shell.tcl]] {
+	    set c [open $f]
+	    lappend l [split [read $c] \n]
+	    close $c
+	}
+	lassign $l a b
+	set d {}
+	if {[llength $a] != [llength $b]} {
+	    return [list lines [llength $a] [llength $b]]
+	}
+	foreach x $a y $b {
+	    if {$x ne $y} {
+		lappend d [string trim $x]
+	    }
+	}
+	set d
+    } -result {{set pl [package ifneeded platform [package require platform]]} {set base [lindex $pl end]}}
+
+    test platform-module-5.3 {platform::shell needs the module's package, not the script} -constraints {
+	platformModule shell stubLibrary
+    } -body {
+	# LOCATE must find platform.tcl beside shell.tcl, not through the
+	# package's ifneeded script (which here loads the module).
+	set c [interp create]
+	try {
+	    $c eval {package require platform::shell}
+	    $c eval {
+		platform::shell::LOCATE base out
+		try {
+		    set f [open $base]
+		    set d [read $f]
+		    close $f
+		    list [string match {*proc ::platform::generic *} $d] \
+			    [string match {*package provide platform 1.2.0*} $d]
+		} finally {
+		    if {$out} {file delete -force $base}
+		}
+	    }
+	} finally {
+	    interp delete $c
+	}
+    } -result {1 1}
+}
+
+namespace delete ::platformtest
+::tcltest::cleanupTests
+return
