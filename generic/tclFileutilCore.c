@@ -10,7 +10,11 @@
  *	table of commands (its hooks, TclGetModuleHooks), loading the package
  *	on the first call. The package itself creates no commands in such an
  *	interpreter, so a command that a script redefined, renamed or deleted
- *	stays as the script left it. Safe interpreters get no commands here
+ *	stays as the script left it, also when another of them loads the
+ *	package; only autoloading the command's own stub file creates it again
+ *	if its name is free (TclFileutilCreateCommand, called by
+ *	[::tcl::ModuleRequire tcl::fileutil <name>]), as sourcing its script
+ *	file again would. Safe interpreters get no commands here
  *	(TclFileutilMakeSafe); the package's SafeInit creates them there.
  *
  * Copyright © 2026 The Tcl Core Team.
@@ -75,6 +79,46 @@ TclFileutilInit(
 	Tcl_NRCreateCommand2(interp, fileutilNames[i], FileutilObjCmd,
 		FileutilNRObjCmd, INT2PTR(i), NULL);
     }
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclFileutilCreateCommand --
+ *
+ *	Called by [::tcl::ModuleRequire tcl::fileutil <name>], the line of the
+ *	command's stub file, when the name is free: in an interpreter that is
+ *	not safe, creates the forwarding command of that name again, as
+ *	TclFileutilInit did.
+ *
+ * Results:
+ *	1 if it created the command; 0 in a safe interpreter (which gets the
+ *	package's own command instead) or for a name it does not know.
+ *
+ * Side effects:
+ *	May create a command.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclFileutilCreateCommand(
+    Tcl_Interp *interp,
+    const char *name)
+{
+    size_t i;
+
+    if (Tcl_IsSafe(interp)) {
+	return 0;
+    }
+    for (i = 0; fileutilNames[i] != NULL; i++) {
+	if (strcmp(fileutilNames[i], name) == 0) {
+	    Tcl_NRCreateCommand2(interp, fileutilNames[i], FileutilObjCmd,
+		    FileutilNRObjCmd, INT2PTR(i), NULL);
+	    return 1;
+	}
+    }
+    return 0;
 }
 
 /*

@@ -6,10 +6,12 @@
  *	core has the commands already (tcl/generic/tclFileutilCore.c): they
  *	load this package on their first call and call its commands through
  *	the table stored here, so Fileutil_Init creates no commands, and one
- *	that a script redefined, renamed or deleted stays as it is. A safe
- *	interpreter gets the commands from Fileutil_SafeInit, which a stub
- *	file of the library ([::tcl::ModuleRequire tcl::fileutil]) runs
- *	there through the parent.
+ *	that a script redefined, renamed or deleted stays as it is until its
+ *	own stub file is autoloaded (the core creates it again then, as
+ *	sourcing its script would). A safe interpreter gets the commands from
+ *	Fileutil_SafeInit, which a stub file of the library
+ *	([::tcl::ModuleRequire tcl::fileutil <name>]) runs there through the
+ *	parent.
  */
 
 #include "tclInt.h"
@@ -53,7 +55,6 @@ Fileutil_SafeInit(
     Tcl_Interp *interp)
 {
     const TclModuleCommand *cmdPtr;
-    Tcl_CmdInfo info;
 
     if (Tclslim_CoreInit(interp, "tcl::fileutil") != TCL_OK) {
 	return TCL_ERROR;
@@ -67,16 +68,7 @@ Fileutil_SafeInit(
     Tcl_SetAssocData(interp, "tcl::fileutil", NULL,
 	    (void *)fileutilCommands);
     for (cmdPtr = fileutilCommands; cmdPtr->name != NULL; cmdPtr++) {
-	if (Tcl_GetCommandInfo(interp, cmdPtr->name, &info)) {
-	    continue;
-	}
-	if (cmdPtr->nreProc2 != NULL) {
-	    Tcl_NRCreateCommand2(interp, cmdPtr->name, cmdPtr->objProc2,
-		    cmdPtr->nreProc2, NULL, NULL);
-	} else {
-	    Tcl_CreateObjCommand2(interp, cmdPtr->name, cmdPtr->objProc2,
-		    NULL, NULL);
-	}
+	TclCreateModuleCommand(interp, cmdPtr);
     }
     return Tcl_PkgProvideEx(interp, "tcl::fileutil",
 	    FILEUTIL_PACKAGE_VERSION, NULL);

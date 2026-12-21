@@ -496,6 +496,72 @@ namespace eval ::wordtest {
     } -cleanup {
 	::safe::interpDelete $c
     } -result {2 {} 2}
+
+    # word-6: a safe interpreter's load puts nothing into its parent, which
+    # loads the package for it; the stub file sourced again sets the
+    # variables again, as word.tcl does.
+
+    test word-6.1 {a safe child's load leaves the parent without the commands and variables} -constraints {
+	wordModule
+    } -setup {
+	set p [interp create]
+    } -body {
+	$p eval {
+	    interp create -safe s
+	    s eval {::tcl::ModuleRequire tcl::word}
+	    list [info commands tcl_*] [info exists ::tcl_wordchars] \
+		[info exists ::tcl_nonwordchars] [s eval {tcl_endOfWord "ab cd" 0}]
+	}
+    } -cleanup {
+	interp delete $p
+    } -result {{} 0 0 2}
+
+    test word-6.2 {after a safe child's load, the parent's own stub load gives it the commands} -constraints {
+	wordModule
+    } -setup {
+	set p [interp create]
+    } -body {
+	$p eval {
+	    interp create -safe s
+	    s eval {::tcl::ModuleRequire tcl::word}
+	    ::tcl::ModuleRequire tcl::word
+	    list [tcl_endOfWord "ab cd" 0] $::tcl_wordchars $::tcl_nonwordchars \
+		[llength [info commands tcl_*]]
+	}
+    } -cleanup {
+	interp delete $p
+    } -result {2 {\w} {\W} 5}
+
+    test word-6.3 {the stub file again: unset variables are set again, as by word.tcl} -constraints {
+	wordModule
+    } -setup {
+	set c [moduleChild]
+    } -body {
+	$c eval {
+	    unset ::tcl_wordchars ::tcl_nonwordchars
+	    rename tcl_endOfWord {}
+	    ::tcl::ModuleRequire tcl::word
+	    list [tcl_endOfWord "ab cd" 0] $::tcl_wordchars $::tcl_nonwordchars
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {2 {\w} {\W}}
+
+    test word-6.4 {::tcl::ModuleRequire tcl::word with a command: only that one} -constraints {
+	wordModule
+    } -setup {
+	set c [moduleChild]
+    } -body {
+	$c eval {
+	    rename tcl_endOfWord {}
+	    rename tcl_wordBreakAfter {}
+	    ::tcl::ModuleRequire tcl::word ::tcl_endOfWord
+	    list [info commands tcl_endOfWord] [info commands tcl_wordBreakAfter] \
+		[catch {::tcl::ModuleRequire tcl::word ::readFile} m] $m
+	}
+    } -cleanup {
+	interp delete $c
+    } -result {tcl_endOfWord {} 1 {bad command "::readFile": must be ::tcl_wordBreakAfter, ::tcl_wordBreakBefore, ::tcl_endOfWord, ::tcl_startOfNextWord, or ::tcl_startOfPreviousWord}}
 }
 
 namespace delete ::wordtest
