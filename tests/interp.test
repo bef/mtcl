@@ -670,6 +670,35 @@ test interp-15.1 {testing file sharing} {
     z eval close stdout
     list [catch {z eval puts hello} msg] $msg
 } {1 {can not find channel named "stdout"}}
+# A trusted child's close of a standard channel must not close it for its
+# ancestors, also when they have not used a channel yet: run in a fresh
+# process, whose main interpreter has no channel table.
+test interp-15.1.1 {child closing stdout keeps the parent's stdout} -constraints {
+    stdio
+} -setup {
+    set script [makeFile {
+	interp create z
+	z eval close stdout
+	puts ok
+    } interp-15.1.1.tcl]
+} -body {
+    exec [interpreter] $script
+} -cleanup {
+    removeFile interp-15.1.1.tcl
+} -result ok
+test interp-15.1.2 {grandchild closing stdout keeps its ancestors' stdout} -constraints {
+    stdio
+} -setup {
+    set script [makeFile {
+	interp create z
+	z eval {interp create y; y eval close stdout}
+	puts [z eval {list [catch {puts -nonewline stdout ""} m] $m}]
+    } interp-15.1.2.tcl]
+} -body {
+    exec [interpreter] $script
+} -cleanup {
+    removeFile interp-15.1.2.tcl
+} -result {0 {}}
 test interp-15.2 {testing file sharing} -body {
     catch {interp delete z}
     interp create z

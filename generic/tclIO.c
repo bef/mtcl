@@ -1068,6 +1068,19 @@ GetChannelTable(
 	 */
 
 	if (Tcl_IsSafe(interp) == 0) {
+	    Tcl_Interp *parent = Tcl_GetParent(interp);
+
+	    /*
+	     * The parent of a trusted interpreter is trusted too. Give it its
+	     * table (and with it its references to the standard channels)
+	     * first: otherwise this child could hold the last reference, and
+	     * a [close stdout] here would close stdout for the parent as well.
+	     */
+
+	    if (parent != NULL) {
+		(void) GetChannelTable(parent);
+	    }
+
 	    stdinChan = Tcl_GetStdChannel(TCL_STDIN);
 	    if (stdinChan != NULL) {
 		Tcl_RegisterChannel(interp, stdinChan);
