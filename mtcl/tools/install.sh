@@ -128,11 +128,27 @@ main() {
 	# tm_of <path>: the module file that Tcl's make install made of the
 	# library file library/<path> (library/platform/shell.tcl:
 	# <tmdir>/platform/shell-1.1.4.tm; library/platform/platform.tcl:
-	# <tmdir>/platform-1.2.0.tm), in REPLY; fails if there is none.
+	# <tmdir>/platform-1.2.0.tm), in REPLY; fails if there is none. The
+	# version is the one the source file provides (as in Tcl's Makefile),
+	# so that an older module file left in a reused prefix is not taken;
+	# without a literal "package provide" line, the only module file of
+	# that name.
 	tm_of() {
-		local base=${1%.tcl} f
-		local -a cand=("$tmdir/$base"-*.tm)
-		[[ ${base#*/} == "${base%/*}" ]] && cand+=("$tmdir/${base%/*}"-*.tm)
+		local base=${1%.tcl} f ver='*' line
+		local -a cand=()
+		if [[ -f $tcl_src/library/$1 ]]; then
+			while IFS= read -r line; do
+				if [[ $line =~ ^package\ provide\ [^[:space:]]+\ ([0-9][0-9.ab]*)[[:space:]]*$ ]]; then
+					ver=${BASH_REMATCH[1]}
+					break
+				fi
+			done <"$tcl_src/library/$1"
+		fi
+		# shellcheck disable=SC2206 # $ver is a version or the glob *
+		cand=("$tmdir/$base"-$ver.tm)
+		# shellcheck disable=SC2206 # the same
+		[[ ${base#*/} == "${base%/*}" ]] && cand+=("$tmdir/${base%/*}"-$ver.tm)
+		[[ $ver == '*' ]] && (( ${#cand[@]} > 1 )) && return 1
 		for f in "${cand[@]}"; do
 			[[ -f $f ]] || continue
 			REPLY=$f
