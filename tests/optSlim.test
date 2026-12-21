@@ -15,12 +15,14 @@ if {"::tcltest" ni [namespace children]} {
 
 # Only the minimal init.tcl sets this variable.
 testConstraint minimalInit [info exists ::tcl::auto_initdir]
+testConstraint sourceTree [file readable [file join \
+	[file dirname $::tcltest::testsDirectory] library opt pkgIndex.tcl]]
 
 test optSlim-1.1 {opt has an ifneeded script before any package unknown} -constraints minimalInit -body {
     set i [interp create]
-    set r [$i eval {package ifneeded opt 0.4.10}]
+    expr {[$i eval {package ifneeded opt 0.4.10}] ne ""}
+} -cleanup {
     interp delete $i
-    expr {$r ne ""}
 } -result 1
 
 test optSlim-1.2 {package require opt does not scan} -constraints minimalInit -body {
@@ -33,10 +35,9 @@ test optSlim-1.2 {package require opt does not scan} -constraints minimalInit -b
 	}
 	package unknown probe
     }
-    set r [$i eval {package require opt}]
-    set scanned [$i eval {info exists ::scanned}]
+    list [$i eval {package require opt}] [$i eval {info exists ::scanned}]
+} -cleanup {
     interp delete $i
-    list $r $scanned
 } -result {0.4.10 0}
 
 test optSlim-1.3 {a Safe Base child loads opt} -body {
@@ -48,17 +49,198 @@ test optSlim-1.3 {a Safe Base child loads opt} -body {
     }
 } -result 0.4.10
 
-test optSlim-1.4 {the version matches library/opt/pkgIndex.tcl} -constraints minimalInit -body {
+test optSlim-1.4 {the version matches library/opt/pkgIndex.tcl} -constraints {minimalInit sourceTree} -body {
     set f [file join [file dirname $::tcltest::testsDirectory] library opt pkgIndex.tcl]
-    if {![file readable $f]} {
-	error "no source tree: $f"
-    }
     set fd [open $f]
     set data [read $fd]
     close $fd
     regexp {package ifneeded opt (\S+)} $data -> v
     expr {$v eq [lindex [package versions opt] 0]}
 } -result 1
+
+# Differential tests: upstream's opt and the slim opt, each sourced into
+# a fresh interpreter, must give the same code, result and error code.
+
+set optUpstream [file join [file dirname $::tcltest::testsDirectory] \
+	library opt optparse.tcl]
+set optSlim [file join [file dirname $::tcltest::testsDirectory] \
+	library slim opt optparse.tcl]
+testConstraint optSources [expr {[file readable $optUpstream]
+	&& [file readable $optSlim]}]
+
+proc optRun {file script} {
+    set i [interp create]
+    try {
+	set c [catch {
+	    $i eval [list source -encoding utf-8 $file]
+	    $i eval $script
+	} r o]
+	list $c $r [expr {$c == 1 ? [dict getdef $o -errorcode {}] : ""}]
+    } finally {
+	interp delete $i
+    }
+}
+proc optSame {script} {
+    set a [optRun $::optUpstream $script]
+    set b [optRun $::optSlim $script]
+    if {$a eq $b} {
+	return same
+    }
+    list upstream $a slim $b
+}
+# (Lvarset1 with a non-numeric index loops forever in upstream's opt: it
+# compares the index as a string.)
+# Registers each description (one per argument) and returns what was
+# stored, or the error, followed by the key counter and the keys.
+proc optDescs {args} {
+    optSame [list apply {descs {
+	set r {}
+	foreach d $descs {
+	    lappend r [catch {
+		::tcl::OptKeyGetDesc [::tcl::OptKeyRegister $d]
+	    } m o] $m [dict getdef $o -errorcode {}]
+	}
+	lappend r $::tcl::OptDescN [lsort [array names ::tcl::OptDesc]]
+    }} $args]
+}
+set optTypes {-int -float -boolean -choice -list -script -string -any
+    -name -blah}
+
+test optSlim-2.1 {one-word items} -constraints optSources -body {
+    optDescs a -f ?o? args - ? -- {{a}} {{-f}} {{?o?}} {{args}} {{-}}
+} -result same
+test optSlim-2.2 {two-word items: guessed types} -constraints optSources -body {
+    set ds {}
+    foreach n {a -f ?o? args} {
+	foreach v {true false 12 -5 0x10 1.5 1e3 .5 yes hello {some help} {}} {
+	    lappend ds [list [list $n $v]]
+	}
+    }
+    optDescs {*}$ds
+} -result same
+test optSlim-2.3 {three-word items with a type} -constraints optSources -body {
+    set ds {}
+    foreach n {a -f ?o? args} {
+	foreach t $::optTypes {
+	    lappend ds [list [list $n $t {x y} help]] \
+		[list [list $n $t {x y}]]
+	}
+    }
+    optDescs {*}$ds
+} -result same
+test optSlim-2.4 {three-word items without a type} -constraints optSources -body {
+    set ds {}
+    foreach n {a -f ?o? args} {
+	foreach v {5 true 1.5 word - {} {-} {- x}} {
+	    lappend ds [list [list $n $v help]]
+	}
+    }
+    optDescs {*}$ds
+} -result same
+test optSlim-2.5 {flag groups between values} -constraints optSources -body {
+    optDescs {{-a} {-b 1} v1 {-c} {?o? x} {-d -int 3} {-e} args} \
+	{v1 {-a} v2} {{-a} {-b true "help b"}} {} {{-a} v1} {v1 {-a} {-b}} \
+	{v1 ?o? args} {{-a} {-b} v1 {-c} v2 {-d}}
+} -result same
+test optSlim-2.6 {description errors} -constraints optSources -body {
+    optDescs {a args b} {args args} {args {-f}} {{a x y z w}} {{a b c d}} \
+	{{a -int b c d}} {{-f b c d}} {{}} {v {}} [list {a "b}] "a \{" \
+	{a {-x {}}}
+} -result same
+test optSlim-2.7 {keys} -constraints optSources -body {
+    optSame {
+	proc t args {
+	    list [catch {uplevel 1 $args} m o] $m [dict getdef $o -errorcode {}] \
+		$::tcl::OptDescN [lsort [array names ::tcl::OptDesc]]
+	}
+	list \
+	    [t ::tcl::OptKeyRegister {} 0] [t ::tcl::OptKeyRegister {} 1] \
+	    [t ::tcl::OptKeyRegister {}] [t ::tcl::OptKeyRegister {} 5] \
+	    [t ::tcl::OptKeyRegister {}] [t ::tcl::OptKeyRegister {}] \
+	    [t ::tcl::OptKeyRegister {}] [t ::tcl::OptKeyRegister {}] \
+	    [t ::tcl::OptKeyRegister a k] [t ::tcl::OptKeyGetDesc k] \
+	    [t ::tcl::OptKeyRegister -b k] [t ::tcl::OptKeyGetDesc k] \
+	    [t info exists ::tcl::OptDesc(k)] [t ::tcl::OptKeyDelete k] \
+	    [t info exists ::tcl::OptDesc(k)] [t ::tcl::OptKeyDelete k] \
+	    [t ::tcl::OptKeyGetDesc k] [t ::tcl::OptKeyDelete nokey] \
+	    [t ::tcl::OptKeyGetDesc nokey] [t ::tcl::OptKeyRegister {a b} {}] \
+	    [t ::tcl::OptKeyRegister {a args b}] [t ::tcl::OptKeyGetDesc 9]
+    }
+} -result same
+test optSlim-2.8 {OptCheckType} -constraints optSources -body {
+    optSame {
+	set r {}
+	foreach t {int float boolean choice list script string any name blah
+		{} -x} {
+	    foreach v [list -x {} "a \{ c" 2.3 6 yes true 23 maYbe {a b} \
+		    0x10 { } - -5 1e400 {{}}] {
+		lappend r [catch {::tcl::OptCheckType $v $t {yes maYbe no}} \
+			m o] $m [dict getdef $o -errorcode {}]
+		lappend r [catch {::tcl::OptCheckType $v $t} m o] $m \
+			[dict getdef $o -errorcode {}]
+	    }
+	}
+	lappend r [catch {::tcl::OptCheckType yes choice "a \{"} m o] $m \
+		[dict getdef $o -errorcode {}]
+    }
+} -result same
+test optSlim-2.9 {list helpers and SetMax/SetMin} -constraints optSources -body {
+    optSame {
+	proc t args {
+	    list [catch {uplevel 1 $args} m o] $m [dict getdef $o -errorcode {}] \
+		[expr {[info exists ::l] ? $::l : "-unset-"}]
+	}
+	set r {}
+	foreach c {
+	    {Lempty {}} {Lempty {a b c}} {Lempty { }} {Lempty "a \{"}
+	    {Lget {a {b c d} e} {1 2}} {Lget {a b} {}} {Lget {a b} 1}
+	    {Lget {a b} {5 2}} {Lget {a b} end} {Lget {a {b {c d}}} {1 1 1}}
+	    {Lget {a b} x}
+	    {Lvarset l {1 2} D} {Lvarset l 1 X} {Lvarset l {} X}
+	    {Lvarset l {5 1} X} {Lvarset l end X} {Lvarset l {1 9} X}
+	    {Lvarset l -1 X} {Lvarset nol 1 X}
+	    {Lvarset1 l 6 X} {Lvarset1 l 1 X} {Lvarset1 l -1 X}
+	    {Lvarset1 l 3 X}
+	    {Lvarset1 nol 2 X}
+	    {Lvarset1nc l 1 X} {Lvarset1nc l 7 X} {Lvarset1nc l end X}
+	    {Lvarincr l {1 2}} {Lvarincr l {1 2} -9} {Lvarincr l 0}
+	    {Lvarincr l {1 0}} {Lvarincr l {1 2} 1.5} {Lvarincr l {5 0}}
+	    {Lvarincr l 2 x} {Lvarincr nol 1}
+	    {Lvarincr1 l 2} {Lvarincr1 l 2 5} {Lvarincr1 l 0} {Lvarincr1 l 7}
+	    {Lvarpop l} {Lvarpop1 l} {Lvarpop nol} {Lvarpop1 nol}
+	    {Lassign {a {b c 7 e} f} u v w x} {Lassign {} u} {Lassign {a b c} u}
+	    {Lassign {a b} arr(x) arr(y)} {Lassign "a \{" u} {Lassign {a b}}
+	} {
+	    unset -nocomplain l u v w x arr
+	    set l {a {b c 7 e} f}
+	    lappend r $c [t ::tcl::[lindex $c 0] {*}[lrange $c 1 end]] \
+		[info exists u] [info exists x] [array exists arr]
+	}
+	unset -nocomplain l
+	lappend r [t ::tcl::Lvarpop l] [t ::tcl::Lvarpop1 l]
+	set l {}
+	lappend r [t ::tcl::Lvarpop l] [t ::tcl::Lvarpop1 l]
+	foreach cmd {SetMax SetMin} {
+	    unset -nocomplain v
+	    lappend r [t ::tcl::$cmd v 3] [t ::tcl::$cmd v 7] \
+		[t ::tcl::$cmd v -7] [t ::tcl::$cmd v 6] [t set v] \
+		[t ::tcl::$cmd v abc] [t set v]
+	}
+	set r
+    }
+} -result same
+test optSlim-2.10 {package, export list and variables} -constraints optSources -body {
+    optSame {
+	list [package present opt] [lsort [namespace eval ::tcl {namespace export}]] \
+	    [array exists ::tcl::OptDesc] [array size ::tcl::OptDesc] \
+	    $::tcl::OptDescN [info exists ::tcl::emptyList] $::tcl::emptyList
+    }
+} -result same
+
+rename optRun {}
+rename optSame {}
+rename optDescs {}
+unset optUpstream optSlim optTypes
 
 ::tcltest::cleanupTests
 return
