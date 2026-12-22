@@ -326,7 +326,9 @@ typedef struct ZipEntry {
     int isDirectory;		/* 0 if file, 1 if directory, -1 if root */
     int depth;			/* Number of slashes in path. */
     int crc32;			/* CRC-32 as stored in ZIP */
-    int timestamp;		/* Modification time */
+    int timestamp;		/* Modification time: seconds since the epoch,
+				 * or, with ZE_F_DOS_TIME, the DOS date and
+				 * time of the archive. See ZipEntryTime(). */
     int isEncrypted;		/* True if data is encrypted */
     int flags;			/* See ZipEntryFlags for bit definitions. */
     unsigned char *data;	/* File data if written */
@@ -337,7 +339,8 @@ typedef struct ZipEntry {
 enum ZipEntryFlags {
     ZE_F_CRC_COMPARED = 1,	/* If 1, the CRC has been compared. */
     ZE_F_CRC_CORRECT = 2,	/* Only meaningful if ZE_F_CRC_COMPARED is 1 */
-    ZE_F_VOLUME = 4		/* Entry corresponds to //zipfs:/ */
+    ZE_F_VOLUME = 4,		/* Entry corresponds to //zipfs:/ */
+    ZE_F_DOS_TIME = 8		/* The timestamp is (DOS date << 16) | time */
 };
 
 /*
@@ -811,6 +814,44 @@ DosTimeDate(
     return ret;
 }
 
+/*
+ *-------------------------------------------------------------------------
+ *
+ * SetDosTimestamp, ZipEntryTime --
+ *
+ *	Set the modification time of an entry to the DOS date and time in its
+ *	archive, and get the modification time of any entry as a POSIX time_t.
+ *
+ *	The conversion waits until a time is asked for. It calls mktime(),
+ *	which some C libraries (such as uClibc-ng) make expensive by reading
+ *	the time zone files each time, and mounting an archive would do that
+ *	for every file in it.
+ *
+ *-------------------------------------------------------------------------
+ */
+
+static inline void
+SetDosTimestamp(
+    ZipEntry *z,
+    int dosDate,
+    int dosTime)
+{
+    z->timestamp = (int) (((unsigned) dosDate << 16) | (unsigned) dosTime);
+    z->flags |= ZE_F_DOS_TIME;
+}
+
+static time_t
+ZipEntryTime(
+    const ZipEntry *z)
+{
+    if (z->flags & ZE_F_DOS_TIME) {
+	unsigned stamp = (unsigned) z->timestamp;
+
+	return DosTimeDate((int) (stamp >> 16), (int) (stamp & 0xffff));
+    }
+    return z->timestamp;
+}
+
 static int
 ToDosTime(
     time_t when)
@@ -923,7 +964,8 @@ IsCryptHeaderValid(
      * calculation will (should) catch it. Only difference is it will be
      * reported as a corruption error instead of incorrect password.
      */
-    int dosTime = ToDosTime(z->timestamp);
+    int dosTime = (z->flags & ZE_F_DOS_TIME)
+	    ? (z->timestamp & 0xffff) : ToDosTime(z->timestamp);
     if (cryptHeader[11] == (unsigned char)(dosTime >> 8)) {
 	/* Infozip style - Tested with test-password.zip */
 	return 1;
@@ -2253,7 +2295,7 @@ ZipFSCatalogFilesystem(
 	    z->crc32 = ZipReadInt(start, end, gq + ZIP_CENTRAL_CRC32_OFFS);
 	    dosDate = ZipReadShort(start, end, gq + ZIP_CENTRAL_MDATE_OFFS);
 	    dosTime = ZipReadShort(start, end, gq + ZIP_CENTRAL_MTIME_OFFS);
-	    z->timestamp = DosTimeDate(dosDate, dosTime);
+	    SetDosTimestamp(z, dosDate, dosTime);
 	    z->numBytes = ZipReadInt(start, end,
 		    gq + ZIP_CENTRAL_UNCOMPLEN_OFFS);
 	    z->compressMethod = ZipReadShort(start, end,
@@ -2262,7 +2304,7 @@ ZipFSCatalogFilesystem(
 	    z->crc32 = ZipReadInt(start, end, lq + ZIP_LOCAL_CRC32_OFFS);
 	    dosDate = ZipReadShort(start, end, lq + ZIP_LOCAL_MDATE_OFFS);
 	    dosTime = ZipReadShort(start, end, lq + ZIP_LOCAL_MTIME_OFFS);
-	    z->timestamp = DosTimeDate(dosDate, dosTime);
+	    SetDosTimestamp(z, dosDate, dosTime);
 	    z->numBytes = ZipReadInt(start, end,
 		    lq + ZIP_LOCAL_UNCOMPLEN_OFFS);
 	    z->compressMethod = ZipReadShort(start, end,
@@ -2328,6 +2370,7 @@ ZipFSCatalogFilesystem(
 		zd->isDirectory = 1;
 		zd->offset = z->offset;
 		zd->timestamp = z->timestamp;
+		zd->flags |= z->flags & ZE_F_DOS_TIME;
 		zd->compressMethod = ZIP_COMPMETH_STORED;
 		Tcl_SetHashValue(hPtr, zd);
 		zd->name = (char *) Tcl_GetHashKey(&ZipFS.fileHash, hPtr);
@@ -4710,6 +4753,7 @@ ZipChannelClose(
 	assert(z->data || z->numBytes == 0);
 	z->compressMethod = ZIP_COMPMETH_STORED;
 	z->timestamp = time(NULL);
+	z->flags &= ~ZE_F_DOS_TIME;
 	z->isDirectory = 0;
 	z->isEncrypted = 0;
 	z->offset = 0;
@@ -5621,9 +5665,7 @@ ZipEntryStat(
 	    buf->st_mode = S_IFREG | 0555;
 	}
 	buf->st_size = z->numBytes;
-	buf->st_mtime = z->timestamp;
-	buf->st_ctime = z->timestamp;
-	buf->st_atime = z->timestamp;
+	buf->st_atime = buf->st_mtime = buf->st_ctime = ZipEntryTime(z);
 	ret = 0;
     } else if (ContainsMountPoint(path, -1)) {
 	/* An intermediate dir under which a mount exists */

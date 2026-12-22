@@ -1862,6 +1862,77 @@ namespace eval test_ns_zipfs {
     testzipfsfile mtime-get-mount  [list mtime $targetMount]       {\d+} -match regexp
     testzipfsfile mtime-get-mezzo  [list mtime $targetMountParent] {\d+} -match regexp
     testzipfsfile mtime-get-root   [list mtime [zipfs root]]       {\d+} -match regexp
+
+    # Archives hold local times, which are converted when they are asked for.
+    # POSIX rules in TZ, so no time zone database is needed.
+    proc settz {tz} {
+	variable savedtz
+	if {![info exists savedtz]} {
+	    set savedtz [array get ::env TZ]
+	}
+	set ::env(TZ) $tz
+    }
+    proc restoretz {} {
+	variable savedtz
+	unset -nocomplain ::env(TZ)
+	array set ::env $savedtz
+	unset savedtz
+	# Let the C library notice
+	clock format 0 -format %H
+    }
+    test zipfs-mtime-tz-1 "mtime uses the time zone of the call, not of the mount" -setup {
+	settz AAA0
+	zipfs mount [zippath test.zip] $targetMount
+    } -constraints unix -body {
+	set mtime [file mtime $targetFile]
+	settz AAA-1
+	list $mtime [expr {[file mtime $targetFile] - $mtime}]
+    } -cleanup {
+	cleanup
+	restoretz
+	unset -nocomplain mtime
+    } -result {1065455202 -3600}
+    test zipfs-mtime-tz-2 "encrypted file with a time skipped by daylight saving" -setup {
+	# cipher.bin is from 2023-09-09 16:23:54, day 252
+	settz AAA0BBB,J252/16,J300/2
+	zipfs mount [zippath test-password.zip] $defMountPt password
+    } -constraints unix -body {
+	unset -nocomplain chan
+	set chan [open [file join $defMountPt cipher.bin]]
+	gets $chan
+    } -cleanup {
+	if {[info exists chan]} {
+	    close $chan
+	    unset chan
+	}
+	cleanup
+	restoretz
+    } -result ciphertext
+    testConstraint 64bit [expr {$::tcl_platform(pointerSize) >= 8}]
+    test zipfs-mtime-2038-1 "mtime that needs more than 32 bits" -setup {
+	# Change the date of the file "test" from 2003-10-06 to 2050-10-06
+	set chan [open [zippath test.zip] rb]
+	set zipdata [string map [list \xD5\x7D\x46\x2F \xD5\x7D\x46\x8D] [read $chan]]
+	close $chan
+	zipfs mountdata $zipdata $targetMount
+    } -constraints 64bit -body {
+	clock format [file mtime $targetFile] -format "%Y-%m-%d %H:%M:%S"
+    } -cleanup {
+	cleanup
+	unset -nocomplain chan zipdata
+    } -result {2050-10-06 15:46:42}
+    test zipfs-mtime-write-1 "mtime of a rewritten file is the time of the write" -setup {
+	zipfs mount [zippath test.zip] $targetMount
+    } -body {
+	set mtime [clock seconds]
+	set chan [open $targetFile w]
+	puts $chan new
+	close $chan
+	expr {[file mtime $targetFile] - $mtime in {0 1 2 3 4 5}}
+    } -cleanup {
+	cleanup
+	unset -nocomplain mtime chan
+    } -result 1
     testzipfsfile mtime-set-enoent   [list mtime $targetEnoent $t] \
 	"could not read \"$targetEnoent\": no such file or directory" -returnCodes error
 
