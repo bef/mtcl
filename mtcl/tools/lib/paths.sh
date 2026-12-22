@@ -47,15 +47,15 @@ readonly CONFIG_PATH USER_MODULE_PATH USER_PACKAGE_PATH
 # Rebuild from defaults for each top-level profile, including when a tool
 # loads several profiles in one process. Profile roots are one per line.
 source_paths() {
-	local root
+	local package_root
 	tcllib=$default_tcllib
 	if [[ -z ${MTCL_TCLLIB-} && -n ${1-} ]]; then
 		tcllib=$1
 		if [[ -d $tcllib ]]; then tcllib=$(cd -- "$tcllib" && pwd); fi
 	fi
 	PACKAGE_PATH=("${USER_PACKAGE_PATH[@]}")
-	while IFS= read -r root; do
-		[[ -z $root ]] || PACKAGE_PATH+=("$root")
+	while IFS= read -r package_root; do
+		[[ -z $package_root ]] || PACKAGE_PATH+=("$package_root")
 	done <<<"${2-}"
 	MODULE_PATH=("${USER_MODULE_PATH[@]}" "${PACKAGE_PATH[@]}" "$mtcl/modules")
 	if [[ -d $tcllib/slim ]]; then MODULE_PATH+=("$tcllib/slim"); fi

@@ -36,6 +36,15 @@ check() {
 
 has_word() { [[ " $1 " == *" $2 "* ]]; }
 
+case_readonly_root() {
+	readonly root=/caller
+	local -A p=()
+	read_conf <(echo "package_path = /packages") p || return 1
+	source_paths "" "${p[package_path]}" || return 1
+	[[ ${PACKAGE_PATH[-1]} == /packages ]]
+}
+check readonly-root case_readonly_root
+
 case_config_path() {
 	local -A p=()
 	load_profile my-dev p || return 1

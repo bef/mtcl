@@ -7,7 +7,7 @@
 # '#' starts a comment; later keys overwrite earlier ones; "key += value"
 # appends to the current value with a space.
 read_conf() {
-	local file=$1 line key value root
+	local file=$1 line key value package_root
 	local -a roots
 	local -n out_=$2
 	while IFS= read -r line || [[ -n $line ]]; do
@@ -22,9 +22,9 @@ read_conf() {
 			read -ra roots <<<"$value"
 			value=
 			[[ $key != package_path+ ]] || value=${out_[package_path]-}
-			for root in "${roots[@]}"; do
-				[[ $root == /* ]] || root=${file%/*}/$root
-				value+=${value:+$'\n'}$root
+			for package_root in "${roots[@]}"; do
+				[[ $package_root == /* ]] || package_root=${file%/*}/$package_root
+				value+=${value:+$'\n'}$package_root
 			done
 			key=package_path
 		elif [[ $key == tcllib && -n $value && $value != /* ]]; then
