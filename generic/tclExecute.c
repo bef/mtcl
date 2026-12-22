@@ -1204,8 +1204,29 @@ StackAllocWords(
 
     Interp *iPtr = (Interp *) interp;
     ExecEnv *eePtr = iPtr->execEnvPtr;
-    Tcl_Obj **resPtr = GrowEvaluationStack(eePtr, numWords, 0);
+    Tcl_Obj **resPtr;
 
+#ifndef PURIFY
+    /*
+     * The current stack almost always has the room. Check for that here, as
+     * GrowEvaluationStack does, to save the call: this runs several times for
+     * every procedure and method call.
+     */
+
+    ExecStack *esPtr = eePtr->execStackPtr;
+    Tcl_Obj **markerPtr = esPtr->tosPtr + 1;
+    int offset = WordSkip(markerPtr);
+
+    if ((Tcl_Size)numWords + offset < esPtr->endPtr - esPtr->tosPtr) {
+	resPtr = markerPtr + offset;
+	*markerPtr = (Tcl_Obj *) esPtr->markerPtr;
+	esPtr->markerPtr = markerPtr;
+	esPtr->tosPtr = resPtr + numWords - 1;
+	return resPtr;
+    }
+#endif // !PURIFY
+
+    resPtr = GrowEvaluationStack(eePtr, numWords, 0);
     eePtr->execStackPtr->tosPtr += numWords;
     return resPtr;
 }
