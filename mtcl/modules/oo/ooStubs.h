@@ -147,9 +147,39 @@ OO_COMPILE_PROC(CompileObjectSelfCmd, compileObjectSelfCmd)
 #undef TclListObjLength
 #define TclListObjLength(interp, listObj, lenPtr) \
     Tcl_ListObjLength((interp), (listObj), (lenPtr))
+
+/*
+ * Every method call registers several NRE callbacks, so TclNRAddCallback
+ * stays the core's inline macro, and only the allocation of the record
+ * differs: from the interpreter's object cache as in TclAllocObjStorageEx,
+ * else with Tcl_NewObj. The core frees the records as object storage in
+ * both cases. A core without the threaded allocator has no cache (NULL),
+ * also when only its configure options say so (--enable-symbols=mem), which
+ * the module is not compiled with.
+ */
+
+#if TCL_THREADS && defined(USE_THREAD_ALLOC) && NRE_USE_SMALL_ALLOC
+#undef TCLNR_ALLOC
+#define TCLNR_ALLOC(interp, ptr) \
+    do {								\
+	AllocCache *_cachePtr = ((Interp *)(interp))->allocCache;	\
+	Tcl_Obj *_recordPtr;						\
+	TCL_CT_ASSERT(sizeof(NRE_callback) <= sizeof(Tcl_Obj));		\
+	if (_cachePtr != NULL && _cachePtr->numObjects != 0) {		\
+	    _recordPtr = _cachePtr->firstObjPtr;			\
+	    _cachePtr->firstObjPtr = (Tcl_Obj *)			\
+		    _recordPtr->internalRep.twoPtrValue.ptr1;		\
+	    --_cachePtr->numObjects;					\
+	} else {							\
+	    _recordPtr = Tcl_NewObj();					\
+	}								\
+	(ptr) = (NRE_callback *)(void *)_recordPtr;			\
+    } while (0)
+#else
 #undef TclNRAddCallback
 #define TclNRAddCallback(interp, postProcPtr, data0, data1, data2, data3) \
     Tcl_NRAddCallback((interp), (postProcPtr), (void *)(data0), \
 	    (void *)(data1), (void *)(data2), (void *)(data3))
+#endif
 
 #endif /* OO_STUBS_H */
