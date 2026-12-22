@@ -34,6 +34,9 @@ all: $(LIB) $(OUT)/pkgIndex.tcl
 # preprocessor in $(LIB).d before each build, so that a changed core file
 # rebuilds the module. -MP: a header that goes away doesn't break the build;
 # the printf does the same for the sources (a source renamed in SOURCES).
+# A module.conf edit can change the flags or source list without changing
+# any source. Standalone SDK users may supply everything on the command line.
+$(LIB): $(wildcard $(MODULE_DIR)/module.conf)
 $(LIB): $(SRCS) $(SDK_DIR)/tclslim.h $(SDK_DIR)/tclslimcore.h $(SDK_DIR)/module.mk $(BUILD_ID_H)
 	@mkdir -p $(OUT)
 	$(CC) -MM -MP -MT $@ $(CFLAGS) $(MODULE_CFLAGS) $(CPPFLAGS_MOD) $(SRCS) >$@.d.tmp
