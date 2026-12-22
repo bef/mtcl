@@ -1,0 +1,6 @@
+alpha: explicitly selected Tcl package is also provided by a C module
+exit 1
+--- zip
+(none)
+--- file
+(none)

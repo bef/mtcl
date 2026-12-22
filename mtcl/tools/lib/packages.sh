@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2154,SC2016 # paths come from lib/paths.sh; Tcl code in single quotes
-# The profile key "packages": Tcl packages (tcllib's by name, others by path)
+# The profile key "packages": Tcl packages (by name or path)
 # put into tclsh's zip or beside it, through the helper tools/lib/packages.tcl
 # run by the build's tclsh. Sourced, not run; the sourcing script has already
 # checked the bash version, sourced tools/lib/paths.sh and conf.sh and modules.sh.
@@ -31,10 +31,10 @@ packages_parse() {
 			[[ $name == /* ]] || name=$mtcl/$name
 			[[ -e $name ]] || { printf 'packages: no such file or directory: %s\n' "$name" >&2; return 1; }
 		else
-			# A tcllib name: "::" separates its parts; any other ":" is a
+			# A package name: "::" separates its parts; any other ":" is a
 			# bad mode.
 			[[ -n $name && ${name//::/} != *:* ]] || { printf 'packages: bad entry %s (want name[:zip|file|off])\n' "$entry" >&2; return 1; }
-			[[ $mode == off ]] || need_tcllib "packages: $name" || return 1
+			[[ $mode == off || ${#PACKAGE_PATH[@]} -gt 0 ]] || need_tcllib "packages: $name" || return 1
 		fi
 		[[ $mode == zip ]] && (( nozip )) \
 			&& { printf 'packages: %s: mode zip needs a zip (the profile has --disable-zipfs); use file\n' "$name" >&2; return 1; }
@@ -95,6 +95,7 @@ packages_stage() {
 		done
 		unset mconf
 	done
+	for name in "${PACKAGE_PATH[@]}"; do args+=(-source "$name"); done
 	for name in "${!ps_ents_[@]}"; do
 		args+=("$name=${ps_ents_[$name]}")
 	done

@@ -57,7 +57,7 @@ block() {
 }
 
 # A clean environment: none of the kit's settings from the caller.
-unset MTCL_BUILD_ROOT MTCL_TCLLIB MTCL_CONFIG_PATH MTCL_MODULE_PATH
+unset MTCL_BUILD_ROOT MTCL_TCLLIB MTCL_CONFIG_PATH MTCL_MODULE_PATH MTCL_PACKAGE_PATH
 
 quick=$(block '## Quickstart' '### Choosing modules')
 own=$(block '### Your own modules and profiles' '(On macOS')

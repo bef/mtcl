@@ -1,0 +1,10 @@
+alpha: multiple staged directories provide this package
+exit 1
+--- zip
+vendor/.package
+vendor/alpha.tcl
+vendor/pkgIndex.tcl
+--- file
+alpha/.package
+alpha/alpha.tcl
+alpha/pkgIndex.tcl

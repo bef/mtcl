@@ -2,11 +2,11 @@
 # tools/build.sh (through tools/lib/packages.sh), run by the build's own
 # tclsh.
 #
-# Usage: tclsh packages.tcl -tcllib <dir> ?-provided <pkgs>? ?-reserved <names>?
+# Usage: tclsh packages.tcl -tcllib <dir> ?-source <dir>? ?-provided <pkgs>? ?-reserved <names>?
 #                ?-tmp <dir>? -zip <outdir> -file <outdir> ?-map 0|1?
 #                <entry>=<mode> ...
 #
-# <entry> is a tcllib package, else a tcllib module (all its packages), or,
+# <entry> is an external package, else a tcllib package, else a tcllib module (all its packages), or,
 # with a "/", the absolute path of a directory with pkgIndex.tcl or of a
 # <name>-<version>.tm file. <mode> is zip, file or off; off keeps a name
 # from being added as a dependency and leaves a package of a staged module
@@ -44,6 +44,7 @@
 # Errors go to stderr, with exit status 1.
 
 set tcllib {}
+set roots {}
 set provided {}
 set reserved {}
 set tmpopt {}
@@ -58,7 +59,7 @@ proc fail {msg} {
 }
 
 proc usage {} {
-    puts stderr "usage: [file tail [info script]] -tcllib dir ?-provided pkgs? ?-reserved names? ?-tmp dir? -zip outdir -file outdir ?-map 0|1? entry=mode ..."
+    puts stderr "usage: [file tail [info script]] -tcllib dir ?-source dir? ?-provided pkgs? ?-reserved names? ?-tmp dir? -zip outdir -file outdir ?-map 0|1? entry=mode ..."
     exit 2
 }
 
@@ -74,6 +75,7 @@ while {[string match -* [lindex $argv 0]]} {
     lassign $argv opt val
     set argv [lrange $argv 2 end]
     switch -- $opt {
+	-source {lappend roots [file normalize $val]}
 	-tcllib {set tcllib [file normalize $val]}
 	-provided {set provided $val}
 	-reserved {set reserved $val}
@@ -225,13 +227,13 @@ proc requires {dir} {
 }
 
 # dropProvided <dir> <module>: comment out the index entries of the
-# module's packages that a module of the profile provides (one line each,
+# module's packages that a C module or external package supplies (one line each,
 # as tcllib's indexes have them; the report loop checks that they are gone).
 proc dropProvided {dir mod} {
-    global modPkgs provided
+    global modPkgs suppressed
     set drop {}
     foreach pkg $modPkgs($mod) {
-	if {$pkg in $provided} {lappend drop $pkg}
+	if {$pkg in $suppressed} {lappend drop $pkg}
     }
     if {![llength $drop]} return
     set ch [open $dir/pkgIndex.tcl]
@@ -255,18 +257,76 @@ proc say {line} {
     lappend report $line
 }
 
-# Resolve the entries.
+# Each root wins over later roots. Within a root use the highest
+# version, as for tcllib. Keep directory packages together when several
+# names point to the same index.
+proc sourceIndex {roots} {
+    set result {}
+    foreach root $roots {
+	set best {}
+	set candidates {}
+	set found {}
+	foreach index [lsort [glob -nocomplain -directory $root */pkgIndex.tcl]] {
+	    set dir [file dirname $index]
+	    dict for {name vs} [readIndex $index $dir] {
+		lappend candidates $name [lindex $vs 0] $dir
+	    }
+	}
+	foreach path [lsort [glob -nocomplain -directory $root -type f *.tm]] {
+	    if {[regexp {^([A-Za-z_][A-Za-z0-9_]*)-([0-9][0-9.ab]*)\.tm$} [file tail $path] -> name version]
+		    && ![catch {package vcompare $version 0}]} {
+		lappend candidates $name $version $path
+	    }
+	}
+	foreach {name version path} $candidates {
+	    if {[dict exists $result $name]} continue
+	    if {![dict exists $best $name] || [package vcompare $version [dict get $best $name]] > 0} {
+		dict set best $name $version
+		dict set found $name $path
+	    }
+	}
+	set result [dict merge $result $found]
+    }
+    return $result
+}
+
+proc checkProvider {name} {
+    global provided
+    if {$name in $provided} {
+	fail "$name: explicitly selected Tcl package is also provided by a C module"
+    }
+}
+
+# Resolve named external packages into ordinary path entries. Do not
+# evaluate unrelated indexes for profiles containing only explicit paths.
+set off {}
+set external {}
+set resolved {}
 set needTcllib 0
 dict for {entry mode} $entries {
-    if {[string first / $entry] < 0} {set needTcllib 1}
+    if {[string first / $entry] < 0} {
+	if {![info exists sources]} {set sources [sourceIndex $roots]}
+	if {[dict exists $sources $entry]} {
+	    if {$mode eq "off"} {
+		lappend off $entry
+		continue
+	    }
+	    checkProvider $entry
+	    lappend external $entry
+	    set entry [dict get $sources $entry]
+	    if {[dict exists $resolved $entry] && [dict get $resolved $entry] eq "zip"} continue
+	} else {
+	    set needTcllib 1
+	}
+    }
+    dict set resolved $entry $mode
 }
+set entries $resolved
 if {$needTcllib} {
     if {$tcllib eq {}} usage
     indexTcllib
 }
 
-# off: package names never added as a dependency.
-set off {}
 # modMode(module): the mode of a selected tcllib module; explicit(module): it
 # was named (or one of its packages was), so its mode is fixed.
 array set modMode {}
@@ -329,6 +389,7 @@ dict for {entry mode} $entries {
 	fail "unknown package or tcllib module: $entry"
     }
     if {$mode eq "off"} continue
+    if {[info exists pkgMod($entry)]} {checkProvider $entry}
     set keep {}
     foreach pkg $pkgs {
 	if {$pkg in $provided} {
@@ -344,6 +405,9 @@ dict for {entry mode} $entries {
     }
     set explicit($mod) 1
 }
+
+# Named external packages also satisfy requirements of tcllib modules.
+set suppressed [concat $provided $external]
 
 # Dependencies: stage each selected module into a temporary libdir, scan
 # what was staged, add the tcllib packages it requires; repeat for modules
@@ -367,6 +431,7 @@ while {[llength $queue]} {
     }
     foreach name [requires $tmp/$mod] {
 	if {![info exists pkgMod($name)] || $pkgMod($name) eq $mod} continue
+	if {$name in $external} continue
 	if {$name in $provided} {
 	    say "provided $name (by a module)"
 	    continue
@@ -447,18 +512,25 @@ cleanup
 
 # Report and map the staged packages.
 array set lines {zip {} file {}}
+set published {}
 dict for {name info} $dirs {
     lassign $info mode mod
     set dir $out($mode)/$name
     dict for {pkg vs} [readIndex $dir/pkgIndex.tcl $dir] {
 	lassign $vs version script
-	if {$mod ne {} && $pkg in $provided} {
-	    fail "$dir/pkgIndex.tcl: could not drop the entry of $pkg, which a module provides"
+	if {$mod eq {}} {checkProvider $pkg}
+	if {$mod ne {} && $pkg in $suppressed} {
+	    fail "$dir/pkgIndex.tcl: could not drop the entry of $pkg, which another source provides"
 	}
-	if {$mod ne {} && $pkg in $off} {
-	    say "off $pkg (in module $mod)"
+	if {$pkg in $off} {
+	    set owner [expr {$mod eq {} ? $name : $mod}]
+	    say "off $pkg (in module $owner)"
 	    continue
 	}
+	if {[dict exists $published $pkg]} {
+	    fail "$pkg: multiple staged directories provide this package"
+	}
+	dict set published $pkg 1
 	if {$mod eq {} || $pkg in $named || $pkg in $required} {
 	    say "package $pkg $version $mode $name"
 	} else {

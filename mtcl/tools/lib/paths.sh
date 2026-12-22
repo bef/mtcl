@@ -8,8 +8,9 @@
 #             may not exist, it is only needed for tcllib packages and modules
 #   CONFIG_PATH  directories searched for profiles and targets: those of
 #             $MTCL_CONFIG_PATH (':'-separated), then $mtcl/config
-#   USER_MODULE_PATH  the directories of $MTCL_MODULE_PATH, which the kit
-#             puts before the kit's modules/
+#   USER_MODULE_PATH  directories from $MTCL_MODULE_PATH (C only)
+#   PACKAGE_PATH  MTCL_PACKAGE_PATH followed by profile roots
+#   MODULE_PATH   C lookup order, rebuilt when a profile is loaded
 # and the functions config_file, target_file and need_tcllib.
 
 mtcl=$(cd -- "${BASH_SOURCE[0]%/*}/../.." && pwd)

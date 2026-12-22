@@ -1,0 +1,10 @@
+package alpha 0.1 zip vendor
+package extra 1.0 file extra
+--- zip
+vendor/.package
+vendor/alpha.tcl
+vendor/pkgIndex.tcl
+--- file
+extra/.package
+extra/extra-1.0.tm
+extra/pkgIndex.tcl

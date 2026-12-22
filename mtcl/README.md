@@ -11,10 +11,46 @@ The scripts need bash 5.1 or later, make and a C compiler; profiles with a zip n
 | `MTCL_BUILD_ROOT` | this directory | where `build-<profile>-<target>/` go |
 | `MTCL_TCLLIB` | `../../tcllib` (a tcllib checkout beside the Tcl tree) | the tcllib fork, for the profile key `packages`, the modules in its `slim/` and the tests of tcllib packages; a profile that needs none of them builds without it |
 | `MTCL_CONFIG_PATH` | empty | directories (`:`-separated) searched for `<profile>.conf` and `targets/<target>.conf` before `config/`. A profile's `base =` is looked up the same way; a base of the same name as the profile only in the directories after the profile's own, so your own `embedded-slim.conf` can start from the built-in one. |
+| `MTCL_PACKAGE_PATH` | empty | extra roots for both C and Tcl packages, separated by `:` |
 | `MTCL_MODULE_PATH` | empty | directories (`:`-separated) searched for `<name>/module.conf` before `modules/` and `<tcllib>/slim/` |
 | `TOOLCHAIN_DIR` | `/opt/bootlin` | where the cross toolchains are (below) |
 
 Tcl's `configure` and Makefile cannot build in a path that contains a space, so `build.sh` refuses a Tcl tree, a build directory or a selected module directory whose path has one.
+
+## Package sources
+
+A profile can select a tcllib checkout and additional source directories.
+
+```ini
+base = embedded-slim
+tcllib = ../vendor/tcllib
+package_path = ../extensions ../packages
+modules += sensor:shared
+packages += sensorutils logtools:file
+```
+
+Resolve these two path settings relative to the file declaring them, including
+each inherited `package_path +=` line. Separate profile roots with spaces.
+Environment paths resolve from the working directory. `MTCL_TCLLIB` overrides
+`tcllib`. Existing paths written directly in `packages` remain relative to
+the kit directory.
+
+Search `MTCL_MODULE_PATH` (C only), then `MTCL_PACKAGE_PATH`, then
+`package_path`, in order. The first root with a match wins.
+
+* For C, put `sensor/module.conf` and its sources under a root, following
+  [the SDK](sdk/README.md). Select `static` or `shared` in `modules`.
+  Fallback locations are the kit's `modules/` and then `<tcllib>/slim/`.
+* For Tcl, put a directory with `pkgIndex.tcl` or a `name-version.tm` file
+  directly under a root. Use trusted trees since the build evaluates their
+  indexes. Select the package by its registered name in `packages`. Within
+  one root the highest version wins. The whole directory is staged, as for
+  an explicit path. List external dependencies explicitly. Names absent
+  from all roots fall back to tcllib packages and then tcllib module names.
+
+For a package with both implementations, choose one. Explicitly selecting
+the same package in C and Tcl fails the build. A C module can still satisfy
+a dependency of a tcllib package.
 
 ## Scripts
 
@@ -29,7 +65,7 @@ Tcl's `configure` and Makefile cannot build in a path that contains a space, so 
 | `pintest.sh` | Checks that core modules are pinned to their core (build ID): a copy of `refchan.so` with another build ID is refused by `load` with the `TCL PACKAGE BUILDID` error (A1), the build's own loads (A2), a shared pure-stubs module (`msgcat`) loads from any directory (A3). With an installed tree (`install.sh`), in its `tclsh9.1` and with the A1 copy on `TCLLIBPATH` as a stray `tcl::refchan`: the core's first use loads the module from `core-<id>/` even after `[package unknown]` registered the stray copy (C1), the stray copy never provides the package (C2), a `pkgIndex.tcl` in an old `core-<otherid>/` does not replace the core's entry (C3, only for an install inside the build directory), and a safe interpreter's first use loads from `core-<id>/` (C4). Needs `refchan:shared`; scratch files in `build-*/pintest/`. Exit status 1 if a case fails. | `tools/pintest.sh -p profile [-t target]` |
 | `mklibindex.sh` | Generates `../generic/tclLibIndex.h`, the library's autoload index as a C table (`init = minimal`, `TCL_LIB_AUTOINDEX`), from `../library/tclIndex`; every entry line must be `set auto_index(<name>) [list ::tcl::Pkg::source [file join $dir <file>]]`. `-o <file>` gives single entries another file (lines `<command> <file>`; `config/libindex.override` has `tcl_findLibrary findlib.tcl`, so finding a library does not source `auto.tcl`; the files it names are in `../library/minimal`, the override itself stays out of the zip); with `-c` it also checks that `proc tcl_findLibrary` in `findlib.tcl` equals the one in `auto.tcl`. `-c` only checks that the header matches (exit 1 if not); `build.sh` runs that for `init = minimal`. Run it after changing `tclIndex` or the override. | `tools/mklibindex.sh [-c] [-o config/libindex.override] ../library/tclIndex ../generic/tclLibIndex.h` (from `tcl/mtcl`) |
 | `pkgmap-check.sh` | Validates package map fragments (`*.map`, see the key `pkgmap`) with the rules of the core's reader (`tclPkgMap.c`), using the build's `tclsh` through `run.sh` and `lib/pkgmap-check.tcl`: list syntax, 4 or 5 words, `load`/`source` (`source` takes exactly 4), a valid version, strict UTF-8 (an invalid byte is reported at its line), BOM and CRLF accepted, and a line naming a core module of the build (the reader skips it silently). Beyond the reader: the named file must exist (relative to the fragment's directory unless absolute) and a `load` file must end in `[info sharedlibextension]`. Prints `file:line: reason` on stderr, exit 1 if a line is bad. `build.sh` runs it on the `*.map` files of `pkgmap_files` and on the fragments it writes for shared modules (`pkgs/pkgmap.d/`) after the build and stops on a bad fragment. `-T` runs the fixtures in `tests/pkgmap-check/` against `expected.txt` (needs `-p embedded-slim`, since `tcl::regexp` must be a core module). | `tools/pkgmap-check.sh [-p profile] [-t target] file...`, `tools/pkgmap-check.sh -p embedded-slim -T` |
-| `lib/packages.tcl` | The helper behind the profile key `packages`, run by the build's `tclsh`: indexes tcllib's `pkgIndex.tcl` files, resolves the entries (tcllib package, tcllib module or path), adds the tcllib packages the staged files `package require` (leaving out those a module of the profile provides and those set `off`), stages tcllib modules by tcllib's installer rules as `tcllib-<module>/`, path packages as their directory (a `.tm` with a generated `pkgIndex.tcl`), and writes `pkgmap.d/packages.map` for the single-`source` packages sourced as utf-8. Refuses a path package whose directory name is taken (a shared module, `pkgmap.d`, a directory of the Tcl library in the zip, or anything in the out directory it did not stage), comments out the index entries of packages a module provides, and stages in `-tmp` (the build passes `build-*/packages-tmp`). Prints `package` (named or required: load-checked), `unchecked` (the other packages of a staged module), `added`, `provided`, `off` and `unmapped` lines. | called by `build.sh` |
+| `lib/packages.tcl` | The helper behind the profile key `packages`, run by the build's `tclsh`: indexes tcllib's `pkgIndex.tcl` files, resolves the entries (external package, tcllib package, tcllib module or path), adds the tcllib packages the staged files `package require` (leaving out those a module of the profile provides and those set `off`), stages tcllib modules by tcllib's installer rules as `tcllib-<module>/`, path packages as their directory (a `.tm` with a generated `pkgIndex.tcl`), and writes `pkgmap.d/packages.map` for the single-`source` packages sourced as utf-8. Refuses a path package whose directory name is taken (a shared module, `pkgmap.d`, a directory of the Tcl library in the zip, or anything in the out directory it did not stage), comments out the index entries of packages a module provides, and stages in `-tmp` (the build passes `build-*/packages-tmp`). Prints `package` (named or required: load-checked), `unchecked` (the other packages of a staged module), `added`, `provided`, `off` and `unmapped` lines. | called by `build.sh` |
 | `lib/tcllib-harness.tcl` | Runs one of tcllib's test files against the packages a profile staged (key `packages`): tcllib's `useLocal`, `useLocalKeep`, `use` and `useKeep` `package require` a staged package instead of sourcing the file from the source tree, fail the file if the copy loaded is not in the zip or `pkgs/`, and set its `ifneeded` script again after the tests' `package forget`; other packages load from the source tree; `useTcllibC` returns 0. Generalised from `tcllib/slim/hashes/tests/harness.tcl`. | sourced by the wrappers `test.sh` writes |
 | `packages-test.sh` | Runs the fixtures of `lib/packages.tcl` in `tests/packages/cases/` (each with `args`, `expected.txt` and optionally `pre/`, against the fake tcllib tree in `tests/packages/tcllib/`), prints `ok <case>` or a diff, exit 1 on a failure. Output goes to `build-<profile>-<target>/packages-test/`. | `tools/packages-test.sh [-p embedded-slim] [-t host]` |
 | `pkgmap-smoke.sh` | Smoke test of the package map in an installed tree: installs a zipfs profile with `pkgmap = yes`, `msgcat:shared` and the test fragment `tests/pkgmap/00-test.map` in `pkgmap_files` (profile `pkgmap-test`) with `install.sh`, then runs the installed `tclsh` with `TCL_LIBRARY`, `TCLLIBPATH`, `TCL_CORE_MODULE_DIR` and `TCL_PKGMAP_PATH` unset (`lib/pkgmap-smoke.tcl`): `regexp` loads `tcl::regexp` from `core-<build id>/` (core-module), `package require msgcat` loads `msgcat.so` through the installed fragment (map-load), the zip's test package is sourced from the zip (zip-source), all three without `[package unknown]`; a fragment dropped into `pkgmapdir,install` with `msgcat 9.0 source <stub>` wins (outside-override); with the outside fragments moved away, the scan finds `msgcat` through its `pkgIndex.tcl` (fallback-scan). Prints `ok <check>` or `FAIL <check>: <reason>`, exit 1 if one fails; restores the fragments. Refuses (before installing) a profile whose prefix is not below its build directory. Scratch files in `build-*/pkgmap-smoke/`. | `tools/pkgmap-smoke.sh [-p pkgmap-test] [-t target]` |

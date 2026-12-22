@@ -1,0 +1,7 @@
+package alpha 0.1 zip vendor
+--- zip
+vendor/.package
+vendor/alpha.tcl
+vendor/pkgIndex.tcl
+--- file
+(none)
