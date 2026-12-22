@@ -8,7 +8,7 @@
 #             may not exist, it is only needed for tcllib packages and modules
 #   CONFIG_PATH  directories searched for profiles and targets: those of
 #             $MTCL_CONFIG_PATH (':'-separated), then $mtcl/config
-#   USER_MODULE_PATH  the directories of $MTCL_MODULE_PATH, which modules.sh
+#   USER_MODULE_PATH  the directories of $MTCL_MODULE_PATH, which the kit
 #             puts before the kit's modules/
 # and the functions config_file, target_file and need_tcllib.
 
@@ -19,7 +19,8 @@ broot=${MTCL_BUILD_ROOT:-$mtcl}
 tcllib=${MTCL_TCLLIB:-$tcl_src/../tcllib}
 [[ $tcllib == /* ]] || tcllib=$PWD/$tcllib
 [[ -d $tcllib ]] && tcllib=$(cd -- "$tcllib" && pwd)
-readonly mtcl tcl_src broot tcllib
+readonly mtcl tcl_src broot
+readonly default_tcllib=$tcllib
 
 # paths_split <list> <array-name>: the ':'-separated directories of <list>,
 # empty entries left out, relative ones made absolute against $PWD.
@@ -38,7 +39,27 @@ CONFIG_PATH=() USER_MODULE_PATH=()
 paths_split "${MTCL_CONFIG_PATH-}" CONFIG_PATH
 CONFIG_PATH+=("$mtcl/config")
 paths_split "${MTCL_MODULE_PATH-}" USER_MODULE_PATH
-readonly CONFIG_PATH USER_MODULE_PATH
+USER_PACKAGE_PATH=()
+paths_split "${MTCL_PACKAGE_PATH-}" USER_PACKAGE_PATH
+readonly CONFIG_PATH USER_MODULE_PATH USER_PACKAGE_PATH
+
+# Rebuild from defaults for each top-level profile, including when a tool
+# loads several profiles in one process. Profile roots are one per line.
+source_paths() {
+	local root
+	tcllib=$default_tcllib
+	if [[ -z ${MTCL_TCLLIB-} && -n ${1-} ]]; then
+		tcllib=$1
+		if [[ -d $tcllib ]]; then tcllib=$(cd -- "$tcllib" && pwd); fi
+	fi
+	PACKAGE_PATH=("${USER_PACKAGE_PATH[@]}")
+	while IFS= read -r root; do
+		[[ -z $root ]] || PACKAGE_PATH+=("$root")
+	done <<<"${2-}"
+	MODULE_PATH=("${USER_MODULE_PATH[@]}" "${PACKAGE_PATH[@]}" "$mtcl/modules")
+	if [[ -d $tcllib/slim ]]; then MODULE_PATH+=("$tcllib/slim"); fi
+}
+source_paths
 
 # config_file <profile> [<from>]: the profile's file in REPLY, the first
 # <profile>.conf in CONFIG_PATH. When <from> (the file that names the

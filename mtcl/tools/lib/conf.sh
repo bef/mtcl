@@ -7,7 +7,8 @@
 # '#' starts a comment; later keys overwrite earlier ones; "key += value"
 # appends to the current value with a space.
 read_conf() {
-	local file=$1 line key value
+	local file=$1 line key value root
+	local -a roots
 	local -n out_=$2
 	while IFS= read -r line || [[ -n $line ]]; do
 		line=${line%%#*}
@@ -15,7 +16,20 @@ read_conf() {
 		key=${line%%=*}; value=${line#*=}
 		key=${key//[[:space:]]/}
 		value=${value##+([[:space:]])}; value=${value%%+([[:space:]])}
-		if [[ $key == *+ ]]; then
+		# Resolve before inheritance loses the declaring file. Keep spaces
+		# in the profile directory intact when appending search roots.
+		if [[ $key == package_path || $key == package_path+ ]]; then
+			read -ra roots <<<"$value"
+			value=
+			[[ $key != package_path+ ]] || value=${out_[package_path]-}
+			for root in "${roots[@]}"; do
+				[[ $root == /* ]] || root=${file%/*}/$root
+				value+=${value:+$'\n'}$root
+			done
+			key=package_path
+		elif [[ $key == tcllib && -n $value && $value != /* ]]; then
+			value=${file%/*}/$value
+		elif [[ $key == *+ ]]; then
 			key=${key%+}
 			value=${out_["$key"]:+${out_["$key"]} }$value
 		fi
@@ -38,7 +52,11 @@ load_profile() {
 			load_profile "${BASH_REMATCH[1]}" "$2" $(( depth + 1 )) "$file" || return 1
 		fi
 	done <"$file"
-	read_conf "$file" "$2"
+	read_conf "$file" "$2" || return 1
+	if (( depth == 0 )); then
+		local -n profile_cfg_=$2
+		source_paths "${profile_cfg_[tcllib]-}" "${profile_cfg_[package_path]-}"
+	fi
 }
 
 # list_targets: the known targets (in every directory of CONFIG_PATH), one per

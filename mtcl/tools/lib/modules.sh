@@ -8,13 +8,11 @@
 # script (default: the script library as before), static (linked into tclsh
 # and tcltest), shared (a loadable library in build-*/pkgs/) and off. Each
 # module lives in a directory <name>/ with a module.conf (see modules/hello),
-# in one of the directories of MODULE_PATH: those of $MTCL_MODULE_PATH, the
+# in one of the directories of MODULE_PATH: those of $MTCL_MODULE_PATH, PACKAGE_PATH, the
 # kit's modules/, then <tcllib>/slim/ (the slim tcllib packages, in the
 # tcllib fork) if there is one; the first one wins.
 
 readonly MODULE_MODES='script static shared off'
-MODULE_PATH=("${USER_MODULE_PATH[@]}" "$mtcl/modules")
-[[ -d $tcllib/slim ]] && MODULE_PATH+=("$tcllib/slim")
 
 # module_dir <name> <out-name>: the directory of module <name>; returns 1
 # if no directory of MODULE_PATH has one.

@@ -92,6 +92,19 @@ case_slim_hint() {
 	[[ $msg == *"no slim/ in $tcllib"* ]] || { echo "message: $msg"; return 1; }
 }
 
+case_sources() {
+	local -A p=() next=()
+	local initial=$tcllib
+	local d
+	load_profile extra p || return 1
+	[[ $tcllib == "${MTCL_TCLLIB:-$space/packages/tcllib}" ]] || return 1
+	[[ ${PACKAGE_PATH[*]-} == "${MTCL_PACKAGE_PATH:+$MTCL_PACKAGE_PATH }$space/cfg/../mods $space/shadow/extra" ]] || return 1
+	module_dir hello2 d || return 1
+	[[ $d == "${MTCL_PACKAGE_PATH:-$space/cfg/../mods}/hello2" ]] || return 1
+	load_profile baseline next || return 1
+	[[ ${PACKAGE_PATH[*]} == "${MTCL_PACKAGE_PATH-}" && $tcllib == "$initial" ]]
+}
+
 cfgdir=$fixtures/cfg moddir=$fixtures/mods
 MTCL_CONFIG_PATH=$cfgdir check config-path case_config_path
 cfgdir=$fixtures/shadow
@@ -108,6 +121,11 @@ cp -R -- "$fixtures/." "$space/"
 cfgdir=$space/cfg moddir=$space/mods
 space_case() { case_config_path && case_module_path; }
 MTCL_CONFIG_PATH=$cfgdir MTCL_MODULE_PATH=$moddir check space space_case
+mkdir -p "$space/packages/tcllib"
+printf 'tcllib = ../packages/tcllib\npackage_path = ../mods\n' >"$space/cfg/parent.conf"
+printf 'base = parent\npackage_path += extra\n' >"$space/shadow/extra.conf"
+MTCL_CONFIG_PATH="$space/cfg:$space/shadow" MTCL_TCLLIB= MTCL_PACKAGE_PATH= check sources case_sources
+MTCL_CONFIG_PATH="$space/cfg:$space/shadow" MTCL_TCLLIB=/missing MTCL_PACKAGE_PATH="$moddir" check overrides case_sources
 rm -rf -- "${space%/*}"
 
 MTCL_TCLLIB=/nonexistent check no-tcllib case_no_tcllib
