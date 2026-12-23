@@ -21,6 +21,7 @@
 #elif defined(__sun)
 #   include <thread.h>
 #elif defined(__linux__) && !defined(__GLIBC__)
+#   include <sys/auxv.h>
 #   include <sys/resource.h>
 #   include <sys/syscall.h>
 #endif
@@ -1071,28 +1072,39 @@ TclpGetCStackLimit(void)
 	pthread_attr_destroy(&attr);
 #elif defined(__linux__)
 	/*
-	 * Other C libraries, like musl.  Their pthread_getattr_np() may report
-	 * only the already mapped part of the main thread's stack, which grows
-	 * up to RLIMIT_STACK.
+	 * Other C libraries, like musl.  Their pthread_getattr_np() reports only
+	 * the already mapped part of the main thread's stack, below the
+	 * arguments and the environment, and finds it by probing page by page,
+	 * which takes about 40 s under qemu-user.  So take the main thread's
+	 * stack from the kernel's data: it ends with the page that holds the
+	 * file name of the program (AT_EXECFN) and grows up to RLIMIT_STACK.
 	 */
 
-	pthread_attr_t attr;
-	void *addr;
-	size_t size;
+	if (getpid() == (pid_t) syscall(SYS_gettid)) {
+	    const char *execName = (const char *) getauxval(AT_EXECFN);
+	    struct rlimit rl;
 
-	if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-	    if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
-		struct rlimit rl;
+	    if (execName != NULL && getrlimit(RLIMIT_STACK, &rl) == 0
+		    && rl.rlim_cur != RLIM_INFINITY) {
+		size_t pageSize = (size_t) sysconf(_SC_PAGESIZE);
+		size_t top = (size_t) execName + strlen(execName) + 1;
 
-		if (getpid() != (pid_t) syscall(SYS_gettid)) {
-		    limit = (const char *) addr;
-		} else if (getrlimit(RLIMIT_STACK, &rl) == 0
-			&& rl.rlim_cur != RLIM_INFINITY) {
-		    limit = (const char *) addr + size
-			    - (rl.rlim_cur > size ? rl.rlim_cur : size);
+		top = (top + pageSize - 1) & ~(pageSize - 1);
+		if (rl.rlim_cur < top) {
+		    limit = (const char *) (top - (size_t) rl.rlim_cur);
 		}
 	    }
-	    pthread_attr_destroy(&attr);
+	} else {
+	    pthread_attr_t attr;
+	    void *addr;
+	    size_t size;
+
+	    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+		if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
+		    limit = (const char *) addr;
+		}
+		pthread_attr_destroy(&attr);
+	    }
 	}
 #endif
 	dataPtr->limit = limit;

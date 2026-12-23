@@ -74,6 +74,21 @@ test stack-4.1 {deep REs with a small C stack} -constraints unix -body {
     }
 } -result {1 1 1}
 
+# The environment lies at the top of the main thread's stack.  A C library
+# that leaves it out when it reports the stack (musl) must not make the limit
+# end up below the real one.
+test stack-4.2 {deep nesting with a small C stack and a large environment} -constraints unix -body {
+    # do this in a sub process in case it segfaults
+    exec /bin/sh -c {
+	ulimit -s 1024 && STACK_TEST_FILL=$(printf %0120000d 0) \
+		&& export STACK_TEST_FILL && exec "$0"
+    } [interpreter] << {
+	set re [string repeat ( 20000]a[string repeat ) 20000]
+	puts [list [catch {regexp -- $re a} msg] [string match {*too complex} $msg] \
+		[catch {eval [string repeat {[} 20000]} msg] $msg]
+    }
+} -result {1 1 1 {nesting too deep to parse}}
+
 # cleanup
 ::tcltest::cleanupTests
 return
