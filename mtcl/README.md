@@ -188,7 +188,7 @@ sudo apt install qemu-user-binfmt
 
 Each tarball is about 90 MB.
 
-Running and testing cross builds needs `qemu-user` and, for the test suite, `qemu-user-binfmt` (Debian), so that child processes started by the tests run under qemu too. `QEMU_LD_PREFIX` is set to the toolchain's sysroot automatically.
+Running and testing cross builds needs `qemu-user` and, for the test suite, `qemu-user-binfmt` (Debian), so that child processes started by the tests run under qemu too. `QEMU_LD_PREFIX` is set to the toolchain's sysroot automatically; `test.sh` uses a directory with only the sysroot's libraries (`qemu-root/` in the build directory), because qemu would otherwise show the tests files like the toolchain's `/etc/passwd`. A target's key `skip_tests` names tests that cannot pass on it. Tests with short time limits can fail under qemu on a busy machine.
 
 ## TclOO as a module
 

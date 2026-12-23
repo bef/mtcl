@@ -125,6 +125,20 @@ test_skips() {
 	return 0
 }
 
+# add_skips <flags-name> <tests>: add <tests> to the -skip list among the
+# tcltest flags (tcltest uses only the last -skip), or append one.
+add_skips() {
+	local -n as_flags_=$1
+	local i
+	for (( i = 0; i < ${#as_flags_[@]} - 1; i++ )); do
+		if [[ ${as_flags_[i]} == -skip ]]; then
+			as_flags_[i+1]+=" $2"
+			return 0
+		fi
+	done
+	as_flags_+=(-skip "$2")
+}
+
 # summary <log> <label>: print the log's all.tcl summary line; returns 1
 # unless it reports 0 failures.
 summary() {
@@ -207,6 +221,15 @@ main() {
 	# shellcheck disable=SC2034 # only the exported QEMU_LD_PREFIX is needed here
 	local -a run=()
 	target_runner tgt run	# exports QEMU_LD_PREFIX for cross targets
+	# qemu takes every file that exists below the prefix from there, so with
+	# the whole sysroot the tests would see its /etc/passwd, for example.
+	# Give them one that holds only the library directories.
+	if [[ -n ${tgt[qemu]} && -n ${QEMU_LD_PREFIX-} ]]; then
+		mkdir -p -- "$bdir/qemu-root/usr"
+		ln -sfn -- "$QEMU_LD_PREFIX/lib" "$bdir/qemu-root/lib"
+		ln -sfn -- "$QEMU_LD_PREFIX/usr/lib" "$bdir/qemu-root/usr/lib"
+		export QEMU_LD_PREFIX=$bdir/qemu-root
+	fi
 	if [[ -n ${tgt[qemu]} ]] && ! binfmt_ok "${tgt[qemu]}"; then
 		die "${tgt[qemu]} is not registered with binfmt_misc; tests that start child interpreters would fail (apt install qemu-user-binfmt)"
 	fi
@@ -221,6 +244,12 @@ main() {
 	load_profile "$profile" cfg || exit 1
 	local -a flags=() offflags=()
 	test_skips cfg flags offflags "$skipslow" "$installed"
+	# Tests that cannot pass on the target (key skip_tests), in the suite and
+	# in the modules' own runs.
+	if [[ -n ${tgt[skip_tests]} ]]; then
+		add_skips flags "${tgt[skip_tests]}"
+		add_skips offflags "${tgt[skip_tests]}"
+	fi
 	flags+=("$@")
 	# Without tcltest in the zip the suite takes it from the source tree,
 	# through pkgs/, which make test puts on TCLLIBPATH.

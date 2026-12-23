@@ -81,6 +81,7 @@ list_targets() {
 #   cflags ldflags configure  target-specific additions
 #   relr                      yes: link PIE executables with packed relative
 #                             relocations (DT_RELR); default no, always no on macOS
+#   skip_tests                tests that cannot pass on the target (tools/test.sh)
 # Returns 1 with a message on stderr when the toolchain is missing.
 load_target() {
 	local name=$1
@@ -125,7 +126,7 @@ load_target() {
 		: "${t_[lto_ar]:=${pfx}gcc-ar}" "${t_[lto_ranlib]:=${pfx}gcc-ranlib}"
 	fi
 	: "${t_[qemu]:=}" "${t_[cflags]:=}" "${t_[ldflags]:=}" "${t_[configure]:=}"
-	: "${t_[relr]:=no}"
+	: "${t_[relr]:=no}" "${t_[skip_tests]:=}"
 	(( darwin )) && t_[relr]=no
 	[[ ${t_[relr]} == @(yes|no) ]] || { printf 'target %s: relr must be yes or no\n' "$name" >&2; return 1; }
 }
