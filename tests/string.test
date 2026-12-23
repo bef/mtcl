@@ -2765,20 +2765,20 @@ test string-33.4.$noComp {string match: byte array pattern ends in a bracket} -c
 } -cleanup {
     unset -nocomplain p s
 } -result 0
-test string-33.5.$noComp {string match: byte array pattern ends after a matching range} -constraints $constraints -body {
+test string-33.5.$noComp {string match: byte array pattern ends after a range without "]"} -constraints $constraints -body {
     set p [binary format a4 {[a-c}]
     set s [binary format a1 b]
     list [run {string match $p $s}] [run {string match {[a-c} b}]
 } -cleanup {
     unset -nocomplain p s
-} -result {1 1}
-test string-33.6.$noComp {string match: byte array pattern ends after a matching bracket character} -constraints $constraints -body {
+} -result {0 0}
+test string-33.6.$noComp {string match: byte array pattern ends after a bracket character without "]"} -constraints $constraints -body {
     set p [binary format a2 {[a}]
     set s [binary format a1 a]
     list [run {string match $p $s}] [run {string match {[a} a}]
 } -cleanup {
     unset -nocomplain p s
-} -result {1 1}
+} -result {0 0}
 
 };				# foreach noComp {0 1}
 
