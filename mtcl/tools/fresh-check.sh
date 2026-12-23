@@ -4,9 +4,9 @@ set -euo pipefail
 shopt -s inherit_errexit nullglob extglob
 
 # Runs the quickstart of the fork's README.md in fresh clones, as a new user
-# would: the commands are taken from the README's code blocks (sections
-# "Quickstart" and "Your own modules and profiles"), with only the clone URLs
-# replaced by <tcl-repo> and <tcllib-repo>. Then builds embedded-hashes (a
+# would: the commands are taken from the code blocks of README.md (section
+# "Quickstart") and of the kit's README.md (section "Your own modules and
+# profiles"), with only the clone URLs replaced by <tcl-repo> and <tcllib-repo>. Then builds embedded-hashes (a
 # module from tcllib's slim/) and embedded-tcllib (tcllib packages), and
 # with the tcllib clone moved away checks that distro and embedded-slim
 # still build (in a new build root) and that embedded-tcllib stops with a
@@ -31,7 +31,7 @@ tclrepo=$1 tcllibrepo=$2 dir=$3
 [[ $dir != *[[:space:]]* ]] || die "no spaces in <dir>: Tcl cannot be built there"
 mkdir -p -- "$dir"
 dir=$(cd -- "$dir" && pwd)
-readme=$here/../../README.md
+readme=$here/../../README.md kitreadme=$here/../README.md
 fails=0
 
 step() {
@@ -47,20 +47,20 @@ step() {
 	return "$rc"
 }
 
-# block <heading> <end>: the indented code lines of the README from the line
+# block <file> <heading> <end>: the indented code lines of <file> from the line
 # <heading> to the first line that starts with <end>.
 block() {
-	awk -v h="$1" -v e="$2" '
+	awk -v h="$2" -v e="$3" '
 		$0 == h { on = 1; next }
 		on && index($0, e) == 1 { exit }
-		on && /^    / { print substr($0, 5) }' "$readme"
+		on && /^    / { print substr($0, 5) }' "$1"
 }
 
 # A clean environment: none of the kit's settings from the caller.
 unset MTCL_BUILD_ROOT MTCL_TCLLIB MTCL_CONFIG_PATH MTCL_MODULE_PATH MTCL_PACKAGE_PATH
 
-quick=$(block '## Quickstart' '### Choosing modules')
-own=$(block '### Your own modules and profiles' '(On macOS')
+quick=$(block "$readme" '## Quickstart' '## Make your own profile')
+own=$(block "$kitreadme" '## Your own modules and profiles' '(On macOS')
 [[ $quick == *'git clone'* && $own == *'tools/run.sh -p my-dev'* ]] || die "the README's quickstart blocks were not found"
 quick=${quick//'-b mtcl https://github.com/bef/mtcl '/"-b $tclbranch $tclrepo "}
 quick=${quick//'-b mtcl https://github.com/bef/tcllib '/"-b $tcllibbranch $tcllibrepo "}

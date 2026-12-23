@@ -52,6 +52,24 @@ For a package with both implementations, choose one. Explicitly selecting
 the same package in C and Tcl fails the build. A C module can still satisfy
 a dependency of a tcllib package.
 
+## Your own modules and profiles
+
+They don't have to live in this checkout. `MTCL_MODULE_PATH` and `MTCL_CONFIG_PATH` name directories (separated by `:`) that are searched before `modules/` and `config/`, and a profile there can start from a built-in one. A module is a directory with a `module.conf` and its C files; `modules/hello/` is the template, and [sdk/README.md](sdk/README.md) explains the keys. From this directory, a copy of it as the module `greet` and a profile that builds it:
+
+    mkdir -p ../../own/modules ../../own/config
+    cp -R modules/hello ../../own/modules/greet
+    cd ../../own/modules/greet
+    mv hello.c greet.c && mv tests/hello.test tests/greet.test
+    sed -i -e s/hello/greet/g -e s/Hello/Greet/g module.conf greet.c tests/greet.test
+    cd ../../../tcl/mtcl
+    printf 'base = embedded-slim\nmodules += greet:shared\n' >../../own/config/my-dev.conf
+    export MTCL_MODULE_PATH=$PWD/../../own/modules MTCL_CONFIG_PATH=$PWD/../../own/config
+    tools/build.sh -p my-dev
+    echo 'package require greet; puts [greet::greet]' >../../own/greet.tcl
+    tools/run.sh -p my-dev ../../own/greet.tcl
+
+(On macOS, `sed -i ''` instead of `sed -i`.) Built `shared`, a module gets a map fragment of its own, so the first `package require` loads it without a scan. Built `static`, it is registered with the core and costs nothing until it is required. Any stubs-enabled Tcl 9 extension also loads with `load` as usual.
+
 ## Scripts
 
 | File | What it does | How to run |
@@ -85,7 +103,7 @@ a dependency of a tcllib package.
 | `paths-test.sh` | Checks the lookup of profiles and modules without building: a profile and a module from outside directories, a user profile that shadows a built-in one and starts from it, two such profiles in two directories, the same with a space in the path, no tcllib, a tcllib without `slim/`, and `build.sh` refusing a build directory or a module directory whose path has a space. Fixtures in `tests/paths/`. | `tools/paths-test.sh` |
 | `buildid-test.sh` | Checks that the build ID does not depend on where the Tcl tree is checked out or the build goes: builds a profile here and in a second checkout of the same commit under another name (a git worktree, with this kit copied over it) with another build root, and compares the IDs. Scratch files in `<build root>/build-buildid-test/`. | `tools/buildid-test.sh [profile]` (default `embedded-slim`) |
 | `public-check.sh` | Checks that the kit, and the lines this branch adds to the rest of the Tcl tree (against `upstream/main`), don't point to material outside this repository: notes, plans, measurement tools that are not part of the kit, local paths. With `-r <range>` it checks every commit of the range instead (the kit in its tree, the lines it adds elsewhere, its message), since a pushed commit is as public as the branch. Prints `file:line: text` for each hit. | `tools/public-check.sh [path...]`, `tools/public-check.sh -r mtcl..HEAD` |
-| `fresh-check.sh` | Runs the quickstart of the fork's `README.md` in fresh clones of this fork and the tcllib fork: builds `distro` and `embedded-slim` and runs the test suite, builds `embedded-hashes` and `embedded-tcllib`, builds a copy of the `hello` module and a profile from directories outside the clones, then without the tcllib clone checks that `distro` and `embedded-slim` still build and `embedded-tcllib` stops with a message naming `MTCL_TCLLIB`. Prints `ok <step>` or `FAIL <step>`. | `tools/fresh-check.sh <tcl-repo> <tcllib-repo> <dir>` |
+| `fresh-check.sh` | Runs the quickstart of the fork's `README.md` and the example of "Your own modules and profiles" above in fresh clones of this fork and the tcllib fork: builds `distro` and `embedded-slim` and runs the test suite, builds `embedded-hashes` and `embedded-tcllib`, builds a copy of the `hello` module and a profile from directories outside the clones, then without the tcllib clone checks that `distro` and `embedded-slim` still build and `embedded-tcllib` stops with a message naming `MTCL_TCLLIB`. Prints `ok <step>` or `FAIL <step>`. | `tools/fresh-check.sh <tcl-repo> <tcllib-repo> <dir>` |
 
 ## Profiles and targets
 
@@ -125,6 +143,30 @@ Each profile names the one it builds on (`base =`) and explains itself in its he
 | `linux-uclibc-x86_64` | Bootlin uClibc-ng toolchain `x86-64--uclibc--stable-2026.08-1`, for comparing the libc with musl | natively, static profiles only (no uClibc-ng dynamic linker on the build host) |
 
 The target, not the profile, decides the libc. With `-t host` every profile except `static` and `lean-static` links `tclsh` and the shared modules dynamically against the build machine's own libc, for example `tools/build.sh -p embedded-slim -t host` (glibc on Linux, libSystem on macOS); `embedded-slim` passes the test suite and `loadtest.sh` there. The profiles `embedded-slimlib` (slim tcllib modules `hashes` and `json` linked in), `embedded-slimlib-shared` (the same as loadable libraries) and `memdebug-slimlib` (for heap measurements only) collect the slim tcllib modules; later modules get appended to them. `embedded-hashes` and `embedded-hashes-shared` are the single-module examples.
+
+## Switches in the core
+
+The kit sets these; a plain `./configure && make` leaves them all off. Use them directly if you build Tcl without the kit.
+
+| Switch | What it does |
+|--------|--------------|
+| `-DTCL_MOD_<NAME>` | Splits a part of the core off into the module `<name>`, package `tcl::<name>`. The core keeps the commands' entry points and loads the module when one is used. |
+| `-DTCL_NO_ASSEMBLER`, `TCL_NO_DISASSEMBLER`, `TCL_NO_OPTIMIZER`, `TCL_NO_ICU`, `TCL_NO_HISTORY` | Leaves out `tcl::unsupported::assemble`, the disassembler, the bytecode optimiser, the ICU bridge or `history` (profile key `strip`). |
+| `-DTCL_PKGMAP` | Reads the package map (below). |
+| `-DTCL_THREAD_ALLOC_OBJS_ONLY` | Uses the system `malloc` for everything except the per-thread `Tcl_Obj` caches, in place of Tcl's threaded allocator, which took about a third of the heap of a small script. |
+| `-DTCL_REGEXP_CACHE_SIZE=<n>` | Sets how many compiled regular expressions each interpreter keeps. |
+| `ZIP_EXCLUDE`, `ZIP_OVERLAY` (make variables) | Leaves groups of files out of the zip attached to `tclsh`, or copies directories over it. |
+
+A core module only works with the core it was built with. Both carry a build ID (`::tcl::pkgconfig get buildid`), modules are installed in `lib/tcl9.1/core-<build id>/`, and a module from another build is refused. So several builds can share one prefix.
+
+## Package map
+
+With `pkgmap = yes`, Tcl finds packages through map fragments instead of the scripts behind `package unknown`. A fragment is a text file with one line per package, `<package> <version> load|source <file> [prefix]`:
+
+    json 1.3.5 source tcllib-json/json.tcl
+    hashes 1.0 load /usr/lib/hashes1.0/libhashes.so Hashes
+
+The core reads the fragments in `pkgmap.d/` inside the attached zip and in one directory outside it (`::tcl::pkgconfig get pkgmapdir,install`, or the directories in `TCL_PKGMAP_PATH`). Core and static modules need no fragment. A package that no fragment names is still found through `pkgIndex.tcl`.
 
 ## Cross toolchains
 
