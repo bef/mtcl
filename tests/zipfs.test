@@ -1921,6 +1921,22 @@ namespace eval test_ns_zipfs {
 	cleanup
 	unset -nocomplain chan zipdata
     } -result {2050-10-06 15:46:42}
+    test zipfs-mtime-2038-2 "mkzip with a file time that needs more than 32 bits" -setup {
+	set dir [makeDirectory mtime2038]
+	set src [makeFile content late.txt $dir]
+	set zipfile [file join [temporaryDirectory] mtime2038.zip]
+	file mtime $src 2548684002; # 2050-10-06 15:46:42 UTC
+    } -constraints 64bit -body {
+	zipfs mkzip $zipfile $dir $dir
+	zipfs mount $zipfile $targetMount
+	expr {[file mtime [file join $targetMount late.txt]] - [file mtime $src]}
+    } -cleanup {
+	cleanup
+	file delete $zipfile
+	removeFile late.txt $dir
+	removeDirectory mtime2038
+	unset -nocomplain dir src zipfile
+    } -result 0
     test zipfs-mtime-write-1 "mtime of a rewritten file is the time of the write" -setup {
 	zipfs mount [zippath test.zip] $targetMount
     } -body {

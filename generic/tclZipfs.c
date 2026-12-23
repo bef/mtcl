@@ -326,7 +326,7 @@ typedef struct ZipEntry {
     int isDirectory;		/* 0 if file, 1 if directory, -1 if root */
     int depth;			/* Number of slashes in path. */
     int crc32;			/* CRC-32 as stored in ZIP */
-    int timestamp;		/* Modification time: seconds since the epoch,
+    time_t timestamp;		/* Modification time: seconds since the epoch,
 				 * or, with ZE_F_DOS_TIME, the DOS date and
 				 * time of the archive. See ZipEntryTime(). */
     int isEncrypted;		/* True if data is encrypted */
@@ -836,7 +836,7 @@ SetDosTimestamp(
     int dosDate,
     int dosTime)
 {
-    z->timestamp = (int) (((unsigned) dosDate << 16) | (unsigned) dosTime);
+    z->timestamp = (time_t) (((unsigned) dosDate << 16) | (unsigned) dosTime);
     z->flags |= ZE_F_DOS_TIME;
 }
 
@@ -965,7 +965,7 @@ IsCryptHeaderValid(
      * reported as a corruption error instead of incorrect password.
      */
     int dosTime = (z->flags & ZE_F_DOS_TIME)
-	    ? (z->timestamp & 0xffff) : ToDosTime(z->timestamp);
+	    ? (int) (z->timestamp & 0xffff) : ToDosTime(z->timestamp);
     if (cryptHeader[11] == (unsigned char)(dosTime >> 8)) {
 	/* Infozip style - Tested with test-password.zip */
 	return 1;
@@ -3093,7 +3093,8 @@ ZipAddFile(
     size_t nbyte, nbytecompr;
     Tcl_Size len, olen, align = 0;
     long long headerStartOffset, dataStartOffset, dataEndOffset;
-    int mtime = 0, isNew, compMeth;
+    int isNew, compMeth;
+    time_t mtime = 0;
     unsigned long keys[3], keys0[3];
     char obuf[COPY_BUFFER_SIZE];
 
