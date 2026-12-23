@@ -852,27 +852,61 @@ ZipEntryTime(
     return z->timestamp;
 }
 
-static int
-ToDosTime(
-    time_t when)
+/*
+ * Get the local time for a DOS time stamp. These hold the years 1980 to 2107,
+ * so use the nearest time they can hold for others.
+ */
+
+static void
+DosLocalTime(
+    time_t when,
+    struct tm *tmPtr)
 {
-    struct tm *tmp, tm;
+    struct tm *tmp;
 
 #if !TCL_THREADS || defined(_WIN32)
     /* Not threaded, or on Win32 which uses thread local storage */
     tmp = localtime(&when);
-    tm = *tmp;
+    if (tmp) {
+	*tmPtr = *tmp;
+    }
 #elif defined(HAVE_LOCALTIME_R)
     /* Threaded, have reentrant API */
-    tmp = &tm;
-    localtime_r(&when, tmp);
+    tmp = localtime_r(&when, tmPtr);
 #else /* TCL_THREADS && !_WIN32 && !HAVE_LOCALTIME_R */
     /* Only using a mutex is safe. */
     Tcl_MutexLock(&localtimeMutex);
     tmp = localtime(&when);
-    tm = *tmp;
+    if (tmp) {
+	*tmPtr = *tmp;
+    }
     Tcl_MutexUnlock(&localtimeMutex);
 #endif
+
+    if (tmp ? tmPtr->tm_year < 80 : when < 0) {
+	/* 1980-01-01 00:00:00 */
+	memset(tmPtr, 0, sizeof(*tmPtr));
+	tmPtr->tm_year = 80;
+	tmPtr->tm_mday = 1;
+    } else if (!tmp || tmPtr->tm_year > 207) {
+	/* 2107-12-31 23:59:58 */
+	memset(tmPtr, 0, sizeof(*tmPtr));
+	tmPtr->tm_year = 207;
+	tmPtr->tm_mon = 11;
+	tmPtr->tm_mday = 31;
+	tmPtr->tm_hour = 23;
+	tmPtr->tm_min = 59;
+	tmPtr->tm_sec = 58;
+    }
+}
+
+static int
+ToDosTime(
+    time_t when)
+{
+    struct tm tm;
+
+    DosLocalTime(when, &tm);
     return (tm.tm_hour << 11) | (tm.tm_min << 5) | (tm.tm_sec >> 1);
 }
 
@@ -880,26 +914,12 @@ static int
 ToDosDate(
     time_t when)
 {
-    struct tm *tmp, tm;
+    struct tm tm;
 
-#if !TCL_THREADS || defined(_WIN32)
-    /* Not threaded, or on Win32 which uses thread local storage */
-    tmp = localtime(&when);
-    tm = *tmp;
-#elif /* TCL_THREADS && !_WIN32 && */ defined(HAVE_LOCALTIME_R)
-    /* Threaded, have reentrant API */
-    tmp = &tm;
-    localtime_r(&when, tmp);
-#else /* TCL_THREADS && !_WIN32 && !HAVE_LOCALTIME_R */
-    /* Only using a mutex is safe. */
-    Tcl_MutexLock(&localtimeMutex);
-    tmp = localtime(&when);
-    tm = *tmp;
-    Tcl_MutexUnlock(&localtimeMutex);
-#endif
+    DosLocalTime(when, &tm);
     return ((tm.tm_year - 80) << 9) | ((tm.tm_mon + 1) << 5) | tm.tm_mday;
 }
-
+
 /*
  *-------------------------------------------------------------------------
  *

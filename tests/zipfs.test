@@ -1937,6 +1937,40 @@ namespace eval test_ns_zipfs {
 	removeDirectory mtime2038
 	unset -nocomplain dir src zipfile
     } -result 0
+    test zipfs-mtime-range-1 "mkzip uses the nearest date for times a zip cannot hold" -setup {
+	settz AAA0
+	set dir [makeDirectory mtimerange]
+	set src [makeFile content file.txt $dir]
+	set zipfile [file join [temporaryDirectory] mtimerange.zip]
+	set result {}
+    } -constraints {unix 64bit} -body {
+	foreach time {
+	    1970-01-01T00:00:00 1979-12-31T23:59:58 1980-01-01T00:00:00
+	    2107-12-31T23:59:58 2108-01-01T00:00:00 2128-06-11T08:53:20
+	} {
+	    set mtime [clock scan $time -format %Y-%m-%dT%H:%M:%S -gmt 1]
+	    file mtime $src $mtime
+	    if {[file mtime $src] != $mtime} {
+		::tcltest::Skip "file system cannot store $time"
+	    }
+	    zipfs mkzip $zipfile $dir $dir
+	    zipfs mount $zipfile $targetMount
+	    lappend result [clock format \
+		    [file mtime [file join $targetMount file.txt]] \
+		    -format %Y-%m-%dT%H:%M:%S -gmt 1]
+	    zipfs unmount $targetMount
+	}
+	set result
+    } -cleanup {
+	cleanup
+	restoretz
+	file delete $zipfile
+	removeFile file.txt $dir
+	removeDirectory mtimerange
+	unset -nocomplain dir src zipfile result time mtime
+    } -result [list \
+	1980-01-01T00:00:00 1980-01-01T00:00:00 1980-01-01T00:00:00 \
+	2107-12-31T23:59:58 2107-12-31T23:59:58 2107-12-31T23:59:58]
     test zipfs-mtime-write-1 "mtime of a rewritten file is the time of the write" -setup {
 	zipfs mount [zippath test.zip] $targetMount
     } -body {
