@@ -326,6 +326,11 @@ newDFA(
 
     if (nss <= FEWSTATES && cnfa->ncolors <= FEWCOLORS) {
 	assert(wordsper == 1);
+#ifdef TCL_REGEXP_SUBDFAS
+	if (sml == NULL && v->nsmall < TCL_REGEXP_SUBDFAS) {
+	    smallwas = sml = &v->small[v->nsmall++];
+	}
+#endif
 	if (sml == NULL) {
 	    sml = (struct smalldfa *) MALLOC(sizeof(struct smalldfa));
 	    if (sml == NULL) {

@@ -96,6 +96,26 @@ typedef struct {
 } Bucket;
 
 /*
+ * With -DTCL_THREAD_ALLOC_OBJS_ONLY, -DTCL_SMALL_BLOCK_CACHE=<n> keeps up to n
+ * freed blocks of each of the sizes 12, 28, ..., 124 bytes per thread, to
+ * spare the system allocator most calls. They are ordinary malloc() blocks;
+ * the sizes are those of musl's slots (16 * n less 4 bytes of overhead), so
+ * that rounding up to them costs no memory. Only for musl: glibc has such a
+ * cache of its own and other slot sizes, which would waste memory here.
+ */
+
+#if defined(TCL_SMALL_BLOCK_CACHE) && (!defined(TCL_THREAD_ALLOC_OBJS_ONLY) \
+	|| !defined(__linux__) || defined(__GLIBC__))
+#undef TCL_SMALL_BLOCK_CACHE
+#endif
+#ifdef TCL_SMALL_BLOCK_CACHE
+#include <malloc.h>
+#define SMALL_CLASSES	8
+#define SMALL_MAX	(SMALL_CLASSES * 16 - 4)
+#define SMALL_CLASS(size) (((size) + 19) / 16)	/* smallest that fits */
+#endif
+
+/*
  * The following structure defines a cache of buckets and objs, of which there
  * will be (at most) one per thread. Any changes need to be reflected in the
  * struct AllocCache defined in tclInt.h, possibly also in the initialisation
@@ -110,6 +130,12 @@ typedef struct Cache {
     Tcl_Obj *lastPtr;		/* Last object in this cache */
     size_t totalAssigned;	/* Total space assigned to thread */
     Bucket buckets[NBUCKETS];	/* The buckets for this thread */
+#ifdef TCL_SMALL_BLOCK_CACHE
+    struct {
+	void *firstPtr;		/* Free blocks, linked by their first word */
+	size_t numFree;		/* At most TCL_SMALL_BLOCK_CACHE */
+    } small[SMALL_CLASSES + 1];	/* Class n: at least n * 16 - 4 bytes */
+#endif
 } Cache;
 
 /*
@@ -265,6 +291,17 @@ TclFreeAllocCache(
 	}
     }
 
+#ifdef TCL_SMALL_BLOCK_CACHE
+    for (bucket = 1; bucket <= SMALL_CLASSES; ++bucket) {
+	void *ptr;
+
+	while ((ptr = cachePtr->small[bucket].firstPtr) != NULL) {
+	    cachePtr->small[bucket].firstPtr = *(void **)ptr;
+	    TclpSysFree(ptr);
+	}
+    }
+#endif
+
     /*
      * Flush objs.
      */
@@ -303,6 +340,78 @@ TclFreeAllocCache(
  *----------------------------------------------------------------------
  */
 
+#ifdef TCL_SMALL_BLOCK_CACHE
+void *
+TclpAlloc(
+    size_t reqSize)
+{
+    if (reqSize <= SMALL_MAX) {
+	size_t n = SMALL_CLASS(reqSize);
+	Cache *cachePtr;
+	void *ptr;
+
+	GETCACHE(cachePtr);
+	ptr = cachePtr->small[n].firstPtr;
+	if (ptr != NULL) {
+	    cachePtr->small[n].firstPtr = *(void **)ptr;
+	    cachePtr->small[n].numFree--;
+	    return ptr;
+	}
+	reqSize = n * 16 - 4;
+    }
+    return TclpSysAlloc(reqSize);
+}
+
+void
+TclpFree(
+    void *ptr)
+{
+    size_t n;
+
+    if (ptr == NULL) {
+	return;
+    }
+    n = (malloc_usable_size(ptr) + 4) / 16;
+    if (n >= 1 && n <= SMALL_CLASSES) {
+	Cache *cachePtr;
+
+	GETCACHE(cachePtr);
+	if (cachePtr->small[n].numFree < TCL_SMALL_BLOCK_CACHE) {
+	    *(void **)ptr = cachePtr->small[n].firstPtr;
+	    cachePtr->small[n].firstPtr = ptr;
+	    cachePtr->small[n].numFree++;
+	    return;
+	}
+    }
+    TclpSysFree(ptr);
+}
+
+void *
+TclpRealloc(
+    void *ptr,
+    size_t reqSize)
+{
+    size_t size;
+    void *newPtr;
+
+    if (ptr == NULL) {
+	return TclpAlloc(reqSize);
+    }
+    if (reqSize > SMALL_MAX) {
+	return TclpSysRealloc(ptr, reqSize);
+    }
+    size = malloc_usable_size(ptr);
+    if (size >= reqSize && (size + 4) / 16 <= SMALL_CLASS(reqSize)) {
+	return ptr;
+    }
+    newPtr = TclpAlloc(reqSize);
+    if (newPtr != NULL) {
+	memcpy(newPtr, ptr, size < reqSize ? size : reqSize);
+	TclpFree(ptr);
+    }
+    return newPtr;
+}
+#else /* !TCL_SMALL_BLOCK_CACHE */
 void *
 TclpAlloc(
     size_t reqSize)
@@ -324,6 +433,7 @@ TclpRealloc(
 {
     return TclpSysRealloc(ptr, reqSize);
 }
+#endif /* TCL_SMALL_BLOCK_CACHE */
 #else /* !TCL_THREAD_ALLOC_OBJS_ONLY */
 
 /*

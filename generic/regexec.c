@@ -84,12 +84,17 @@ struct dfa {
 
 #define	FEWSTATES	20	/* must be less than UBITS */
 #define	FEWCOLORS	15
+#ifdef TCL_REGEXP_SUBDFAS
+#define SMALLSTATES	FEWSTATES	/* newDFA() needs no more than this */
+#else
+#define SMALLSTATES	(FEWSTATES*2)
+#endif
 struct smalldfa {
     struct dfa dfa;
-    struct sset ssets[FEWSTATES*2];
-    unsigned statesarea[FEWSTATES*2 + WORK];
-    struct sset *outsarea[FEWSTATES*2 * FEWCOLORS];
-    struct arcp incarea[FEWSTATES*2 * FEWCOLORS];
+    struct sset ssets[SMALLSTATES];
+    unsigned statesarea[SMALLSTATES + WORK];
+    struct sset *outsarea[SMALLSTATES * FEWCOLORS];
+    struct arcp incarea[SMALLSTATES * FEWCOLORS];
 };
 
 /*
@@ -113,6 +118,11 @@ struct vars {
     struct dfa **ladfas;	/* per-lacon DFAs */
     struct smalldfa dfa1;
     struct smalldfa dfa2;
+#ifdef TCL_REGEXP_SUBDFAS
+    int nsmall;			/* Number of small[] in use by this exec() */
+    struct smalldfa small[TCL_REGEXP_SUBDFAS];
+				/* For newDFA(), before it calls MALLOC */
+#endif
 };
 #define	VISERR(vv) ((vv)->err != 0)	/* have we seen an error yet? */
 #define	ISERR()	VISERR(v)
@@ -204,6 +214,9 @@ exec(
      * Setup.
      */
 
+#ifdef TCL_REGEXP_SUBDFAS
+    v->nsmall = 0;
+#endif
     v->re = re;
     v->stackbase = REG_STACK_ADDR(stackmarker);
     v->stackmax = 0;
