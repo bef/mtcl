@@ -155,6 +155,8 @@ The kit sets these; a plain `./configure && make` leaves them all off. Use them 
 | `-DTCL_PKGMAP` | Reads the package map (below). |
 | `-DTCL_THREAD_ALLOC_OBJS_ONLY` | Uses the system `malloc` for everything except the per-thread `Tcl_Obj` caches, in place of Tcl's threaded allocator, which took about a third of the heap of a small script. |
 | `-DTCL_REGEXP_CACHE_SIZE=<n>` | Sets how many compiled regular expressions each interpreter keeps. |
+| `-DTCL_SMALL_BLOCK_CACHE=<n>` | With `-DTCL_THREAD_ALLOC_OBJS_ONLY`, on musl only: keeps up to `<n>` freed blocks of each small size (up to 124 bytes) per thread, because musl's `malloc` is slow. |
+| `-DTCL_REGEXP_SUBDFAS=<n>` | Takes the work areas of the first `<n>` sub-expressions of a regular expression match from memory each thread keeps, instead of allocating them for every match. |
 | `ZIP_EXCLUDE`, `ZIP_OVERLAY` (make variables) | Leaves groups of files out of the zip attached to `tclsh`, or copies directories over it. |
 
 A core module only works with the core it was built with. Both carry a build ID (`::tcl::pkgconfig get buildid`), modules are installed in `lib/tcl9.1/core-<build id>/`, and a module from another build is refused. So several builds can share one prefix.
