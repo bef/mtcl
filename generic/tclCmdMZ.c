@@ -4350,9 +4350,20 @@ Tcl_TimeRateObjCmd(
 #endif
 #define TR_MIN_FACTOR 2		/* Min allowed factor calculating threshold. */
 #define TR_MAX_FACTOR 50	/* Max allowed factor calculating threshold. */
+#define TR_BLOCK_GROWTH 1.5	/* If the iterations of a block take longer than
+				 * those of the block before by more than this
+				 * factor, the next block is a single one. */
+#define TR_MIN_BLOCK 10		/* Min time (not scaled) of a block, shorter
+				 * ones are too inaccurate to estimate anything
+				 * because of the resolution of the clock. */
 #define TR_FACT_SINGLE_ITER 25	/* This or larger factor value will force the
 				 * threshold 1, to avoid drastic growth of
 				 * execution time by quadratic O() complexity. */
+    Tcl_WideUInt blockCount = 1;/* Repetition count of last block. */
+    double blockTm = 0.0;	/* Time of last block (not scaled). */
+    Tcl_WideUInt maxThreshold = 1;
+				/* Max allowed threshold considering the last
+				 * two blocks. */
     unsigned short factor = 16;	/* Factor (2..50) limiting threshold to avoid
 				 * growth of execution time. */
     long long start, last, middle, stop;
@@ -4646,6 +4657,19 @@ Tcl_TimeRateObjCmd(
 	    }
 
 	    /*
+	     * Continue a block that is too short to measure, at most doubling
+	     * its count of iterations.
+	     */
+
+	    if (middle - last < TR_MIN_BLOCK) {
+		threshold = (count < 10) ? 1 : count - lastCount;
+		if (threshold > maxcnt - count) {
+		    threshold = maxcnt - count;
+		}
+		continue;
+	    }
+
+	    /*
 	     * Average iteration time (scaled) in fractions of wide clicks
 	     * or microseconds.
 	     */
@@ -4691,6 +4715,27 @@ Tcl_TimeRateObjCmd(
 	     * Estimate last iteration time growth and time of next iteration.
 	     */
 	    lastCount = count - lastCount;
+
+	    /*
+	     * Compare the last block with the one before. The average of all
+	     * iterations does not show growing iterations after a slow one
+	     * (e.g. if the process had to wait), it falls until they exceed
+	     * it. So never let a block have more than twice the iterations of
+	     * the last one, and restart with a single iteration on growth.
+	     */
+	    if (lastCount) {
+		double lastBlockTm = (double)(middle - last);
+
+		if (lastBlockTm > TR_BLOCK_GROWTH * blockTm
+			* (double)lastCount / (double)blockCount
+			+ TR_MIN_BLOCK) {
+		    maxThreshold = 1;
+		} else {
+		    maxThreshold = lastCount * 2;
+		}
+		blockTm = lastBlockTm;
+		blockCount = lastCount;
+	    }
 	    if (last != start && lastCount) {
 		Tcl_WideUInt lastTm;
 
@@ -4736,6 +4781,9 @@ Tcl_TimeRateObjCmd(
 	    threshold = threshold / factor + 1;
 	    if (threshold > 100000) {	/* fix for too large threshold */
 		threshold = 100000;
+	    }
+	    if (threshold > maxThreshold) {
+		threshold = maxThreshold;
 	    }
 
 	    /*

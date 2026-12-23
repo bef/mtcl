@@ -532,6 +532,45 @@ test cmdMZ-6.13 {Tcl_TimeRateObjCmd: stability by O(n**2), avoid long execution 
     }
     set result
 } {2x 10x 100x}
+test cmdMZ-6.14 {Tcl_TimeRateObjCmd: a held-up iteration does not hide that iterations grow} -constraints !memory -setup {
+    set result {}
+} -body {
+    # Each iteration does twice the work of the one before. One of them is held
+    # up for 10 ms, so that the average time of all iterations falls after it.
+    foreach slow {1 2 5 9 12} {
+	set n 0
+	set x 1
+	set end [expr {[clock milliseconds] + 500}]
+	set m1 [timerate {
+	    if {[incr n] == $slow} {_nrt_sleep 10}
+	    # don't hang if it fails
+	    if {[clock milliseconds] > $end} break
+	    apply {x {
+		while {[incr x -1]} {}
+	    }} [set x [expr {$x * 2}]]
+	} 50]
+	lappend result $slow
+	if {[clock milliseconds] > $end} {
+	    lappend result "unexpected long: $m1"
+	}
+    }
+    set result
+} -cleanup {
+    unset -nocomplain result slow n x end m1
+} -result {1 2 5 9 12}
+test cmdMZ-6.15 {Tcl_TimeRateObjCmd: iterations shorter than the clock resolution use the whole time} -body {
+    set result {}
+    for {set i 0} {$i < 10} {incr i} {
+	set m1 [timerate {} 20]
+	# it may stop 2.5% early
+	if {[lindex $m1 6] < 19} {
+	    lappend result $m1
+	}
+    }
+    set result
+} -cleanup {
+    unset -nocomplain result i m1
+} -result {}
 
 test cmdMZ-try-1.0 {
 
