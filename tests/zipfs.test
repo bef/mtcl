@@ -1978,7 +1978,8 @@ namespace eval test_ns_zipfs {
 	set chan [open $targetFile w]
 	puts $chan new
 	close $chan
-	expr {[file mtime $targetFile] - $mtime in {0 1 2 3 4 5}}
+	# -1: time() may be a few milliseconds behind [clock seconds]
+	expr {[file mtime $targetFile] - $mtime in {-1 0 1 2 3 4 5}}
     } -cleanup {
 	cleanup
 	unset -nocomplain mtime chan
