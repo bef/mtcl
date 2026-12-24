@@ -75,6 +75,9 @@ typedef struct Require {
     const char *name;
     Package *pkgPtr;
     char *versionToProvide;
+#ifdef TCL_PKGMAP
+    int askedParent;		/* TclPkgMapFromParent was called. */
+#endif
 } Require;
 
 typedef struct RequireProcArgs {
@@ -523,6 +526,9 @@ PkgRequireCore(
     TclNRAddCallback(interp, PkgRequireCoreCleanup, reqPtr, NULL, NULL, NULL);
     reqPtr->clientDataPtr = data[3];
     reqPtr->name = name;
+#ifdef TCL_PKGMAP
+    reqPtr->askedParent = 0;
+#endif
     reqPtr->pkgPtr = FindPackage(interp, name);
     if (reqPtr->pkgPtr->version == NULL) {
 #ifdef LAZY_PACKAGES
@@ -603,6 +609,36 @@ PkgRequireCoreStep1(
 		reqPtr, INT2PTR(reqc), reqv, NULL);
 	return TCL_OK;
     }
+
+#ifdef TCL_PKGMAP
+    /*
+     * A child of the Safe Base: the parent's package map may know the
+     * package, which saves the scan. Asked once; if none of the entries
+     * satisfies the request, the script runs.
+     */
+
+    if (!reqPtr->askedParent) {
+	reqPtr->askedParent = 1;
+	if (TclPkgMapFromParent(interp, name)) {
+	    reqPtr->pkgPtr = FindPackage(interp, name);
+	    TclNRAddCallback(interp, SelectPackage,
+		    reqPtr, INT2PTR(reqc), reqv, (void *)PkgRequireCoreStep1);
+	    return TCL_OK;
+	}
+
+	/*
+	 * The parent may have run scripts: read the handler again.
+	 */
+
+	reqPtr->pkgPtr = FindPackage(interp, name);
+	script = ((Interp *) interp)->packageUnknown;
+	if (script == NULL) {
+	    TclNRAddCallback(interp, PkgRequireCoreFinal,
+		    reqPtr, INT2PTR(reqc), reqv, NULL);
+	    return TCL_OK;
+	}
+    }
+#endif
 
     /*
      * Invoke the "package unknown" script synchronously.
@@ -2877,7 +2913,8 @@ MarkForgotten(
  *	interpreter, safe ones too, those of the shared core modules
  *	(TclRegisterCoreModules), only in an interpreter that is not safe,
  *	and those of the package map that Tcl_Init read
- *	(TclPkgMapMaterialize), which a safe interpreter does not read. They
+ *	(TclPkgMapMaterialize), which a safe interpreter does not read (see
+ *	TclPkgMapFromParent for those a child of the Safe Base gets). They
  *	are added in this order, the order in which interpreters got them at
  *	creation; the map skips lines that name a core module or a static
  *	package of the same version. An entry is added only where the

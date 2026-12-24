@@ -171,6 +171,8 @@ With `pkgmap = yes`, Tcl finds packages through map fragments instead of the scr
 
 The core reads the fragments in `pkgmap.d/` inside the attached zip and in one directory outside it (`::tcl::pkgconfig get pkgmapdir,install`, or the directories in `TCL_PKGMAP_PATH`). Core and static modules need no fragment. A package that no fragment names is still found through `pkgIndex.tcl`.
 
+A child of the Safe Base (`::safe::interpCreate`) uses its parent's map when it requires a package whose file is in a directory of its access path. The entry holds the token of that directory, not the real path, and loads through the child's `source` or `load` alias like any other. This also finds a package whose directory has no `pkgIndex.tcl` or isn't in the child's `auto_path`. `package names` and `package versions` in the child list a mapped package only once it has been required.
+
 ## Cross toolchains
 
 The cross targets use the prebuilt gcc + musl toolchains from [toolchains.bootlin.com](https://toolchains.bootlin.com/), unpacked under `$TOOLCHAIN_DIR` (default `/opt/bootlin`), one directory per toolchain, named as the tarball:

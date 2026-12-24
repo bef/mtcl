@@ -433,7 +433,7 @@ test pkgmap-4.2 {TCL_PKGMAP_PATH read when an interpreter is created} -constrain
 
 # Section 5: safe interpreters.
 
-test pkgmap-5.1 {safe interpreter of the Safe Base: no map entries} -constraints {
+test pkgmap-5.1 {Safe Base: no entry for a directory outside the access path} -constraints {
     pkgmap safeBase
 } -setup {
     set a [makeDirectory pkgmap-a]
@@ -466,6 +466,308 @@ test pkgmap-5.2 {safe interpreter (interp create -safe): no map entries} -constr
 } -cleanup {
     removeDirectory pkgmap-a
 } -result {1.0 1 {can't find package foo}}
+
+# safeMapChild <dirs> <accessDirs> <script>: like mapChild, with the Safe Base
+# loaded in the child and a safe interpreter "s" in it whose access path is
+# the library and <accessDirs>. $lib is the library, $dirs is <accessDirs>.
+# "s" counts the calls of its [package unknown] handler in ::unknown;
+# [req <package> ?<requirement>...?] requires a package in it and returns
+# the code, the result and the names the handler was called for.
+proc safeMapChild {dirs accessDirs script} {
+    set prefix [list set dirs $accessDirs]\n
+    append prefix {
+	auto_load ::safe::interpCreate
+	set lib [info library]
+	proc paths {args} {
+	    set dirs [list $::lib {*}$args]
+	    list -accessPath $dirs -autoPath $dirs
+	}
+	::safe::interpCreate s {*}[paths {*}$dirs]
+	proc count {} {
+	    s eval {
+		set ::unknown {}
+		set ::handler [package unknown]
+		proc ::countUnknown {name args} {
+		    lappend ::unknown $name
+		    uplevel #0 [list {*}$::handler $name {*}$args]
+		}
+		package unknown ::countUnknown
+	    }
+	}
+	proc req {args} {
+	    s eval {set ::unknown {}}
+	    set code [catch {s eval [list package require {*}$args]} msg]
+	    list $code $msg [s eval {set ::unknown}]
+	}
+	count
+    }
+    mapChild $dirs $prefix$script
+}
+
+test pkgmap-5.3 {Safe Base: source entry, no scan, no real path} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.2 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.2; set ::script [info script]} foo.tcl $a
+} -body {
+    safeMapChild [list $a] [list $a] {
+	list [s eval {package versions foo}] [req foo] \
+	    [s eval {package ifneeded foo 1.2}] [s eval {set ::script}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{} {0 1.2 {}} {source -encoding utf-8 {$p(:1:)/foo.tcl}} {$p(:1:)/foo.tcl}}
+
+test pkgmap-5.4 {Safe Base: load entries, through the load alias} -constraints {
+    pkgmap safeBase pkgaLib
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set pkgbLib [string map {tcl9pkga tcl9pkgb} $pkgaLib]
+    makeFile "pkga 1.0 load [list $pkgaLib] Pkga\npkgb 2.3 load [list $pkgbLib] Pkgb" \
+	pkga.map $a
+} -body {
+    # pkgb has a Pkgb_SafeInit, pkga has none.
+    safeMapChild [list $a] [list [file dirname $pkgaLib]] {
+	list [string map [list [info sharedlibextension] .X] [req pkgb]] \
+	    [string map [list [info sharedlibextension] .X] \
+		[s eval {package ifneeded pkgb 2.3}]] \
+	    [lindex [req pkga] 0] [string match *Pkga_SafeInit* [lindex [req pkga] 1]]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{0 2.3 {}} {load {$p(:1:)/tcl9pkgb.X} Pkgb} 1 1}
+
+test pkgmap-5.5 {Safe Base: a mapped package requires another} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "foo 1.0 source foo.tcl\nbar 2.0 source bar.tcl" foo.map $a
+    makeFile {package require bar 2; package provide foo 1.0} foo.tcl $a
+    makeFile {package provide bar 2.0} bar.tcl $a
+} -body {
+    safeMapChild [list $a] [list $a] {
+	list [req foo] [s eval {package provide bar}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{0 1.0 {}} 2.0}
+
+test pkgmap-5.6 {Safe Base: directory outside the access path} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+} -body {
+    safeMapChild [list $a] [list $b] {
+	list [req foo] [s eval {package versions foo}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {{1 {can't find package foo} foo} {}}
+
+test pkgmap-5.7 {Safe Base: access path changed later} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {error "not loaded"} foo.tcl $a
+} -body {
+    safeMapChild [list $a] [list $b $a] {
+	lassign $dirs b a
+	set r [list [lrange [req foo] 0 1] [s eval {package ifneeded foo 1.0}]]
+	::safe::interpConfigure s {*}[paths $b]
+	lappend r [lrange [req foo] 0 1] [s eval {package versions foo}]
+	::safe::interpConfigure s {*}[paths $a]
+	lappend r [lrange [req foo] 0 1] [s eval {package ifneeded foo 1.0}]
+	::safe::interpConfigure s {*}[paths]
+	::safe::interpAddToAccessPath s $a
+	lappend r [lrange [req foo] 0 1]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {{1 {not loaded}} {source -encoding utf-8 {$p(:2:)/foo.tcl}} {1 {can't find package foo}} {} {1 {not loaded}} {source -encoding utf-8 {$p(:1:)/foo.tcl}} {1 {not loaded}}}
+
+test pkgmap-5.8 {Safe Base: no version that fits, then the scan} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+    makeFile {package ifneeded foo 2.0 {package provide foo 2.0}} pkgIndex.tcl $b
+} -body {
+    safeMapChild [list $a] [list $a $b] {
+	list [req foo 3] [req foo 2]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {{1 {can't find package foo 3} foo} {0 2.0 {}}}
+
+test pkgmap-5.9 {Safe Base: the child's own entry stays} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "foo 1.0 source foo.tcl\nfoo 2.0 source foo.tcl" foo.map $a
+    makeFile {package provide foo 2.0} foo.tcl $a
+} -body {
+    safeMapChild [list $a] [list $a] {
+	s eval {package ifneeded foo 1.0 {package provide foo 1.0; set ::own 1}}
+	list [req foo 2] [s eval {package ifneeded foo 1.0}]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{0 2.0 {}} {package provide foo 1.0; set ::own 1}}
+
+test pkgmap-5.10 {plain safe child and child of a safe child: no entries} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile {foo 1.0 source foo.tcl} foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+} -body {
+    # Only an interpreter with a [package unknown] handler asks its parent.
+    safeMapChild [list $a] [list $a] {
+	interp create -safe plain
+	s eval {interp create t}
+	::safe::interpCreate {s u} {*}[paths {*}$dirs]
+	set r {}
+	foreach child {plain {s t} {s u}} {
+	    interp eval $child {
+		proc noScan {args} {set ::asked 1}
+		package unknown noScan
+	    }
+	    lappend r [catch {interp eval $child {package require foo}} msg] \
+		$msg [interp eval $child {set ::asked}] \
+		[interp eval $child {package versions foo}]
+	}
+	set r
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result [concat {*}[lrepeat 3 {1 {can't find package foo} 1 {}}]]
+
+test pkgmap-5.11 {Safe Base: special characters in the names} -constraints {
+    pkgmap safeBase unix
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set d [makeDirectory "x y\$z\[q\]" $a]
+    makeFile [list foo 1.0 source "x y\$z\[q\]/f \$o\[o\].tcl"] foo.map $a
+    makeFile {package provide foo 1.0} "f \$o\[o\].tcl" $d
+} -body {
+    safeMapChild [list $a] [list $d] {
+	list [req foo] [lindex [s eval {package ifneeded foo 1.0}] end]
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{0 1.0 {}} {$p(:1:)/f $o[o].tcl}}
+
+test pkgmap-5.12 {Safe Base: the parent's error state is kept} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "foo 1.0 source foo.tcl\nfoo 2.0 source foo.tcl" foo.map $a
+} -body {
+    safeMapChild [list $a] {} {
+	s eval {
+	    proc noScan {args} {}
+	    package unknown noScan
+	}
+	set ::calls 0
+	trace add execution ::safe::interpFindInAccessPath enter {incr ::calls ;#}
+	catch {s eval {package require foo}} msg opts
+	set info [dict get $opts -errorinfo]
+	catch {error mine myinfo MYCODE}
+	s eval {catch {package require foo}}
+	list $msg [string match *pkgmap-a* $info] [string match *access* $info] \
+	    $::calls [string match myinfo* $::errorInfo] $::errorCode
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {{can't find package foo} 0 0 4 1 MYCODE}
+
+test pkgmap-5.13 {Safe Base: child deleted during the lookup} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "foo 1.0 source foo.tcl\nfoo 2.0 source foo.tcl" foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+} -body {
+    safeMapChild [list $a] [list $a] {
+	rename ::safe::interpFindInAccessPath ::find
+	set ::calls 0
+	proc ::safe::interpFindInAccessPath {child path} {
+	    incr ::calls
+	    ::safe::interpDelete $child
+	    return {$p(:1:)}
+	}
+	list [catch {s eval {package require foo}}] [interp exists s] $::calls
+    }
+} -cleanup {
+    removeDirectory pkgmap-a
+} -result {1 0 1}
+
+test pkgmap-5.14 {Safe Base: parent deleted during the lookup} -constraints {
+    pkgmap safeBase
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    makeFile "foo 1.0 source foo.tcl\nfoo 2.0 source foo.tcl" foo.map $a
+    makeFile {package provide foo 1.0} foo.tcl $a
+    interp create pkgmapOuter
+} -body {
+    set saved [array get ::env TCL_PKGMAP_PATH]
+    set ::env(TCL_PKGMAP_PATH) $a
+    pkgmapOuter eval {interp create p}
+    interp alias {pkgmapOuter p} suicide {} interp delete {pkgmapOuter p}
+    pkgmapOuter eval [list p eval [list set a $a]]
+    list [catch {pkgmapOuter eval {p eval {
+	auto_load ::safe::interpCreate
+	::safe::interpCreate s -accessPath [list [info library] $a]
+	proc ::safe::interpFindInAccessPath {child path} {
+	    suicide
+	    return {$p(:1:)}
+	}
+	s eval {package require foo}
+    }}}] [pkgmapOuter eval {interp exists p}]
+} -cleanup {
+    interp delete pkgmapOuter
+    unset -nocomplain ::env(TCL_PKGMAP_PATH)
+    array set ::env $saved
+    removeDirectory pkgmap-a
+} -result {1 0}
+
+test pkgmap-5.15 {Safe Base: access path has the normalized directory} -constraints {
+    pkgmap safeBase unix
+} -setup {
+    set a [makeDirectory pkgmap-a]
+    set b [makeDirectory pkgmap-b]
+    makeDirectory sub $b
+    makeFile {package provide foo 1.0} foo.tcl [file join $b sub]
+    file link -symbolic [file join $a link] $b
+    makeFile {foo 1.0 source link/sub/foo.tcl} foo.map $a
+} -body {
+    # The wrapper changes the internal representation of the path.
+    safeMapChild [list $a] [list [file normalize [file join $b sub]]] {
+	rename ::safe::interpFindInAccessPath ::safe::find
+	set ::calls 0
+	proc ::safe::interpFindInAccessPath {child path} {
+	    incr ::calls
+	    llength $path
+	    ::safe::find $child $path
+	}
+	list [req foo] $::calls
+    }
+} -cleanup {
+    file delete [file join $a link]
+    removeDirectory pkgmap-a
+    removeDirectory pkgmap-b
+} -result {{0 1.0 {}} 2}
 
 # Section 6: fragments in the zip.
 

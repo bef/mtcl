@@ -38,6 +38,11 @@
  *	whatever changes afterwards. The static package check runs then too,
  *	so a static package recorded after Tcl_Init also wins.
  *
+ *	A safe interpreter reads no fragments. A child of the Safe Base gets
+ *	entries from its parent's snapshots, when [package require] is about
+ *	to run its "package unknown" script, for files in its access path
+ *	(TclPkgMapFromParent).
+ *
  *	From the second read of the process on (child interpreters, other
  *	threads), the snapshots are kept in a cache shared by the process, so
  *	that later interpreters need neither glob nor open a file while
@@ -179,8 +184,12 @@ static MapDir *		ReadDirSnapshot(Tcl_Interp *interp, Tcl_Obj *normObj,
 			    MapDir *oldPtr);
 static MapFragment *	ReadFragment(Tcl_Interp *interp, Tcl_Obj *dirObj,
 			    Tcl_Obj *fileObj, const char *name);
+static void		RegisterLine(Tcl_Interp *interp,
+			    const MapLine *linePtr, const char *file);
 static void		RegisterLines(Tcl_Interp *interp,
 			    const MapLine **lines, Tcl_Size count);
+static Tcl_Obj *	SafeBasePath(Tcl_Interp *parent, Tcl_Obj *childObj,
+			    const char *file);
 static void		ReleaseDir(MapDir *dirPtr);
 static void		ReleaseFragment(MapFragment *fragPtr);
 static long long	StatNow(Tcl_Obj *pathObj, Tcl_StatBuf *bufPtr,
@@ -1139,14 +1148,15 @@ TclPkgMapMaterialize(
 }
 
 /*
- * RegisterLines --
+ * RegisterLines, RegisterLine --
  *
- *	Registers the [package ifneeded] entries of the lines, in order, in C
- *	(TclPkgSetIfNeeded), not through the command [package]; an invalid
- *	version is skipped. The script is built as a list, so that no
- *	character of the file name is substituted when it runs. The
- *	references to the snapshots that hold the lines are the
- *	interpreter's, kept until it is deleted.
+ *	Register the [package ifneeded] entries of the lines, in order, or of
+ *	one line with the given name of its file, in C (TclPkgSetIfNeeded),
+ *	not through the command [package]; an invalid version is skipped. The
+ *	script is built as a list, so that no character of the file name is
+ *	substituted when it runs. The references to the snapshots that hold
+ *	the lines are kept by the interpreter until it is deleted, or by
+ *	TclPkgMapFromParent.
  */
 
 static void
@@ -1155,32 +1165,249 @@ RegisterLines(
     const MapLine **lines,
     Tcl_Size count)
 {
-    Tcl_DString script;
-    const MapLine *linePtr;
     Tcl_Size l;
 
-    Tcl_DStringInit(&script);
     for (l = 0; l < count; l++) {
-	linePtr = lines[l];
-	Tcl_DStringSetLength(&script, 0);
-	if (linePtr->isSource) {
-	    /* source -encoding utf-8 <file> */
-	    Tcl_DStringAppendElement(&script, "source");
-	    Tcl_DStringAppendElement(&script, "-encoding");
-	    Tcl_DStringAppendElement(&script, "utf-8");
-	    Tcl_DStringAppendElement(&script, linePtr->file);
-	} else {
-	    /* load <file> ?<prefix>? */
-	    Tcl_DStringAppendElement(&script, "load");
-	    Tcl_DStringAppendElement(&script, linePtr->file);
-	    if (linePtr->prefix != NULL) {
-		Tcl_DStringAppendElement(&script, linePtr->prefix);
+	RegisterLine(interp, lines[l], lines[l]->file);
+    }
+}
+
+static void
+RegisterLine(
+    Tcl_Interp *interp,
+    const MapLine *linePtr,
+    const char *file)
+{
+    Tcl_DString script;
+
+    Tcl_DStringInit(&script);
+    if (linePtr->isSource) {
+	/* source -encoding utf-8 <file> */
+	Tcl_DStringAppendElement(&script, "source");
+	Tcl_DStringAppendElement(&script, "-encoding");
+	Tcl_DStringAppendElement(&script, "utf-8");
+	Tcl_DStringAppendElement(&script, file);
+    } else {
+	/* load <file> ?<prefix>? */
+	Tcl_DStringAppendElement(&script, "load");
+	Tcl_DStringAppendElement(&script, file);
+	if (linePtr->prefix != NULL) {
+	    Tcl_DStringAppendElement(&script, linePtr->prefix);
+	}
+    }
+    TclPkgSetIfNeeded(interp, linePtr->package, linePtr->version,
+	    Tcl_DStringValue(&script));
+    Tcl_DStringFree(&script);
+}
+
+/*
+ *----------------------------------------------------------------------
+ *
+ * TclPkgMapFromParent --
+ *
+ *	Registers the [package ifneeded] entries that a child of the Safe
+ *	Base (library/safe.tcl) gets from the package map of its parent, for
+ *	one package name. A safe interpreter has no snapshots of its own;
+ *	[package require] calls this just before the "package unknown"
+ *	script, whose scan it saves.
+ *
+ *	Only a line whose file lies directly in a directory of the child's
+ *	access path counts, and the entry names the file by the token of that
+ *	directory (SafeBasePath), so the child learns no real path. The entry
+ *	runs in the child, through the aliases "source" and "load" with all
+ *	their checks: the child could have written it itself. The order of
+ *	the lines and the entries that stay are as in TclPkgMapMaterialize.
+ *
+ *	The parent may run any script meanwhile (a trace, a replaced Safe
+ *	Base command), so both interpreters are preserved and the snapshots
+ *	are held here.
+ *
+ * Results:
+ *	1 if it registered an entry, else 0: always for an interpreter that
+ *	is not safe, whose parent is safe or that the Safe Base of its parent
+ *	does not manage.
+ *
+ * Side effects:
+ *	May define [package ifneeded] entries. The state of both interpreters
+ *	is kept.
+ *
+ *----------------------------------------------------------------------
+ */
+
+int
+TclPkgMapFromParent(
+    Tcl_Interp *interp,
+    const char *name)		/* Package name. */
+{
+    Tcl_Interp *parent = Tcl_GetParent(interp);
+    const MapRefs *parentRefsPtr;
+    MapRefs *refsPtr;
+    const MapFragment *fragPtr;
+    const MapLine *linePtr, **lines = NULL;
+    Tcl_InterpState state;
+    Tcl_Obj *childObj, *fileObj, *entriesObj;
+    Tcl_Size d, f, l, size, count = 0, room = 0;
+    int registered = 0;
+
+    if (!Tcl_IsSafe(interp) || parent == NULL || Tcl_IsSafe(parent)
+	    || Tcl_InterpDeleted(parent) || !TclPkgMapDeclares(parent, name)) {
+	return 0;
+    }
+
+    Tcl_Preserve(interp);
+    Tcl_Preserve(parent);
+    parentRefsPtr = (const MapRefs *) ((Interp *) parent)->pkgMapDirs;
+    size = offsetof(MapRefs, dirs) + parentRefsPtr->dirCount * sizeof(MapDir *);
+    refsPtr = (MapRefs *)Tcl_Alloc(size);
+    memcpy(refsPtr, parentRefsPtr, size);
+    Tcl_MutexLock(&pkgMapMutex);
+    for (d = 0; d < refsPtr->dirCount; d++) {
+	refsPtr->dirs[d]->refCount++;
+    }
+    Tcl_MutexUnlock(&pkgMapMutex);
+    state = Tcl_SaveInterpState(parent, TCL_OK);
+    TclNewObj(entriesObj);
+    Tcl_IncrRefCount(entriesObj);
+
+    if (Tcl_GetInterpPath(parent, interp) != TCL_OK) {
+	goto done;
+    }
+    childObj = Tcl_GetObjResult(parent);
+    Tcl_IncrRefCount(childObj);
+
+    /*
+     * As in TclPkgMapMaterialize, the verdict is taken for every line
+     * before any is registered.
+     */
+
+    for (d = 0; d < refsPtr->dirCount; d++) {
+	for (f = 0; f < refsPtr->dirs[d]->fragCount; f++) {
+	    fragPtr = refsPtr->dirs[d]->frags[f];
+	    for (l = 0; l < fragPtr->lineCount; l++) {
+		linePtr = &fragPtr->lines[l];
+		if (strcmp(linePtr->package, name) != 0 || LineSkipped(linePtr)
+			|| !TclPkgBuiltinGap(interp, name, linePtr->version)) {
+		    continue;
+		}
+		fileObj = SafeBasePath(parent, childObj, linePtr->file);
+		if (Tcl_InterpDeleted(interp) || Tcl_InterpDeleted(parent)) {
+		    if (fileObj != NULL) {
+			Tcl_DecrRefCount(fileObj);
+		    }
+		    count = 0;
+		    goto addEntries;
+		}
+		if (fileObj == NULL) {
+		    continue;
+		}
+		Tcl_ListObjAppendElement(NULL, entriesObj, fileObj);
+		Tcl_DecrRefCount(fileObj);
+		if (count == room) {
+		    room = room ? 2 * room : 4;
+		    lines = (const MapLine **)Tcl_Realloc((void *) lines,
+			    room * sizeof(const MapLine *));
+		}
+		lines[count++] = linePtr;
 	    }
 	}
-	TclPkgSetIfNeeded(interp, linePtr->package, linePtr->version,
-		Tcl_DStringValue(&script));
     }
-    Tcl_DStringFree(&script);
+
+  addEntries:
+    for (l = 0; l < count; l++) {
+	Tcl_ListObjIndex(NULL, entriesObj, l, &fileObj);
+	RegisterLine(interp, lines[l], TclGetString(fileObj));
+	registered = 1;
+    }
+    Tcl_Free((void *) lines);
+    Tcl_DecrRefCount(childObj);
+
+  done:
+    Tcl_DecrRefCount(entriesObj);
+    (void) Tcl_RestoreInterpState(parent, state);
+    Tcl_MutexLock(&pkgMapMutex);
+    for (d = 0; d < refsPtr->dirCount; d++) {
+	ReleaseDir(refsPtr->dirs[d]);
+    }
+    Tcl_MutexUnlock(&pkgMapMutex);
+    Tcl_Free(refsPtr);
+    Tcl_Release(parent);
+    Tcl_Release(interp);
+    return registered;
+}
+
+/*
+ * SafeBasePath --
+ *
+ *	The name by which a child of the Safe Base knows a file: the token of
+ *	the file's directory, from ::safe::interpFindInAccessPath in the
+ *	parent, and the file's last component. The directory is looked up as
+ *	it is and then normalized, since the access path holds what its user
+ *	wrote. NULL when it is not in the access path, the child is not one
+ *	of the Safe Base, or the Safe Base is not loaded (it is not loaded
+ *	for this). Keeps the parent's result and error state. The caller owns
+ *	a reference to the object returned.
+ */
+
+static Tcl_Obj *
+SafeBasePath(
+    Tcl_Interp *parent,
+    Tcl_Obj *childObj,		/* The child's path in the parent. */
+    const char *file)		/* Absolute. */
+{
+    static const char findCmd[] = "::safe::interpFindInAccessPath";
+    const char *tail = TailOf(file);
+    Tcl_Obj *objv[3], *dirObj, *normObj, *resultObj = NULL;
+    Tcl_InterpState state;
+    int i;
+
+    if (*tail == '\0' || tail == file) {
+	return NULL;
+    }
+    dirObj = Tcl_NewStringObj(file, (tail - 1 > file) ? tail - 1 - file : 1);
+    Tcl_IncrRefCount(dirObj);
+
+    /*
+     * The normalized path belongs to the internal representation of dirObj,
+     * which the parent's command may change.
+     */
+
+    normObj = Tcl_FSGetNormalizedPath(NULL, dirObj);
+    if (normObj != NULL) {
+	Tcl_IncrRefCount(normObj);
+    }
+    objv[0] = Tcl_NewStringObj(findCmd, TCL_AUTO_LENGTH);
+    Tcl_IncrRefCount(objv[0]);
+    objv[1] = childObj;
+    for (i = 0; i < 2 && resultObj == NULL; i++) {
+	if (i == 1 && (normObj == NULL || strcmp(TclGetString(normObj),
+		TclGetString(dirObj)) == 0)) {
+	    break;
+	}
+	if (Tcl_InterpDeleted(parent)
+		|| Tcl_FindCommand(parent, findCmd, NULL, 0) == NULL) {
+	    break;
+	}
+	objv[2] = (i == 0) ? dirObj : normObj;
+
+	/*
+	 * Restored after each call: the next one would otherwise copy the
+	 * error of this one to the parent's ::errorInfo and ::errorCode.
+	 */
+
+	state = Tcl_SaveInterpState(parent, TCL_OK);
+	if (Tcl_EvalObjv(parent, 3, objv, TCL_EVAL_GLOBAL) == TCL_OK) {
+	    resultObj = Tcl_DuplicateObj(Tcl_GetObjResult(parent));
+	    Tcl_IncrRefCount(resultObj);
+	    Tcl_AppendStringsToObj(resultObj, "/", tail, (char *)NULL);
+	}
+	(void) Tcl_RestoreInterpState(parent, state);
+    }
+    if (normObj != NULL) {
+	Tcl_DecrRefCount(normObj);
+    }
+    Tcl_DecrRefCount(objv[0]);
+    Tcl_DecrRefCount(dirObj);
+    return resultObj;
 }
 
 /*

@@ -4079,7 +4079,8 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
  * directories of env(TCL_PKGMAP_PATH) or else TCL_PKGMAP_DIR, and keeps them
  * in the interpreter (pkgMapDirs); the [package ifneeded] entry of a line is
  * registered when a package of its name is first asked for
- * (TclPkgMapMaterialize, tclPkgMap.c). TclPkgBuiltinGap (tclPkg.c) tells
+ * (TclPkgMapMaterialize, tclPkgMap.c); a child of the Safe Base gets entries
+ * from its parent's map (TclPkgMapFromParent). TclPkgBuiltinGap (tclPkg.c) tells
  * whether an entry is wanted, TclPkgSetIfNeeded (tclPkg.c) sets it. The
  * default of TCL_PKGMAP_DIR uses CFG_INSTALL_SCRDIR, which the Makefile
  * passes to the files that need it.
@@ -4090,6 +4091,8 @@ MODULE_SCOPE Tcl_Obj *	TclGetInstallScriptDir(void);
 #endif
 MODULE_SCOPE void	TclPkgMapLoad(Tcl_Interp *interp);
 MODULE_SCOPE void	TclPkgMapMaterialize(Tcl_Interp *interp,
+			    const char *name);
+MODULE_SCOPE int	TclPkgMapFromParent(Tcl_Interp *interp,
 			    const char *name);
 MODULE_SCOPE int	TclPkgMapDeclares(Tcl_Interp *interp,
 			    const char *name);
