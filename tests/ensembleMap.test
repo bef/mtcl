@@ -1,0 +1,280 @@
+# Tests for the mapping dictionaries of the core's ensembles. With
+# -DTCL_LAZY_ENSEMBLE_MAPS an ensemble builds its dictionary the first time
+# something reads it; nothing here may depend on whether that has happened,
+# so each test starts from an interpreter that has not used the ensemble.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+testConstraint tcloo [expr {![catch {info object isa object ::oo::object}]}]
+
+# Compares the -map of an ensemble with the commands of its namespace. Gives
+# the entries that don't map to ::tcl::<ensemble>::<subcommand>.
+proc ensmapOdd {interp ensemble ns} {
+    set odd {}
+    dict for {sub target} [interp eval $interp \
+	    [list namespace ensemble configure $ensemble -map]] {
+	if {$target ne "${ns}::$sub"} {
+	    lappend odd $sub $target
+	}
+    }
+    return $odd
+}
+
+test ensembleMap-1.1 {every core ensemble maps to its namespace} -setup {
+    interp create child
+} -body {
+    set r {}
+    foreach e {array binary clock dict encoding file namespace string timer
+	    unicode zipfs zlib} {
+	if {[child eval [list namespace which -command ::$e]] eq ""
+		|| ![child eval [list namespace ensemble exists ::$e]]} {
+	    continue
+	}
+	set odd [ensmapOdd child ::$e ::tcl::$e]
+	if {[llength $odd]} {
+	    lappend r $e $odd
+	}
+    }
+    return $r
+} -cleanup {
+    interp delete child
+} -result {}
+test ensembleMap-1.2 {chan: configure is fconfigure} -setup {
+    interp create child
+} -body {
+    ensmapOdd child ::chan ::tcl::chan
+} -cleanup {
+    interp delete child
+} -result {configure ::fconfigure}
+test ensembleMap-1.3 {nested and absolute names} -setup {
+    interp create child
+} -body {
+    list [ensmapOdd child ::tcl::binary::encode ::tcl::binary::encode] \
+	[ensmapOdd child ::tcl::binary::decode ::tcl::binary::decode] \
+	[ensmapOdd child ::tcl::prefix ::tcl::prefix] \
+	[ensmapOdd child ::tcl::process ::tcl::process]
+} -cleanup {
+    interp delete child
+} -result {{} {} {} {}}
+test ensembleMap-1.4 {the map lists the subcommands in the table's order} -setup {
+    interp create child
+} -body {
+    child eval {dict keys [namespace ensemble configure ::tcl::prefix -map]}
+} -cleanup {
+    interp delete child
+} -result {all longest match}
+test ensembleMap-1.5 {all options of an unused ensemble} -setup {
+    interp create child
+} -body {
+    child eval {namespace ensemble configure ::tcl::prefix}
+} -cleanup {
+    interp delete child
+} -result {-map {all ::tcl::prefix::all longest ::tcl::prefix::longest match ::tcl::prefix::match} -namespace ::tcl::prefix -parameters {} -prefixes 1 -subcommands {} -unknown {}}
+
+test ensembleMap-2.1 {-map set before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	namespace ensemble configure ::string -map {size ::tcl::string::length}
+	list [string size abc] [catch {string length abc} msg] $msg \
+	    [namespace ensemble configure ::string -map]
+    }
+} -cleanup {
+    interp delete child
+} -result {3 1 {unknown or ambiguous subcommand "length": must be size} {size ::tcl::string::length}}
+test ensembleMap-2.2 {-map emptied before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	namespace ensemble configure ::string -map {}
+	namespace ensemble configure ::string -map
+    }
+} -cleanup {
+    interp delete child
+} -result {}
+test ensembleMap-2.3 {-map refused before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	list [catch {
+	    namespace ensemble configure ::string -map {a b c}
+	}] [string length abc]
+    }
+} -cleanup {
+    interp delete child
+} -result {1 3}
+test ensembleMap-2.4 {-subcommands set before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	namespace ensemble configure ::string -subcommands {length reverse}
+	list [string length abc] [string reverse abc] \
+	    [catch {string tolower A} msg] $msg
+    }
+} -cleanup {
+    interp delete child
+} -result {3 cba 1 {unknown or ambiguous subcommand "tolower": must be length, or reverse}}
+test ensembleMap-2.5 {extended by a script before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	proc ::twice s {return $s$s}
+	set m [namespace ensemble configure ::string -map]
+	dict set m twice ::twice
+	namespace ensemble configure ::string -map $m
+	list [string twice ab] [string length ab]
+    }
+} -cleanup {
+    interp delete child
+} -result {abab 2}
+
+test ensembleMap-3.1 {renamed before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	rename ::string ::str
+	list [str length abc] [str rev abc] [catch {str nosuch} msg] \
+	    [::tcl::string::range $msg 0 38]
+    }
+} -cleanup {
+    interp delete child
+} -result {3 cba 1 {unknown or ambiguous subcommand "nosuch}}
+test ensembleMap-3.2 {deleted before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	rename ::timer {}
+	namespace delete ::tcl::zlib
+	list [info commands ::timer] [info commands ::zlib]
+    }
+} -cleanup {
+    interp delete child
+} -result {{} {}}
+test ensembleMap-3.3 {subcommand replaced before the first use} -setup {
+    interp create child
+} -body {
+    child eval {
+	proc ::tcl::string::reverse s {return mine}
+	string reverse abc
+    }
+} -cleanup {
+    interp delete child
+} -result mine
+test ensembleMap-3.4 {subcommands exist before the first use} -setup {
+    interp create child
+} -body {
+    child eval {info commands ::tcl::prefix::*}
+} -match glob -cleanup {
+    interp delete child
+} -result {::tcl::prefix::* ::tcl::prefix::* ::tcl::prefix::*}
+test ensembleMap-3.5 {error message of an unused ensemble} -setup {
+    interp create child
+} -body {
+    child eval {::tcl::prefix nosuch}
+} -cleanup {
+    interp delete child
+} -returnCodes error -result {unknown or ambiguous subcommand "nosuch": must be all, longest, or match}
+
+test ensembleMap-4.1 {chan configure, not compiled} -setup {
+    interp create child
+} -body {
+    child eval {
+	set c chan
+	expr {[$c configure stdin -blocking] in {0 1}}
+    }
+} -cleanup {
+    interp delete child
+} -result 1
+test ensembleMap-4.2 {chan configure, compiled} -setup {
+    interp create child
+} -body {
+    child eval {
+	proc p {} {chan configure stdin -blocking}
+	expr {[p] in {0 1}}
+    }
+} -cleanup {
+    interp delete child
+} -result 1
+test ensembleMap-4.3 {chan configure follows fconfigure} -setup {
+    interp create child
+} -body {
+    child eval {
+	rename ::fconfigure {}
+	proc ::fconfigure args {return [list mine {*}$args]}
+	chan configure x
+    }
+} -cleanup {
+    interp delete child
+} -result {mine x}
+test ensembleMap-4.4 {no command ::tcl::chan::configure} -setup {
+    interp create child
+} -body {
+    child eval {info commands ::tcl::chan::configure}
+} -cleanup {
+    interp delete child
+} -result {}
+test ensembleMap-4.5 {info object and info class} -setup {
+    interp create child
+} -constraints tcloo -body {
+    child eval {
+	list [info object isa object ::oo::object] \
+	    [info class superclasses ::oo::class] [info exists nosuch]
+    }
+} -cleanup {
+    interp delete child
+} -result {1 ::oo::object 0}
+
+test ensembleMap-5.1 {safe: unsafe subcommands are hidden before and after} -setup {
+    interp create -safe child
+} -body {
+    set before [list [lsort [interp hidden child]] \
+	[child eval {info commands ::tcl::*::*}]]
+    set r {}
+    foreach script {
+	{::tcl::file::delete x} {file delete x} {::file delete x}
+	{::tcl::info::nameofexecutable} {info nameofexecutable}
+	{::tcl::encoding::system utf-8}
+    } {
+	lappend r [catch {child eval $script}]
+    }
+    child eval {info patchlevel; string length a; chan names}
+    set after [list [lsort [interp hidden child]] \
+	[child eval {info commands ::tcl::*::*}]]
+    lappend r [expr {$before eq $after}]
+} -cleanup {
+    interp delete child
+} -result {1 1 1 1 1 1 1}
+test ensembleMap-5.2 {safe: hidden ensemble before its first use} -setup {
+    interp create -safe child
+} -body {
+    list [catch {interp invokehidden child file tail a/b} msg] $msg \
+	[interp invokehidden child file join a b]
+} -cleanup {
+    interp delete child
+} -result {1 {not allowed to invoke subcommand tail of file} a/b}
+test ensembleMap-5.3 {safe: the map still names the hidden subcommands} -setup {
+    interp create -safe child
+} -body {
+    child eval {
+	dict get [namespace ensemble configure ::info -map] nameofexecutable
+    }
+} -cleanup {
+    interp delete child
+} -result ::tcl::info::nameofexecutable
+
+rename ensmapOdd {}
+
+# cleanup
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# fill-column: 78
+# End:

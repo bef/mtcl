@@ -32,6 +32,11 @@ static inline int	EnsembleUnknownCallback(Tcl_Interp *interp,
 static int		NsEnsembleImplementationCmdNR(void *clientData,
 			    Tcl_Interp *interp,Tcl_Size objc,Tcl_Obj *const *objv);
 static void		BuildEnsembleConfig(EnsembleConfig *ensemblePtr);
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+static Tcl_Obj *	EnsembleMapDict(EnsembleConfig *ensemblePtr);
+#else
+#define EnsembleMapDict(ensemblePtr)	((ensemblePtr)->subcommandDict)
+#endif
 static int		NsEnsembleStringOrder(const void *strPtr1,
 			    const void *strPtr2);
 static void		DeleteEnsembleConfig(void *clientData);
@@ -807,6 +812,10 @@ TclCreateEnsembleInNs(
     ensemblePtr->numParameters = 0;
     ensemblePtr->parameterList = NULL;
     ensemblePtr->unknownHandler = NULL;
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+    ensemblePtr->lazyMap = NULL;
+    ensemblePtr->lazyName = NULL;
+#endif
     ensemblePtr->token = token;
     ensemblePtr->next = (EnsembleConfig *) nsPtr->ensembles;
     nsPtr->ensembles = (Tcl_Ensemble *) ensemblePtr;
@@ -1123,6 +1132,9 @@ Tcl_SetEnsembleMappingDict(
 	}
     }
 
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+    ensemblePtr->lazyMap = NULL;
+#endif
     oldDict = ensemblePtr->subcommandDict;
     ensemblePtr->subcommandDict = mapDict;
     if (mapDict != NULL) {
@@ -1365,7 +1377,7 @@ Tcl_GetEnsembleMappingDict(
     if (ensemblePtr == NULL) {
 	return TCL_ERROR;
     }
-    *mapDictPtr = ensemblePtr->subcommandDict;
+    *mapDictPtr = EnsembleMapDict(ensemblePtr);
     return TCL_OK;
 }
 
@@ -1675,16 +1687,29 @@ TclMakeEnsemble(
      */
 
     if (ensemble != NULL) {
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+	EnsembleConfig *ensemblePtr = GetEnsembleFromCommand(NULL, ensemble);
+	Tcl_Size prefixLen;
+#else
 	Tcl_Obj *mapDict, *toObj;
+#endif
 	Command *cmdPtr;
 
 	TclDStringAppendLiteral(&buf, "::");
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+	prefixLen = Tcl_DStringLength(&buf);
+	ensemblePtr->lazyMap = map;
+	ensemblePtr->lazyName = name;
+#else
 	TclNewObj(mapDict);
+#endif
 	for (i=0 ; map[i].name != NULL ; i++) {
+#ifndef TCL_LAZY_ENSEMBLE_MAPS
 	    TclNewStringObj(toObj, Tcl_DStringValue(&buf),
 		    Tcl_DStringLength(&buf));
 	    Tcl_AppendToObj(toObj, map[i].name, TCL_AUTO_LENGTH);
 	    TclDictPut(NULL, mapDict, map[i].name, toObj);
+#endif
 
 	    if (map[i].proc2 || map[i].nreProc2) {
 		/*
@@ -1712,15 +1737,27 @@ TclMakeEnsemble(
 		     * Not hidden, so just create it. Yay!
 		     */
 
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+		    Tcl_DStringSetLength(&buf, prefixLen);
+		    cmdPtr = (Command *)
+			    Tcl_NRCreateCommand2(interp,
+			    Tcl_DStringAppend(&buf, map[i].name,
+				    TCL_AUTO_LENGTH),
+			    map[i].proc2, map[i].nreProc2, map[i].clientData,
+			    NULL);
+#else
 		    cmdPtr = (Command *)
 			    Tcl_NRCreateCommand2(interp, TclGetString(toObj),
 			    map[i].proc2, map[i].nreProc2, map[i].clientData,
 			    NULL);
+#endif
 		    cmdPtr->compileProc = map[i].compileProc;
 		}
 	    }
 	}
+#ifndef TCL_LAZY_ENSEMBLE_MAPS
 	Tcl_SetEnsembleMappingDict(interp, ensemble, mapDict);
+#endif
     }
 
     Tcl_DStringFree(&buf);
@@ -1730,6 +1767,94 @@ TclMakeEnsemble(
     }
     return ensemble;
 }
+
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+/*
+ *----------------------------------------------------------------------
+ *
+ * EnsembleMapDict --
+ *
+ *	Get the mapping dictionary of an ensemble. For an ensemble made by
+ *	TclMakeEnsemble it is built here, the first time something needs it:
+ *	most interpreters use few of the core's ensembles, and the
+ *	dictionaries take about a quarter of the memory of an interpreter.
+ *
+ *	Everything that reads subcommandDict must do so through this
+ *	function.
+ *
+ * Results:
+ *	The dictionary, or NULL if the ensemble has none.
+ *
+ * Side effects:
+ *	May set subcommandDict. The epochs stay the same, as the mapping does
+ *	not change.
+ *
+ *----------------------------------------------------------------------
+ */
+
+static Tcl_Obj *
+EnsembleMapDict(
+    EnsembleConfig *ensemblePtr)
+{
+    const EnsembleImplMap *map = ensemblePtr->lazyMap;
+    const char *name = ensemblePtr->lazyName;
+    Tcl_DString prefix;
+    Tcl_Obj *mapDict;
+
+    if (map == NULL) {
+	return ensemblePtr->subcommandDict;
+    }
+    ensemblePtr->lazyMap = NULL;
+    if (map->name == NULL) {
+	return NULL;
+    }
+
+    /*
+     * The same names as in TclMakeEnsemble: an absolute name is the
+     * namespace; the words of any other name (which are plain identifiers)
+     * are namespaces in ::tcl.
+     */
+
+    Tcl_DStringInit(&prefix);
+    if (name[0] == ':' && name[1] == ':') {
+	Tcl_DStringAppend(&prefix, name, TCL_AUTO_LENGTH);
+    } else {
+	TclDStringAppendLiteral(&prefix, "::tcl::");
+	for (; *name != '\0'; name++) {
+	    if (*name == ' ') {
+		TclDStringAppendLiteral(&prefix, "::");
+	    } else {
+		Tcl_DStringAppend(&prefix, name, 1);
+	    }
+	}
+    }
+    TclDStringAppendLiteral(&prefix, "::");
+
+    TclNewObj(mapDict);
+    for (; map->name != NULL; map++) {
+	Tcl_Obj *toObj;
+
+	if (!map->proc2 && !map->nreProc2 && map->clientData) {
+	    /*
+	     * No command of its own; the client data names another one.
+	     */
+
+	    toObj = Tcl_NewStringObj((const char *) map->clientData,
+		    TCL_AUTO_LENGTH);
+	} else {
+	    toObj = Tcl_NewStringObj(Tcl_DStringValue(&prefix),
+		    Tcl_DStringLength(&prefix));
+	    Tcl_AppendToObj(toObj, map->name, TCL_AUTO_LENGTH);
+	}
+	TclDictPut(NULL, mapDict, map->name, toObj);
+    }
+    Tcl_DStringFree(&prefix);
+
+    Tcl_IncrRefCount(mapDict);
+    ensemblePtr->subcommandDict = mapDict;
+    return mapDict;
+}
+#endif /* TCL_LAZY_ENSEMBLE_MAPS */
 
 /*
  *----------------------------------------------------------------------
@@ -2687,7 +2812,7 @@ BuildEnsembleConfig(
     int isNew;
     Tcl_HashTable *hash = &ensemblePtr->subcommandTable;
     Tcl_HashEntry *hPtr;
-    Tcl_Obj *mapDict = ensemblePtr->subcommandDict;
+    Tcl_Obj *mapDict = EnsembleMapDict(ensemblePtr);
     Tcl_Obj *subList = ensemblePtr->subcmdList;
 
     ClearTable(ensemblePtr);
@@ -2780,7 +2905,7 @@ BuildEnsembleConfig(
 	Tcl_Obj *keyObj, *valueObj;
 	int done;
 
-	Tcl_DictObjFirst(NULL, ensemblePtr->subcommandDict, &dictSearch,
+	Tcl_DictObjFirst(NULL, mapDict, &dictSearch,
 		&keyObj, &valueObj, &done);
 	while (!done) {
 	    const char *name = TclGetString(keyObj);

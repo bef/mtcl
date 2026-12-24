@@ -523,6 +523,13 @@ typedef struct EnsembleConfig {
 				 * 0 (if the parameterList field is NULL) or
 				 * the length of the list in the parameterList
 				 * field. */
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+    const struct EnsembleImplMap *lazyMap;
+				/* If not NULL, the table to build
+				 * subcommandDict from when something first
+				 * reads it. */
+    const char *lazyName;	/* The name given to TclMakeEnsemble. */
+#endif
 } EnsembleConfig;
 
 /*

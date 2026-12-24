@@ -100,6 +100,10 @@ const EnsembleImplMap tclChanImplMap[] = {
     {"seek",		Tcl_SeekObjCmd,		TclCompileBasic2Or3ArgCmd, NULL, NULL, 0},
     {"tell",		Tcl_TellObjCmd,		TclCompileBasic1ArgCmd, NULL, NULL, 0},
     {"truncate",	ChanTruncateObjCmd,	TclCompileBasic1Or2ArgCmd, NULL, NULL, 0}, /* TIP #208 */
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+    /* In place of TclSetUpChanCmd. */
+    {"configure",	NULL,			NULL,			NULL, (void *) "::fconfigure", 0},
+#endif
     {NULL, NULL, NULL, NULL, NULL, 0}
 };
 
@@ -2182,10 +2186,17 @@ TclSetUpChanCmd(
      * (want overwriting of [fconfigure] to control that nicely).
      */
 
+#ifdef TCL_LAZY_ENSEMBLE_MAPS
+    /* The last entry of tclChanImplMap does it. */
+    (void) interp;
+    (void) ensemble;
+    return TCL_OK;
+#else
     Tcl_Obj *mapObj;
     Tcl_GetEnsembleMappingDict(NULL, ensemble, &mapObj);
     TclDictPutString(NULL, mapObj, "configure", "::fconfigure");
     return Tcl_SetEnsembleMappingDict(interp, ensemble, mapObj);
+#endif
 }
 #endif /* !BUILD_socket */
 #endif /* !BUILD_exec */
