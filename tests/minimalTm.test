@@ -1,0 +1,68 @@
+# library/minimal/tm.tcl must define the same procs as library/tm.tcl, apart
+# from comments and blank lines, and must have the same code outside them.
+# Needs the source tree.
+#
+# See the file "license.terms" for information on usage and redistribution
+# of this file, and for a DISCLAIMER OF ALL WARRANTIES.
+
+if {"::tcltest" ni [namespace children]} {
+    package require tcltest 2.5
+    namespace import -force ::tcltest::*
+}
+
+set minimalTmDir [file join [file dirname [file normalize [info script]]] \
+	.. library]
+testConstraint sourceTree [file exists [file join $minimalTmDir minimal]]
+
+# The lines of a script without comments, blank lines and indentation.
+proc minimalTmCode {path} {
+    set f [open $path]
+    fconfigure $f -encoding utf-8
+    set text [read $f]
+    close $f
+    set code {}
+    foreach line [split $text \n] {
+	set line [string trim $line]
+	if {$line ne "" && [string index $line 0] ne "#"} {
+	    lappend code $line
+	}
+    }
+    return $code
+}
+
+test minimalTm-1.1 {same code as library/tm.tcl} -constraints {
+    sourceTree
+} -body {
+    expr {[minimalTmCode [file join $minimalTmDir minimal tm.tcl]]
+	    eq [minimalTmCode [file join $minimalTmDir tm.tcl]]}
+} -result 1
+test minimalTm-1.2 {no comments inside the procs} -constraints {
+    sourceTree
+} -setup {
+    interp create child
+} -body {
+    child eval [list source [file join $minimalTmDir minimal tm.tcl]]
+    child eval {
+	set r {}
+	foreach p [info procs ::tcl::tm::*] {
+	    if {[regexp -line {^\s*(#|$)} [string trim [info body $p]]]} {
+		lappend r $p
+	    }
+	}
+	set r
+    }
+} -cleanup {
+    interp delete child
+} -result {}
+
+rename minimalTmCode {}
+unset minimalTmDir
+
+# cleanup
+::tcltest::cleanupTests
+return
+
+# Local Variables:
+# mode: tcl
+# fill-column: 78
+# End:
