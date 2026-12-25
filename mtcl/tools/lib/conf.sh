@@ -131,6 +131,14 @@ load_target() {
 	[[ ${t_[relr]} == @(yes|no) ]] || { printf 'target %s: relr must be yes or no\n' "$name" >&2; return 1; }
 }
 
+# target_ldflags <os> <flags>: linker flags for the target's linker, in REPLY.
+# Profiles and modules use the GNU names; Apple's linker calls --gc-sections
+# -dead_strip.
+target_ldflags() {
+	REPLY=$2
+	if [[ $1 == darwin ]]; then REPLY=${REPLY//-Wl,--gc-sections/-Wl,-dead_strip}; fi
+}
+
 # target_sysroot <assoc-array-name>: the compiler's sysroot in REPLY ('' if none).
 target_sysroot() {
 	local -n ts_=$1

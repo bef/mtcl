@@ -428,11 +428,12 @@ modules_build_shared() {
 		local -A mconf=()
 		local -a pkgs=() lines=()
 		module_conf "$name" mconf || return 1
+		target_ldflags "$os" "${mconf[cflags]-} ${mconf[shared_cflags]-}"
 		make -s -f "$mtcl/sdk/module.mk" MODULE_DIR="${mconf[dir]}" PROVIDES="${mconf[provides]-}" \
 			OUT="$bdir/pkgs/$name" NAME="$name" SOURCES="${mconf[sources]} ${mconf[shared_sources]-}" \
 			PACKAGE="${mconf[package]}" VERSION="${mconf[version]}" PREFIX="${mconf[prefix]}" \
 			CC="$cc" CFLAGS="$cflags" SHLIB_FLAGS="${shlib[*]}" SHLIB_SUFFIX="$suffix" \
-			MODULE_CFLAGS="${mconf[cflags]-} ${mconf[shared_cflags]-}" \
+			MODULE_CFLAGS="$REPLY" \
 			BUILD_ID_H="${mconf[core_cflags]:+$bdir/tclBuildId.h}" \
 			TCL_INCLUDE="-I$tcl_src/generic -I$tcl_src/unix -I$tcl_src/libtommath -I$bdir" TCL_STUB_LIB="${stub[0]}" \
 			TOP_DIR="$tcl_src" \

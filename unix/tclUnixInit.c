@@ -11,6 +11,9 @@
 #include "tclInt.h"
 #ifdef HAVE_LANGINFO
 #   include <langinfo.h>
+#   ifdef __APPLE__
+#	include <xlocale.h>	/* nl_langinfo_l(); after <langinfo.h> */
+#   endif
 #endif
 #include <sys/resource.h>
 #if defined(__FreeBSD__) && defined(__GNUC__)

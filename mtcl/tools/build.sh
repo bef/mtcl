@@ -178,6 +178,8 @@ main() {
 	load_target "$target" tgt || exit 1
 
 	local cflags="${tgt[cflags]} ${cfg[cflags]-}" ldflags="${tgt[ldflags]} ${cfg[ldflags]-}"
+	target_ldflags "${tgt[os]}" "$ldflags"
+	ldflags=$REPLY
 	local ar=${tgt[ar]} ranlib=${tgt[ranlib]}
 	if [[ ${cfg[lto]-no} == yes ]]; then
 		cflags+=" -flto=auto"; ldflags+=" -flto=auto"
