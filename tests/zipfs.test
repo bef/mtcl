@@ -1312,10 +1312,8 @@ namespace eval test_ns_zipfs {
 	} -body {
 	    set fd [open [file join $defMountPt $filename]]
 	    gets $fd
-	} -result $result {*}$args -constraints bbe7c6ff9e
+	} -result $result {*}$args
     }
-    # The bug bbe7c6ff9e only manifests on macos
-    testConstraint bbe7c6ff9e [expr {$::tcl_platform(os) ne "Darwin"}]
 
     # NOTE: test-password.zip is the DOS time based encryption header validity check (infozip style)
     #       test-password2.zip is the CRC based encryption header validity check (pkware style)
@@ -1358,7 +1356,7 @@ namespace eval test_ns_zipfs {
 		close $fd
 	    }
 	    cleanup
-	} -body $body -result $result {*}$args -constraints bbe7c6ff9e
+	} -body $body -result $result {*}$args
     }
     # NOTE: test-password.zip is the DOS time based encryption header validity check (infozip style)
     #       test-password2.zip is the CRC based encryption header validity check (pkware style)

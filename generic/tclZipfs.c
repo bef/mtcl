@@ -2436,7 +2436,18 @@ ZipfsSetup(void)
     Tcl_MutexUnlock(&ZipFSMutex);
 #endif /* TCL_THREADS */
 
+    /*
+     * With the system's zlib use the table of the bundled crc32.h: the
+     * entries of the library's may have another size than z_crc_t in the
+     * bundled header, which this file is compiled with (8 bytes on macOS).
+     * Bug [bbe7c6ff9e].
+     */
+
+#ifdef TCL_WITH_INTERNAL_ZLIB
     crc32tab = get_crc_table();
+#else
+    crc32tab = crc_table;
+#endif
     Tcl_FSRegister(NULL, &zipfsFilesystem);
     Tcl_InitHashTable(&ZipFS.fileHash, TCL_STRING_KEYS);
     Tcl_InitHashTable(&ZipFS.zipHash, TCL_STRING_KEYS);
