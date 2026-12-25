@@ -1016,7 +1016,9 @@ test basic-48.27 {Tcl_EvalEx: expansion too large to allocate} -constraints {
     has64BitLengths
 } -setup {
     unset -nocomplain ::v ::a
-    set ::a [lrepeat [expr {2**40}] x]
+    # More than any address space holds: macOS grants an allocation of
+    # terabytes, and the expansion would fill the memory.
+    set ::a [lrepeat [expr {2**58}] x]
     trace add variable ::v write {list {*}$::a}
 } -body {
     set ::v 1

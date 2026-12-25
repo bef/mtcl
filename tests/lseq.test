@@ -1289,7 +1289,8 @@ test lseq-4.24 {string of a series too long for any string} -constraints {
 test lseq-4.25 {string of a series too long for memory} -constraints {
     has64BitLengths exec unix
 } -body {
-    lseqStringInChild [expr {2**44}]
+    # More than any address space holds: macOS grants terabytes
+    lseqStringInChild [expr {2**60}]
 } -cleanup {
     unset -nocomplain ::lseqChildOut ::lseqChildDone
 } -match glob -result {*unable to alloc*}

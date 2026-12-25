@@ -198,7 +198,7 @@ test encmod-4.5 {system encoding: C locale} -constraints freshProcess -body {
     runFresh [string cat $prelude {
 	puts "[encoding system] [loaded]"
     }] C
-} -result {iso8859-1 0}
+} -result [expr {$tcl_platform(os) eq "Darwin" ? "utf-8 0" : "iso8859-1 0"}]
 
 test encmod-4.6 {system encoding from the locale: the std channels use it} -constraints {freshProcess tables} -body {
     runFresh [string cat $prelude {

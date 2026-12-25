@@ -1771,10 +1771,11 @@ test fileName-21.8 {glob: many path components, within the limit} -setup {
     set d [makeDirectory fileName-21.8]
     makeFile {} f21.8 $d
 } -body {
-    glob -nocomplain -tails -directory $d [string repeat ./ 500]f21.*
+    # The whole path must stay below PATH_MAX, 1024 on macOS
+    glob -nocomplain -tails -directory $d [string repeat ./ 350]f21.*
 } -cleanup {
     removeDirectory fileName-21.8
-} -result [string repeat ./ 500]f21.8
+} -result [string repeat ./ 350]f21.8
 
 apply [list {} {
     test fileName-6d4e9d1af5bf5b7d {
