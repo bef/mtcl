@@ -93,7 +93,13 @@ test socketmod-2.3 {async connect finished by the core's driver} -constraints fr
     runFresh "$prelude\n[string map {%LIT% $} {
 	set port [echoServer]
 	set c [socket -async 127.0.0.1 %LIT%port]
-	set peer [chan configure %LIT%c -peername]
+	# Linux connects to a local port at once, macOS a moment later: wait
+	# without the event loop, so that the driver has to notice it.
+	for {set i 0} {%LIT%i < 5000} {incr i} {
+	    set peer [chan configure %LIT%c -peername]
+	    if {%LIT%peer ne {}} break
+	    after 1
+	}
 	puts [list [lindex %LIT%peer 0] [expr {[lindex %LIT%peer 2] == %LIT%port}]]
 	close %LIT%c
     }]"
