@@ -27,6 +27,10 @@ SRCS		= $(addprefix $(MODULE_DIR)/,$(SOURCES))
 
 CPPFLAGS_MOD	= -DUSE_TCL_STUBS -I$(SDK_DIR) -I$(MODULE_DIR) $(TCL_INCLUDE)
 
+# Linker flags among the module's flags are left out where nothing is linked
+# (clang warns about them).
+comma		:= ,
+
 all: $(LIB) $(OUT)/pkgIndex.tcl
 
 # The headers and the core files that the sources include (a wrapper such as
@@ -39,7 +43,7 @@ all: $(LIB) $(OUT)/pkgIndex.tcl
 $(LIB): $(wildcard $(MODULE_DIR)/module.conf)
 $(LIB): $(SRCS) $(SDK_DIR)/tclslim.h $(SDK_DIR)/tclslimcore.h $(SDK_DIR)/module.mk $(BUILD_ID_H)
 	@mkdir -p $(OUT)
-	$(CC) -MM -MP -MT $@ $(CFLAGS) $(MODULE_CFLAGS) $(CPPFLAGS_MOD) $(SRCS) >$@.d.tmp
+	$(CC) -MM -MP -MT $@ $(CFLAGS) $(filter-out -Wl$(comma)%,$(MODULE_CFLAGS)) $(CPPFLAGS_MOD) $(SRCS) >$@.d.tmp
 	@printf '%s:\n' $(SRCS) >>$@.d.tmp
 	@mv -f $@.d.tmp $@.d
 	$(CC) $(CFLAGS) $(MODULE_CFLAGS) $(SHLIB_FLAGS) $(CPPFLAGS_MOD) \

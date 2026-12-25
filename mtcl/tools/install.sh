@@ -253,7 +253,7 @@ main() {
 				"# ${mconf[package]} ${mconf[version]} in C (mtcl module $name), installed by tools/install.sh." \
 				"load [file join [file dirname [info script]] ${mconf[package]}-${mconf[version]}$ext] ${mconf[prefix]}" \
 				>"$tmdir/${mconf[package]}-${mconf[version]}.tm"
-			chmod 0644 -- "$tmdir/${mconf[package]}-${mconf[version]}.tm"
+			chmod 0644 "$tmdir/${mconf[package]}-${mconf[version]}.tm"
 		else
 			pkgdir=$libdir/${mconf[package]}${mconf[version]}
 			file=$pkgdir/$name$ext
@@ -279,7 +279,7 @@ main() {
 				"${lines[@]}" \
 				>"$mapdir/$name.map"
 			unset pkgs lines
-			chmod 0644 -- "$mapdir/$name.map"
+			chmod 0644 "$mapdir/$name.map"
 		fi
 		unset mconf
 	done
@@ -320,7 +320,7 @@ main() {
 			done <"$pm"
 			install -d -- "$mapdir"
 			printf '%s\n' "# Tcl packages of profile $profile, $FRAGMENT_MARK" "${lines[@]}" >"$mapdir/packages.map"
-			chmod 0644 -- "$mapdir/packages.map"
+			chmod 0644 "$mapdir/packages.map"
 		else
 			remove_own_fragment "$mapdir/packages.map"
 		fi
